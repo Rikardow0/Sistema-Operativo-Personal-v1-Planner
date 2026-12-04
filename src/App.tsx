@@ -7,8 +7,11 @@ import {
   Calendar,
   Compass,
   Info,
+  LogIn,
+  Monitor,
   Radar,
   SlidersHorizontal,
+  Smartphone,
   Sun,
   X,
   Zap,
@@ -109,12 +112,15 @@ import {
 } from './utils/storage';
 import {
   deleteSnapshotFromFirestore,
+  isFirebaseConfigured,
   loadSnapshotFromFirestore,
   saveSnapshotToFirestore,
   signInCloudWithGoogle,
   signOutCloud,
   subscribeToCloudAuth,
   syncSnapshotToDriveWebhook,
+  updateUserProfile,
+  type CloudProfile,
   type CloudUser,
 } from './utils/cloudSync';
 import { exportarExcelCompleto } from './utils/excelExport';
@@ -228,10 +234,15 @@ export default function App() {
   const [pendingRangeModal, setPendingRangeModal] = useState<PendingRangeDraft | null>(null);
   const [isPaintingCompliance, setIsPaintingCompliance] = useState(false);
   const paintTargetRef = useRef<'Cumplido' | 'Pendiente'>('Cumplido');
+  const [layoutMode, setLayoutMode] = useState<'auto' | 'pc' | 'mobile'>('auto');
 
-  // Firebase Auth opcional
+  // Firebase Auth + Perfil en la nube
+  const [authReady, setAuthReady] = useState(false);
   const [cloudUser, setCloudUser] = useState<CloudUser | null>(null);
+  const [cloudProfile, setCloudProfile] = useState<CloudProfile | null>(null);
+  const [cloudHydrated, setCloudHydrated] = useState(false);
   const [cloudSyncStatus, setCloudSyncStatus] = useState<string>('Modo local (IndexedDB)');
+  const [cloudAuthBusy, setCloudAuthBusy] = useState(false);
 
   const updateUi = useCallback((patch: Partial<UiState>) => {
     setUiState((prev) => ({ ...prev, ...patch }));
@@ -298,14 +309,57 @@ export default function App() {
     };
   }, [aplicarSnapshot, showToast]);
 
-  // Suscripción opcional a Firebase Auth
+  // Suscripción a Firebase Auth (perfiles por cuenta de Google)
   useEffect(() => {
-    const unsub = subscribeToCloudAuth((user) => {
+    const unsub = subscribeToCloudAuth((user, ready) => {
       setCloudUser(user);
-      setCloudSyncStatus(user ? 'Conectado a Firebase' : 'Modo local (IndexedDB)');
+      setAuthReady(ready);
+      if (!user) {
+        setCloudProfile(null);
+        setCloudHydrated(false);
+        setCloudSyncStatus('Modo local (IndexedDB)');
+      } else {
+        setCloudSyncStatus('Cargando perfil en la nube…');
+      }
     });
     return unsub;
   }, []);
+
+  // Hidratación automática del perfil en Firestore al iniciar sesión con Google
+  useEffect(() => {
+    if (!authReady || !hydrated || !cloudUser) return;
+    let active = true;
+    setCloudHydrated(false);
+    (async () => {
+      try {
+        const res = await loadSnapshotFromFirestore(cloudUser);
+        if (!active) return;
+        if (res.profile) setCloudProfile(res.profile);
+
+        if (res.ok && res.raw) {
+          const validated = validarSnapshotImportado(res.raw);
+          if (validated.ok) {
+            aplicarSnapshot(validated.data);
+            setCloudSyncStatus('Perfil sincronizado en la nube');
+            showToast(`Perfil en la nube cargado (${res.profile?.displayName || cloudUser.email || 'Google'})`);
+          } else {
+            setCloudSyncStatus('Perfil conectado (copia local activa)');
+          }
+        } else {
+          setCloudSyncStatus('Perfil en la nube listo');
+        }
+      } catch (err) {
+        if (!active) return;
+        const msg = err instanceof Error ? err.message : 'Error conectando con la nube';
+        setCloudSyncStatus(`Error nube: ${msg.slice(0, 80)}`);
+      } finally {
+        if (active) setCloudHydrated(true);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [authReady, hydrated, cloudUser, aplicarSnapshot, showToast]);
 
   const buildSnapshot = useCallback((): SopSnapshot => {
     return {
@@ -387,12 +441,22 @@ export default function App() {
         setStorageError(null);
       }
 
-      if (cloudUser) {
+      if (cloudUser && cloudHydrated) {
         setCloudSyncStatus('Sincronizando…');
-        const cloudRes = await saveSnapshotToFirestore(cloudUser.uid, snap);
-        setCloudSyncStatus(
-          cloudRes.ok ? 'Sincronizado en Firebase' : `Error nube: ${cloudRes.error}`
-        );
+        try {
+          const cloudRes = await saveSnapshotToFirestore(cloudUser, snap);
+          setCloudSyncStatus(
+            cloudRes.ok
+              ? cloudRes.trimmedDrawings
+                ? 'Sincronizado (dibujos pesados solo en local)'
+                : 'Sincronizado en la nube'
+              : `Error nube: ${cloudRes.error}`
+          );
+        } catch (err) {
+          setCloudSyncStatus(
+            `Error nube: ${err instanceof Error ? err.message.slice(0, 80) : 'Sin permisos'}`
+          );
+        }
       }
 
       if (
@@ -410,7 +474,7 @@ export default function App() {
       }
     }, 900);
     return () => clearTimeout(t);
-  }, [hydrated, cicloConfig, buildSnapshot, cloudUser, driveBridgeCfg.autoSync, driveBridgeCfg.webhookUrl, driveBridgeCfg.token]);
+  }, [hydrated, cicloConfig, buildSnapshot, cloudUser, cloudHydrated, driveBridgeCfg.autoSync, driveBridgeCfg.webhookUrl, driveBridgeCfg.token]);
 
   // Periodos presidenciales (4 periodos × 4 años = 16 años)
   const mapaPeriodos = useMemo(() => {
@@ -1195,9 +1259,51 @@ export default function App() {
               type="submit"
               className="w-full bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm py-3 rounded-xl transition-colors cursor-pointer"
             >
-              Iniciar S.O.P.
+              {cloudUser ? 'Crear mi perfil S.O.P. en la nube' : 'Iniciar S.O.P. en este dispositivo'}
             </button>
           </form>
+
+          {isFirebaseConfigured() && (
+            <div className="pt-4 border-t border-slate-800 space-y-2.5">
+              {cloudUser ? (
+                <div className="flex items-center justify-between gap-2 bg-slate-950 border border-emerald-500/40 rounded-xl px-3 py-2.5 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-emerald-300 truncate">
+                      Cuenta conectada: {cloudProfile?.displayName || cloudUser.displayName || cloudUser.email}
+                    </div>
+                    <div className="text-[11px] text-slate-400 truncate">{cloudSyncStatus}</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void signOutCloud()}
+                    className="text-xs text-slate-300 hover:text-white underline shrink-0 cursor-pointer"
+                  >
+                    Cambiar
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <p className="text-[11px] text-slate-400 text-center">
+                    ¿Ya tienes un perfil o quieres guardar tus datos en la nube?
+                  </p>
+                  <button
+                    type="button"
+                    disabled={cloudAuthBusy}
+                    onClick={async () => {
+                      setCloudAuthBusy(true);
+                      const res = await signInCloudWithGoogle();
+                      setCloudAuthBusy(false);
+                      if (!res.ok) showToast(res.error || 'No se pudo iniciar sesión con Google');
+                    }}
+                    className="w-full bg-white hover:bg-slate-100 text-slate-900 font-semibold text-sm py-2.5 rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                  >
+                    <LogIn className="w-4 h-4" aria-hidden="true" />
+                    <span>{cloudAuthBusy ? 'Conectando…' : 'Entrar con Google (Perfil en la Nube)'}</span>
+                  </button>
+                </>
+              )}
+            </div>
+          )}
         </div>
       </main>
     );
@@ -1993,34 +2099,69 @@ export default function App() {
             showToast(res.message);
           }}
           cloudUser={cloudUser}
+          cloudProfile={cloudProfile}
           cloudSyncStatus={cloudSyncStatus}
           onCloudSignIn={async () => {
+            setCloudAuthBusy(true);
             const res = await signInCloudWithGoogle();
+            setCloudAuthBusy(false);
             if (!res.ok) showToast(res.error || 'No se pudo iniciar sesión');
-            else showToast('Sesión iniciada en Firebase');
+            else showToast('Sesión iniciada con Google');
           }}
           onCloudSignOut={async () => {
             await signOutCloud();
             showToast('Sesión cerrada');
           }}
+          onCloudPushNow={async () => {
+            if (!cloudUser) return;
+            setCloudSyncStatus('Guardando…');
+            try {
+              const res = await saveSnapshotToFirestore(cloudUser, buildSnapshot());
+              setCloudSyncStatus(res.ok ? 'Sincronizado en la nube' : `Error nube: ${res.error}`);
+              showToast(res.ok ? 'Perfil guardado en la nube' : res.error || 'Error guardando en la nube');
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : 'Error guardando';
+              setCloudSyncStatus(`Error nube: ${msg.slice(0, 80)}`);
+              showToast('No se pudo guardar en la nube');
+            }
+          }}
+          onUpdateProfileName={async (newName) => {
+            if (!cloudUser) return;
+            try {
+              const res = await updateUserProfile(cloudUser, { displayName: newName });
+              if (res.ok && res.profile) {
+                setCloudProfile(res.profile);
+                showToast(`Nombre de perfil actualizado a ${res.profile.displayName}`);
+              } else {
+                showToast(res.error || 'No se pudo actualizar el nombre');
+              }
+            } catch {
+              showToast('Error actualizando el perfil en la nube');
+            }
+          }}
           onCloudPull={async () => {
             if (!cloudUser) return;
-            const res = await loadSnapshotFromFirestore(cloudUser.uid);
-            if (!res.ok) {
-              showToast(res.error || 'Error leyendo desde Firebase');
-              return;
+            try {
+              const res = await loadSnapshotFromFirestore(cloudUser);
+              if (!res.ok) {
+                showToast(res.error || 'Error leyendo desde Firebase');
+                return;
+              }
+              if (res.profile) setCloudProfile(res.profile);
+              if (!res.raw) {
+                showToast('No hay respaldo guardado aún para tu cuenta');
+                return;
+              }
+              const validated = validarSnapshotImportado(res.raw);
+              if (!validated.ok) {
+                showToast(`Respaldo remoto inválido: ${validated.error}`);
+                return;
+              }
+              aplicarSnapshot(validated.data);
+              showToast('Datos restaurados desde tu perfil en la nube');
+            } catch {
+              showToast('No se pudo leer el perfil desde la nube');
             }
-            if (!res.raw) {
-              showToast('No hay respaldo guardado aún para tu cuenta');
-              return;
-            }
-            const validated = validarSnapshotImportado(res.raw);
-            if (!validated.ok) {
-              showToast(`Respaldo remoto inválido: ${validated.error}`);
-              return;
-            }
-            aplicarSnapshot(validated.data);
-            showToast('Datos restaurados desde Firebase');
           }}
           onExportJSON={exportarJSON}
           onExportXLSX={exportarXLSX}
@@ -2074,9 +2215,17 @@ export default function App() {
         </div>
       )}
 
-      {/* ===================== VISTA ESCRITORIO (lg+) ===================== */}
-      <div className="hidden lg:block pb-20">
-        <header className="bg-white border-b border-slate-200 px-6 py-3.5 flex items-center justify-between gap-8">
+      {/* ===================== VISTA ESCRITORIO (md+ o modo PC forzado) ===================== */}
+      <div
+        className={
+          layoutMode === 'pc'
+            ? 'block pb-20'
+            : layoutMode === 'mobile'
+              ? 'hidden'
+              : 'hidden md:block pb-20'
+        }
+      >
+        <header className="bg-white border-b border-slate-200 px-4 lg:px-6 py-3 flex items-center justify-between gap-4 lg:gap-8">
           <a
             href="#agenda"
             onClick={(e) => {
@@ -2088,7 +2237,7 @@ export default function App() {
             S.O.P. V6
           </a>
 
-          <nav aria-label="Navegación principal" className="flex items-center gap-6 text-sm font-semibold">
+          <nav aria-label="Navegación principal" className="flex items-center gap-4 lg:gap-6 text-sm font-semibold">
             {(
               [
                 ['agenda', 'Agenda'],
@@ -2113,11 +2262,62 @@ export default function App() {
             ))}
           </nav>
 
-          <div className="shrink-0">
+          <div className="shrink-0 flex items-center gap-2">
+            {isFirebaseConfigured() &&
+              (cloudUser ? (
+                <button
+                  type="button"
+                  onClick={() => updateUi({ mainTab: 'herramientas', toolsSubTab: 'respaldo' })}
+                  title={`${cloudProfile?.displayName || cloudUser.displayName || cloudUser.email} · ${cloudSyncStatus}`}
+                  className="border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-semibold pl-1.5 pr-2.5 py-1 rounded-lg whitespace-nowrap flex items-center gap-1.5 cursor-pointer"
+                >
+                  {cloudUser.photoURL ? (
+                    <img
+                      src={cloudUser.photoURL}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      className="w-5 h-5 rounded-full object-cover"
+                    />
+                  ) : (
+                    <span className="w-5 h-5 rounded-full bg-emerald-600 text-white text-[10px] font-bold flex items-center justify-center">
+                      {(cloudProfile?.displayName || cloudUser.displayName || cloudUser.email || 'U')
+                        .slice(0, 1)
+                        .toUpperCase()}
+                    </span>
+                  )}
+                  <span className="max-w-[110px] truncate hidden xl:inline">
+                    {cloudProfile?.displayName || cloudUser.displayName || 'Mi Perfil'}
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={cloudAuthBusy}
+                  onClick={async () => {
+                    setCloudAuthBusy(true);
+                    const res = await signInCloudWithGoogle();
+                    setCloudAuthBusy(false);
+                    if (!res.ok) showToast(res.error || 'No se pudo iniciar sesión');
+                  }}
+                  className="border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-semibold px-2.5 py-2 rounded-lg whitespace-nowrap flex items-center gap-1.5 cursor-pointer"
+                >
+                  <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Perfil Google</span>
+                </button>
+              ))}
+            <button
+              type="button"
+              onClick={() => setLayoutMode('mobile')}
+              title="Cambiar a vista móvil"
+              className="border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold px-2.5 py-2 rounded-lg whitespace-nowrap flex items-center gap-1.5 cursor-pointer"
+            >
+              <Smartphone className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="hidden xl:inline">Móvil</span>
+            </button>
             <button
               type="button"
               onClick={() => setShowRadarPanel((prev) => !prev)}
-              className="bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold px-4 py-2 rounded-lg whitespace-nowrap flex items-center gap-1.5 cursor-pointer"
+              className="bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold px-3.5 py-2 rounded-lg whitespace-nowrap flex items-center gap-1.5 cursor-pointer"
             >
               <Radar className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Radar de Vacíos</span>
@@ -2125,9 +2325,9 @@ export default function App() {
           </div>
         </header>
 
-        <main className="p-5 max-w-[1680px] mx-auto grid grid-cols-1 lg:grid-cols-[260px_minmax(0,1fr)] gap-5 items-start">
+        <main className="p-4 lg:p-5 max-w-[1680px] mx-auto grid grid-cols-1 md:grid-cols-[230px_minmax(0,1fr)] lg:grid-cols-[260px_minmax(0,1fr)] gap-4 lg:gap-5 items-start">
           {/* Sidebar Izquierda */}
-          <aside className="flex flex-col gap-4 lg:sticky lg:top-16">
+          <aside className="flex flex-col gap-4 md:sticky md:top-16">
             {renderBarrasProgreso()}
 
             <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2.5">
@@ -2437,22 +2637,61 @@ export default function App() {
         </main>
       </div>
 
-      {/* ===================== VISTA MÓVIL (<lg) ===================== */}
-      <div className="block lg:hidden pb-24 min-h-screen bg-slate-50">
+      {/* ===================== VISTA MÓVIL (<md o modo móvil forzado) ===================== */}
+      <div
+        className={
+          layoutMode === 'mobile'
+            ? 'block pb-24 min-h-screen bg-slate-50'
+            : layoutMode === 'pc'
+              ? 'hidden'
+              : 'block md:hidden pb-24 min-h-screen bg-slate-50'
+        }
+      >
         {uiState.mainTab === 'agenda' ? (
           <div className="p-4 max-w-md mx-auto space-y-4 animate-fade-in">
             {uiState.mobileDrill === 'days' && (
               <>
                 <div className="bg-slate-900 text-white rounded-2xl p-4 space-y-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold text-slate-300">S.O.P. V6 · {currentIsoWeekKey}</span>
-                    <button
-                      type="button"
-                      onClick={() => setShowRadarPanel((prev) => !prev)}
-                      className="text-xs font-semibold text-cyan-300 cursor-pointer"
-                    >
-                      Radar
-                    </button>
+                    <div className="flex items-center gap-2">
+                      {isFirebaseConfigured() && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (cloudUser) {
+                              updateUi({ mainTab: 'herramientas', toolsSubTab: 'respaldo' });
+                            } else {
+                              const res = await signInCloudWithGoogle();
+                              if (!res.ok) showToast(res.error || 'No se pudo iniciar sesión');
+                            }
+                          }}
+                          className={`text-xs font-semibold px-2 py-1 rounded-md inline-flex items-center gap-1 cursor-pointer ${
+                            cloudUser
+                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                              : 'bg-indigo-600 text-white'
+                          }`}
+                        >
+                          <LogIn className="w-3 h-3" aria-hidden="true" />
+                          <span>{cloudUser ? 'Nube' : 'Google'}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setLayoutMode('pc')}
+                        className="text-xs font-semibold text-slate-200 hover:text-white bg-slate-800 px-2 py-1 rounded-md inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Monitor className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>PC</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowRadarPanel((prev) => !prev)}
+                        className="text-xs font-semibold text-cyan-300 cursor-pointer"
+                      >
+                        Radar
+                      </button>
+                    </div>
                   </div>
                   {renderNavegador()}
                 </div>

@@ -1,0 +1,101 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private cloud profile metadata for an authenticated S.O.P. V6 user (one profile per Google account).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Immutable Firebase Auth UID of the profile owner."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "User display name shown in the profile badge."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Private user email from Google Auth (PII restricted strictly to owner)."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional profile avatar URL."
+        },
+        "anioBase": {
+          "type": "number",
+          "description": "Start year of the 16-year S.O.P. strategic horizon (2020-2100)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set at profile creation (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated on every profile write."
+        }
+      },
+      "required": ["ownerId", "displayName", "email", "photoURL", "anioBase", "createdAt", "updatedAt"]
+    },
+    "SopStateDocument": {
+      "title": "SopStateDocument",
+      "description": "Structured S.O.P. V6 state stored as native Firestore maps/lists under the authenticated user's profile.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Immutable Firebase Auth UID matching the parent UserProfile."
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24,
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+          "description": "Semantic schema version of the S.O.P. snapshot (e.g. 6.5.0)."
+        },
+        "anioBase": {
+          "type": "number",
+          "description": "Start year of the active S.O.P. cycle (2020-2100)."
+        },
+        "state": {
+          "type": "object",
+          "description": "Native Firestore map storing schedulesByDate, minutesByDateHour, diary, objectives, ranges, and settings."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set at creation (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated on every state sync."
+        }
+      },
+      "required": ["ownerId", "version", "anioBase", "state", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile document keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/sop/{docId}": {
+      "schema": { "$ref": "#/entities/SopStateDocument" },
+      "description": "Private S.O.P. state document (docId == 'estado') scoped to parent user profile."
+    }
+  }
+}

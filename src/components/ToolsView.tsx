@@ -11,7 +11,7 @@ import type {
   NewsConfig,
   ToolsSubTab,
 } from '../types/sop';
-import type { CloudUser } from '../utils/cloudSync';
+import type { CloudProfile, CloudUser } from '../utils/cloudSync';
 import { isFirebaseConfigured } from '../utils/cloudSync';
 
 interface ToolsViewProps {
@@ -39,10 +39,13 @@ interface ToolsViewProps {
   onChangeDriveBridge: (patch: Partial<DriveBridgeConfig>) => void;
   onSyncDriveNow: () => void;
   cloudUser: CloudUser | null;
+  cloudProfile: CloudProfile | null;
   cloudSyncStatus: string;
   onCloudSignIn: () => void;
   onCloudSignOut: () => void;
   onCloudPull: () => void;
+  onCloudPushNow: () => void;
+  onUpdateProfileName: (name: string) => void;
   onExportJSON: () => void;
   onExportXLSX: () => void;
   onImportJSON: (file: File | null) => void;
@@ -66,6 +69,7 @@ export function ToolsView(props: ToolsViewProps) {
   const [nuevoMsgNews, setNuevoMsgNews] = useState('');
   const [ingConcepto, setIngConcepto] = useState('');
   const [ingMonto, setIngMonto] = useState('');
+  const [profileNameDraft, setProfileNameDraft] = useState('');
 
   const tabs: Array<{ id: ToolsSubTab; label: string; Icon: typeof Paintbrush }> = [
     { id: 'pinceles', label: 'Pinceles y Catálogo', Icon: Paintbrush },
@@ -593,27 +597,82 @@ export function ToolsView(props: ToolsViewProps) {
                 <code className="font-mono-num">docs/firestore.rules</code>.
               </p>
             ) : props.cloudUser ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-xs">
-                <span className="font-semibold text-emerald-900">
-                  Sesión activa: {props.cloudUser.email || props.cloudUser.displayName || props.cloudUser.uid}
-                </span>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={props.onCloudPull}
-                    className="bg-white hover:bg-slate-50 border border-emerald-300 text-emerald-800 font-semibold px-3 py-1.5 rounded-lg cursor-pointer"
-                  >
-                    Restaurar desde nube
-                  </button>
-                  <button
-                    type="button"
-                    onClick={props.onCloudSignOut}
-                    className="bg-slate-800 hover:bg-slate-900 text-white font-semibold px-3 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer"
-                  >
-                    <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Salir</span>
-                  </button>
+              <div className="space-y-3 bg-emerald-50/70 border border-emerald-200 rounded-xl p-3.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    {props.cloudUser.photoURL ? (
+                      <img
+                        src={props.cloudUser.photoURL}
+                        alt={props.cloudProfile?.displayName || props.cloudUser.displayName || 'Perfil'}
+                        referrerPolicy="no-referrer"
+                        className="w-9 h-9 rounded-full border border-emerald-300 object-cover"
+                      />
+                    ) : (
+                      <div className="w-9 h-9 rounded-full bg-indigo-600 text-white font-bold flex items-center justify-center">
+                        {(props.cloudProfile?.displayName || props.cloudUser.displayName || props.cloudUser.email || 'U')
+                          .slice(0, 1)
+                          .toUpperCase()}
+                      </div>
+                    )}
+                    <div>
+                      <div className="font-bold text-slate-900">
+                        {props.cloudProfile?.displayName || props.cloudUser.displayName || 'Perfil S.O.P.'}
+                      </div>
+                      <div className="text-[11px] text-slate-600">{props.cloudUser.email}</div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={props.onCloudPushNow}
+                      className="bg-indigo-600 hover:bg-indigo-700 text-white font-semibold px-3 py-1.5 rounded-lg cursor-pointer"
+                    >
+                      Guardar ahora
+                    </button>
+                    <button
+                      type="button"
+                      onClick={props.onCloudPull}
+                      className="bg-white hover:bg-slate-50 border border-emerald-300 text-emerald-800 font-semibold px-3 py-1.5 rounded-lg cursor-pointer"
+                    >
+                      Restaurar desde nube
+                    </button>
+                    <button
+                      type="button"
+                      onClick={props.onCloudSignOut}
+                      className="bg-slate-800 hover:bg-slate-900 text-white font-semibold px-3 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer"
+                    >
+                      <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Salir</span>
+                    </button>
+                  </div>
                 </div>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const trimmed = profileNameDraft.trim();
+                    if (!trimmed) return;
+                    props.onUpdateProfileName(trimmed.slice(0, 120));
+                    setProfileNameDraft('');
+                  }}
+                  className="flex flex-wrap items-center gap-2 pt-2 border-t border-emerald-200/80"
+                >
+                  <input
+                    type="text"
+                    maxLength={120}
+                    aria-label="Nombre del perfil en la nube"
+                    placeholder={`Cambiar nombre del perfil (${props.cloudProfile?.displayName || props.cloudUser.displayName || 'Actual'})`}
+                    value={profileNameDraft}
+                    onChange={(e) => setProfileNameDraft(e.target.value)}
+                    className={`${INP} flex-1 min-w-[200px] bg-white`}
+                  />
+                  <button
+                    type="submit"
+                    className="bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 font-semibold px-3 py-2 rounded-lg cursor-pointer"
+                  >
+                    Actualizar nombre
+                  </button>
+                </form>
               </div>
             ) : (
               <button
@@ -622,7 +681,7 @@ export function ToolsView(props: ToolsViewProps) {
                 className={`${BTN} flex items-center gap-1.5`}
               >
                 <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Iniciar sesión con Google (Firebase Auth)</span>
+                <span>Iniciar sesión con Google (Perfil en la Nube)</span>
               </button>
             )}
           </div>
