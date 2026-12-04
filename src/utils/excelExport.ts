@@ -1,4 +1,3 @@
-import * as XLSX from 'xlsx';
 import { DIAS, HORAS, MESES } from '../constants/catalogs';
 import type {
   DailyClusters,
@@ -33,7 +32,8 @@ export interface ExcelExportInput {
 }
 
 /** Exporta un libro Excel (.xlsx) completo de 9 hojas con todos los datos del ciclo. */
-export function exportarExcelCompleto(input: ExcelExportInput): void {
+export async function exportarExcelCompleto(input: ExcelExportInput): Promise<void> {
+  const XLSX = await import('xlsx');
   const {
     anioBase,
     currentIsoWeekKey,

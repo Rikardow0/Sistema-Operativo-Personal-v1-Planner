@@ -149,24 +149,73 @@ function readLegacyLocalStorageSnapshot(): Partial<SopSnapshot> | null {
   }
 }
 
-export async function loadPersistedSnapshot(): Promise<{
+const SNAPSHOT_KEY_PREFIX = 'sop_snapshot';
+const UI_KEY_PREFIX = 'sop_ui_state';
+
+function snapshotKeyFor(uid?: string | null): string {
+  return uid ? `${SNAPSHOT_KEY_PREFIX}_${uid}` : SNAPSHOT_KEY;
+}
+
+function uiKeyFor(uid?: string | null): string {
+  return uid ? `${UI_KEY_PREFIX}_${uid}` : UI_KEY;
+}
+
+function sanitizeUiState(raw: unknown): Partial<UiState> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const out: Partial<UiState> = {};
+  if (r.mainTab === 'agenda' || r.mainTab === 'botmatrix' || r.mainTab === 'diario' || r.mainTab === 'herramientas') {
+    out.mainTab = r.mainTab;
+  }
+  if (r.agendaViewMode === 'tabla' || r.agendaViewMode === 'tableroDoble' || r.agendaViewMode === 'modoManana') {
+    out.agendaViewMode = r.agendaViewMode;
+  }
+  if (r.modoBase24h === '24h' || r.modoBase24h === 'asignadas') {
+    out.modoBase24h = r.modoBase24h;
+  }
+  if (typeof r.autoSyncHoy === 'boolean') out.autoSyncHoy = r.autoSyncHoy;
+  if (r.selectedPeriodo === 'P1' || r.selectedPeriodo === 'P2' || r.selectedPeriodo === 'P3' || r.selectedPeriodo === 'P4') {
+    out.selectedPeriodo = r.selectedPeriodo;
+  }
+  if (typeof r.selectedYear === 'string' && /^\d{4}$/.test(r.selectedYear)) {
+    out.selectedYear = r.selectedYear;
+  }
+  if (typeof r.selectedMonthIdx === 'number' && r.selectedMonthIdx >= 0 && r.selectedMonthIdx <= 11) {
+    out.selectedMonthIdx = Math.trunc(r.selectedMonthIdx);
+  }
+  if (typeof r.selectedWeekNum === 'number' && r.selectedWeekNum >= 1 && r.selectedWeekNum <= 5) {
+    out.selectedWeekNum = Math.trunc(r.selectedWeekNum);
+  }
+  if (typeof r.selectedBlockId === 'string' && r.selectedBlockId.length > 0) {
+    out.selectedBlockId = r.selectedBlockId;
+  }
+  return out;
+}
+
+export async function loadPersistedSnapshot(uid?: string | null): Promise<{
   data: Partial<SopSnapshot> | null;
   migratedFromLocalStorage: boolean;
   error: string | null;
 }> {
+  const key = snapshotKeyFor(uid);
   try {
-    const existing = await idbGet<Partial<SopSnapshot>>(SNAPSHOT_KEY);
+    const existing = await idbGet<unknown>(key);
     if (existing) {
-      return { data: existing, migratedFromLocalStorage: false, error: null };
+      const validated = validarSnapshotImportado(existing);
+      if (validated.ok) {
+        return { data: validated.data, migratedFromLocalStorage: false, error: null };
+      }
     }
-    const legacy = readLegacyLocalStorageSnapshot();
-    if (legacy) {
-      await idbSet(SNAPSHOT_KEY, legacy);
-      return { data: legacy, migratedFromLocalStorage: true, error: null };
+    if (!uid) {
+      const legacy = readLegacyLocalStorageSnapshot();
+      if (legacy) {
+        await idbSet(key, legacy);
+        return { data: legacy, migratedFromLocalStorage: true, error: null };
+      }
     }
     return { data: null, migratedFromLocalStorage: false, error: null };
   } catch (err) {
-    const legacy = readLegacyLocalStorageSnapshot();
+    const legacy = uid ? null : readLegacyLocalStorageSnapshot();
     return {
       data: legacy,
       migratedFromLocalStorage: Boolean(legacy),
@@ -175,9 +224,12 @@ export async function loadPersistedSnapshot(): Promise<{
   }
 }
 
-export async function savePersistedSnapshot(snapshot: SopSnapshot): Promise<{ ok: boolean; error?: string }> {
+export async function savePersistedSnapshot(
+  snapshot: SopSnapshot,
+  uid?: string | null
+): Promise<{ ok: boolean; error?: string }> {
   try {
-    await idbSet(SNAPSHOT_KEY, snapshot);
+    await idbSet(snapshotKeyFor(uid), snapshot);
     return { ok: true };
   } catch (err) {
     return {
@@ -190,17 +242,18 @@ export async function savePersistedSnapshot(snapshot: SopSnapshot): Promise<{ ok
   }
 }
 
-export async function loadPersistedUiState(): Promise<Partial<UiState> | null> {
+export async function loadPersistedUiState(uid?: string | null): Promise<Partial<UiState> | null> {
   try {
-    return await idbGet<Partial<UiState>>(UI_KEY);
+    const raw = await idbGet<unknown>(uiKeyFor(uid));
+    return sanitizeUiState(raw);
   } catch {
     return null;
   }
 }
 
-export async function savePersistedUiState(uiState: UiState): Promise<void> {
+export async function savePersistedUiState(uiState: UiState, uid?: string | null): Promise<void> {
   try {
-    await idbSet(UI_KEY, uiState);
+    await idbSet(uiKeyFor(uid), uiState);
   } catch {
     // Non-critical UI preference save failure
   }

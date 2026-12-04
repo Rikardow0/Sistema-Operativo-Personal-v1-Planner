@@ -275,22 +275,59 @@ export function subscribeToCloudAuth(
     cb(null, true);
     return () => {};
   }
-  return onAuthStateChanged(rt.auth, (user: User | null) => {
-    if (!user) {
-      cb(null, true);
-      return;
+
+  let settled = false;
+  const fallbackTimer = setTimeout(() => {
+    if (!settled) {
+      settled = true;
+      const cur = rt.auth.currentUser;
+      cb(
+        cur
+          ? {
+              uid: cur.uid,
+              email: cur.email,
+              displayName: cur.displayName,
+              photoURL: cur.photoURL,
+              emailVerified: cur.emailVerified,
+            }
+          : null,
+        true
+      );
     }
-    cb(
-      {
-        uid: user.uid,
-        email: user.email,
-        displayName: user.displayName,
-        photoURL: user.photoURL,
-        emailVerified: user.emailVerified,
-      },
-      true
-    );
-  });
+  }, 4000);
+
+  const unsub = onAuthStateChanged(
+    rt.auth,
+    (user: User | null) => {
+      settled = true;
+      clearTimeout(fallbackTimer);
+      if (!user) {
+        cb(null, true);
+        return;
+      }
+      cb(
+        {
+          uid: user.uid,
+          email: user.email,
+          displayName: user.displayName,
+          photoURL: user.photoURL,
+          emailVerified: user.emailVerified,
+        },
+        true
+      );
+    },
+    (err) => {
+      console.error('Firebase Auth state fallback:', err);
+      settled = true;
+      clearTimeout(fallbackTimer);
+      cb(null, true);
+    }
+  );
+
+  return () => {
+    clearTimeout(fallbackTimer);
+    unsub();
+  };
 }
 
 export async function signInCloudWithGoogle(): Promise<{ ok: boolean; user?: CloudUser; error?: string }> {
@@ -316,9 +353,20 @@ export async function signInCloudWithGoogle(): Promise<{ ok: boolean; user?: Clo
       },
     };
   } catch (err) {
+    const raw = err instanceof Error ? err.message : 'No se pudo iniciar sesión con Google';
+    let friendly = raw;
+    if (raw.includes('auth/popup-blocked')) {
+      friendly =
+        'Tu navegador bloqueó la ventana emergente de Google. Permite las ventanas emergentes para este sitio e inténtalo de nuevo.';
+    } else if (raw.includes('auth/popup-closed-by-user') || raw.includes('auth/cancelled-popup-request')) {
+      friendly = 'Se cerró la ventana de inicio de sesión antes de completar el ingreso.';
+    } else if (raw.includes('auth/unauthorized-domain')) {
+      friendly =
+        'Este dominio no está autorizado aún en Firebase Auth. Abre el enlace desde la vista de AI Studio o agrega el dominio en Firebase Console.';
+    }
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'No se pudo iniciar sesión con Google',
+      error: friendly,
     };
   }
 }

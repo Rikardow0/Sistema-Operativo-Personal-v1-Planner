@@ -236,13 +236,18 @@ export default function App() {
   const paintTargetRef = useRef<'Cumplido' | 'Pendiente'>('Cumplido');
   const [layoutMode, setLayoutMode] = useState<'auto' | 'pc' | 'mobile'>('auto');
 
-  // Firebase Auth + Perfil en la nube
+  // Firebase Auth + Perfil único en la nube por cuenta de Google
   const [authReady, setAuthReady] = useState(false);
   const [cloudUser, setCloudUser] = useState<CloudUser | null>(null);
   const [cloudProfile, setCloudProfile] = useState<CloudProfile | null>(null);
   const [cloudHydrated, setCloudHydrated] = useState(false);
   const [cloudSyncStatus, setCloudSyncStatus] = useState<string>('Modo local (IndexedDB)');
   const [cloudAuthBusy, setCloudAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [guestMode, setGuestMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('autostart') === '1';
+  });
 
   const updateUi = useCallback((patch: Partial<UiState>) => {
     setUiState((prev) => ({ ...prev, ...patch }));
@@ -277,39 +282,45 @@ export default function App() {
     if (d.ingresos) setIngresos(d.ingresos);
   }, []);
 
-  // Hidratación inicial desde IndexedDB (con migración automática de localStorage y soporte ?autostart=1)
-  useEffect(() => {
-    let active = true;
-    (async () => {
-      const [persisted, savedUi] = await Promise.all([
-        loadPersistedSnapshot(),
-        loadPersistedUiState(),
-      ]);
-      if (!active) return;
+  const resetEstadoEnMemoria = useCallback(() => {
+    setCicloConfig(null);
+    setUiState(DEFAULT_UI_STATE);
+    setCategorias(CANONES_PRECONFIGURADOS);
+    setBloquesDia(DEFAULT_BLOQUES_DIA);
+    setHistorialBloques([]);
+    setEnfoquesMatrix({
+      periodo: {},
+      anio: {},
+      semestre: {},
+      trimestre: {},
+      mes: {},
+      semana: {},
+      dia: {},
+    });
+    setCatalogoCHR(COSTUMBRES_HABITOS_RUTINAS_DEFAULT);
+    setDailyObjectives(OBJETIVOS_DIARIOS_DEFAULT);
+    setDailyObjectiveMarks({});
+    setSchedulesByDate({});
+    setMinutesByDateHour({});
+    setTasks([]);
+    setTasks10d([]);
+    setTasks15d([]);
+    setCustomRanges([]);
+    setRangosCustomSpaces(RANGOS_SPACES_DEFAULT);
+    setCategoriasRangoLibre(CATEGORIAS_RANGO_LIBRE_DEFAULT);
+    setCategorias10d(CATEGORIAS_10D_DEFAULT);
+    setCategorias15d(CATEGORIAS_15D_DEFAULT);
+    setCalendarMarkers(MARCADORES_DEFAULT);
+    setNewsConfig(NEWS_CONFIG_DEFAULT);
+    setDiarioMatrix(DIARIO_MATRIX_DEFAULT);
+    setDiaryEntries([]);
+    setDailyClusters({});
+    setDriveBridgeCfg(DRIVE_BRIDGE_DEFAULT);
+    setFinanzas(FINANZAS_DEFAULT);
+    setIngresos([]);
+  }, []);
 
-      if (persisted.error) setStorageError(persisted.error);
-      if (savedUi) setUiState((prev) => ({ ...prev, ...savedUi }));
-
-      if (persisted.data) {
-        aplicarSnapshot(persisted.data);
-        if (persisted.migratedFromLocalStorage) {
-          showToast('Datos migrados de localStorage a IndexedDB (formato ISO)');
-        }
-      } else if (
-        typeof window !== 'undefined' &&
-        new URLSearchParams(window.location.search).get('autostart') === '1'
-      ) {
-        const y = new Date().getFullYear();
-        setCicloConfig({ anioBase: y });
-      }
-      setHydrated(true);
-    })();
-    return () => {
-      active = false;
-    };
-  }, [aplicarSnapshot, showToast]);
-
-  // Suscripción a Firebase Auth (perfiles por cuenta de Google)
+  // 1. Suscripción a Firebase Auth (perfiles únicos por cuenta de Google)
   useEffect(() => {
     const unsub = subscribeToCloudAuth((user, ready) => {
       setCloudUser(user);
@@ -319,47 +330,89 @@ export default function App() {
         setCloudHydrated(false);
         setCloudSyncStatus('Modo local (IndexedDB)');
       } else {
-        setCloudSyncStatus('Cargando perfil en la nube…');
+        setAuthError(null);
+        setGuestMode(false);
+        setCloudSyncStatus('Cargando tu perfil en la nube…');
       }
     });
     return unsub;
   }, []);
 
-  // Hidratación automática del perfil en Firestore al iniciar sesión con Google
+  // 2. Hidratación aislada por cuenta (UID de Google o modo local/invitado)
   useEffect(() => {
-    if (!authReady || !hydrated || !cloudUser) return;
-    let active = true;
-    setCloudHydrated(false);
-    (async () => {
-      try {
-        const res = await loadSnapshotFromFirestore(cloudUser);
-        if (!active) return;
-        if (res.profile) setCloudProfile(res.profile);
+    if (!authReady) return;
+    if (isFirebaseConfigured() && !cloudUser && !guestMode) {
+      setHydrated(true);
+      return;
+    }
 
-        if (res.ok && res.raw) {
-          const validated = validarSnapshotImportado(res.raw);
-          if (validated.ok) {
-            aplicarSnapshot(validated.data);
-            setCloudSyncStatus('Perfil sincronizado en la nube');
-            showToast(`Perfil en la nube cargado (${res.profile?.displayName || cloudUser.email || 'Google'})`);
-          } else {
-            setCloudSyncStatus('Perfil conectado (copia local activa)');
-          }
-        } else {
-          setCloudSyncStatus('Perfil en la nube listo');
+    let active = true;
+    const uidScope = cloudUser?.uid || null;
+    setHydrated(false);
+    setCloudHydrated(false);
+    resetEstadoEnMemoria();
+
+    (async () => {
+      const [persisted, savedUi] = await Promise.all([
+        loadPersistedSnapshot(uidScope),
+        loadPersistedUiState(uidScope),
+      ]);
+      if (!active) return;
+
+      if (persisted.error) setStorageError(persisted.error);
+      if (savedUi) setUiState((prev) => ({ ...prev, ...savedUi }));
+
+      let loadedAny = false;
+      if (persisted.data) {
+        aplicarSnapshot(persisted.data);
+        loadedAny = Boolean(persisted.data.cicloConfig);
+        if (persisted.migratedFromLocalStorage) {
+          showToast('Datos migrados de localStorage a IndexedDB (formato ISO)');
         }
-      } catch (err) {
-        if (!active) return;
-        const msg = err instanceof Error ? err.message : 'Error conectando con la nube';
-        setCloudSyncStatus(`Error nube: ${msg.slice(0, 80)}`);
-      } finally {
-        if (active) setCloudHydrated(true);
       }
+
+      if (cloudUser) {
+        try {
+          const res = await loadSnapshotFromFirestore(cloudUser);
+          if (!active) return;
+          if (res.profile) setCloudProfile(res.profile);
+
+          if (res.ok && res.raw) {
+            const validated = validarSnapshotImportado(res.raw);
+            if (validated.ok) {
+              aplicarSnapshot(validated.data);
+              loadedAny = Boolean(validated.data.cicloConfig);
+              setCloudSyncStatus('Perfil sincronizado en la nube');
+              showToast(`Perfil cargado: ${res.profile?.displayName || cloudUser.email || 'Google'}`);
+            } else {
+              setCloudSyncStatus('Perfil conectado');
+            }
+          } else {
+            setCloudSyncStatus('Cuenta conectada · lista para guardar');
+          }
+        } catch (err) {
+          if (!active) return;
+          const msg = err instanceof Error ? err.message : 'Error conectando con la nube';
+          setCloudSyncStatus(`Error nube: ${msg.slice(0, 80)}`);
+        } finally {
+          if (active) setCloudHydrated(true);
+        }
+      } else if (
+        !loadedAny &&
+        typeof window !== 'undefined' &&
+        new URLSearchParams(window.location.search).get('autostart') === '1'
+      ) {
+        const y = new Date().getFullYear();
+        setCicloConfig({ anioBase: y });
+      }
+
+      if (active) setHydrated(true);
     })();
+
     return () => {
       active = false;
     };
-  }, [authReady, hydrated, cloudUser, aplicarSnapshot, showToast]);
+  }, [authReady, cloudUser, guestMode, aplicarSnapshot, resetEstadoEnMemoria, showToast]);
 
   const buildSnapshot = useCallback((): SopSnapshot => {
     return {
@@ -421,20 +474,20 @@ export default function App() {
     ingresos,
   ]);
 
-  // Persistencia debounced en IndexedDB + Firestore autenticado + Drive Bridge opcional
+  // Persistencia debounced en IndexedDB (aislada por UID) + Firestore autenticado + Drive Bridge opcional
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || (!cloudUser && isFirebaseConfigured() && !guestMode)) return;
     const t = setTimeout(() => {
-      void savePersistedUiState(uiState);
+      void savePersistedUiState(uiState, cloudUser?.uid || null);
     }, 300);
     return () => clearTimeout(t);
-  }, [hydrated, uiState]);
+  }, [hydrated, uiState, cloudUser, guestMode]);
 
   useEffect(() => {
-    if (!hydrated || !cicloConfig) return;
+    if (!hydrated || !cicloConfig || (!cloudUser && isFirebaseConfigured() && !guestMode)) return;
     const t = setTimeout(async () => {
       const snap = buildSnapshot();
-      const res = await savePersistedSnapshot(snap);
+      const res = await savePersistedSnapshot(snap, cloudUser?.uid || null);
       if (!res.ok) {
         setStorageError(res.error || 'Error guardando en IndexedDB');
       } else {
@@ -1136,7 +1189,7 @@ export default function App() {
 
   const exportarXLSX = () => {
     if (!cicloConfig) return;
-    exportarExcelCompleto({
+    void exportarExcelCompleto({
       anioBase: cicloConfig.anioBase,
       currentIsoWeekKey,
       fechaDiaActivoIso: fechaDiaActivo.isoDate,
@@ -1152,8 +1205,9 @@ export default function App() {
       dailyObjectives,
       dailyObjectiveMarks,
       metricasCumplimientoSem,
+    }).then(() => {
+      showToast('Libro Excel (.xlsx) de 9 hojas descargado');
     });
-    showToast('Libro Excel (.xlsx) de 9 hojas descargado');
   };
 
   const importarJSON = (file: File | null) => {
@@ -1196,7 +1250,10 @@ export default function App() {
   };
 
   const activeBlockObj = useMemo(
-    () => bloquesDia.find((b) => b.id === uiState.selectedBlockId) || bloquesDia[0],
+    () =>
+      bloquesDia.find((b) => b.id === uiState.selectedBlockId) ||
+      bloquesDia[0] ||
+      DEFAULT_BLOQUES_DIA[0],
     [bloquesDia, uiState.selectedBlockId]
   );
   const horasDelBloqueActivo = useMemo(
@@ -1205,13 +1262,77 @@ export default function App() {
   );
 
   // =========================================================================
-  // PANTALLA DE CARGA O INICIALIZACIÓN DE CICLO (4 periodos × 4 años = 16 años)
+  // PANTALLA DE CARGA, INICIO DE SESIÓN ÚNICO (GOOGLE) E INICIALIZACIÓN DE CICLO
   // =========================================================================
-  if (!hydrated) {
+  if (!authReady || !hydrated) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6 text-sm font-semibold text-slate-600">
-        Cargando S.O.P. V6 desde IndexedDB…
+      <div className="min-h-screen bg-slate-950 text-slate-200 flex items-center justify-center p-6 text-sm font-semibold">
+        {cloudUser
+          ? `Cargando tu perfil en la nube (${cloudUser.email || 'Google'})…`
+          : 'Cargando S.O.P. V6…'}
       </div>
+    );
+  }
+
+  // Gate de cuenta única con Google cuando Firebase está habilitado
+  if (isFirebaseConfigured() && !cloudUser && !guestMode) {
+    return (
+      <main className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-4">
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-7 shadow-2xl animate-zoom-in space-y-5">
+          <div className="flex items-center gap-3">
+            <div className="w-11 h-11 rounded-xl bg-indigo-600 flex items-center justify-center shrink-0">
+              <Compass className="w-6 h-6 text-white" aria-hidden="true" />
+            </div>
+            <div>
+              <h1 className="text-xl font-bold text-white">S.O.P. V6</h1>
+              <p className="text-xs text-slate-400">Tu perfil único guardado en la nube</p>
+            </div>
+          </div>
+
+          <p className="text-sm text-slate-300 leading-relaxed">
+            Inicia sesión con tu correo de <strong className="text-white">Google</strong> para crear o abrir tu cuenta única. Tu horario 24h, tablero doble, clúster de habilidad y diario se sincronizarán automáticamente en PC y móvil.
+          </p>
+
+          {authError && (
+            <div
+              role="alert"
+              className="bg-rose-950/70 border border-rose-500/40 text-rose-200 text-xs rounded-xl p-3 leading-relaxed"
+            >
+              {authError}
+            </div>
+          )}
+
+          <button
+            type="button"
+            disabled={cloudAuthBusy}
+            onClick={async () => {
+              setAuthError(null);
+              setCloudAuthBusy(true);
+              const res = await signInCloudWithGoogle();
+              setCloudAuthBusy(false);
+              if (!res.ok) {
+                setAuthError(res.error || 'No se pudo iniciar sesión con Google.');
+              }
+            }}
+            className="w-full bg-white hover:bg-slate-100 text-slate-950 font-bold text-sm py-3.5 px-4 rounded-xl transition-colors flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 shadow-lg"
+          >
+            <LogIn className="w-4 h-4" aria-hidden="true" />
+            <span>
+              {cloudAuthBusy ? 'Abriendo Google…' : 'Ingresar con mi cuenta de Google'}
+            </span>
+          </button>
+
+          <div className="pt-3 border-t border-slate-800 text-center">
+            <button
+              type="button"
+              onClick={() => setGuestMode(true)}
+              className="text-xs text-slate-400 hover:text-slate-200 underline cursor-pointer"
+            >
+              Continuar sin cuenta (solo guardar en este navegador)
+            </button>
+          </div>
+        </div>
+      </main>
     );
   }
 
@@ -2110,7 +2231,9 @@ export default function App() {
           }}
           onCloudSignOut={async () => {
             await signOutCloud();
-            showToast('Sesión cerrada');
+            setGuestMode(false);
+            resetEstadoEnMemoria();
+            showToast('Sesión cerrada. Elige una cuenta para ingresar.');
           }}
           onCloudPushNow={async () => {
             if (!cloudUser) return;
