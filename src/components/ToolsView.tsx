@@ -1,0 +1,733 @@
+import { useState } from 'react';
+import { Cloud, Coins, Newspaper, Paintbrush, ShieldCheck, LogOut, LogIn } from 'lucide-react';
+import { BTN, CARD, INP, MESES } from '../constants/catalogs';
+import type {
+  Categoria,
+  CHRItem,
+  DriveBridgeConfig,
+  FechaDiaInfo,
+  FinanzasData,
+  IngresoItem,
+  NewsConfig,
+  ToolsSubTab,
+} from '../types/sop';
+import type { CloudUser } from '../utils/cloudSync';
+import { isFirebaseConfigured } from '../utils/cloudSync';
+
+interface ToolsViewProps {
+  activeTab: ToolsSubTab;
+  onChangeTab: (tab: ToolsSubTab) => void;
+  selectedYear: string;
+  selectedMonthIdx: number;
+  fechaDiaActivo: FechaDiaInfo;
+  categorias: Record<string, Categoria>;
+  onUpdateCategoria: (key: string, patch: Partial<Categoria>) => void;
+  onDeleteCategoria: (key: string) => void;
+  onCreateCategoria: (nombre: string, emoji: string, color: string, meta: number) => void;
+  catalogoCHR: CHRItem[];
+  onAddCHR: (item: Omit<CHRItem, 'id'>) => void;
+  onDeleteCHR: (id: string) => void;
+  onMarkRoutine: (id: string, delta: number) => void;
+  newsConfig: NewsConfig;
+  onChangeNewsConfig: (updater: (prev: NewsConfig) => NewsConfig) => void;
+  finanzas: FinanzasData;
+  onChangeFinanzas: (patch: Partial<FinanzasData>) => void;
+  ingresos: IngresoItem[];
+  onAddIngreso: (concepto: string, monto: number) => void;
+  onDeleteIngreso: (id: string) => void;
+  driveBridgeCfg: DriveBridgeConfig;
+  onChangeDriveBridge: (patch: Partial<DriveBridgeConfig>) => void;
+  onSyncDriveNow: () => void;
+  cloudUser: CloudUser | null;
+  cloudSyncStatus: string;
+  onCloudSignIn: () => void;
+  onCloudSignOut: () => void;
+  onCloudPull: () => void;
+  onExportJSON: () => void;
+  onExportXLSX: () => void;
+  onImportJSON: (file: File | null) => void;
+  onRequestCloseCycle: () => void;
+  showToast: (msg: string) => void;
+}
+
+export function ToolsView(props: ToolsViewProps) {
+  const { activeTab, onChangeTab } = props;
+
+  const [cNombre, setCNombre] = useState('');
+  const [cEmoji, setCEmoji] = useState('⭐');
+  const [cColor, setCColor] = useState('#4f46e5');
+  const [cMeta, setCMeta] = useState(5);
+
+  const [chrInputs, setChrInputs] = useState({ Costumbre: '', Hábito: '', Rutina: '' });
+  const [rCant, setRCant] = useState(10);
+  const [rUni, setRUni] = useState<'rep' | 'seg'>('rep');
+  const [rVeces, setRVeces] = useState(1);
+
+  const [nuevoMsgNews, setNuevoMsgNews] = useState('');
+  const [ingConcepto, setIngConcepto] = useState('');
+  const [ingMonto, setIngMonto] = useState('');
+
+  const tabs: Array<{ id: ToolsSubTab; label: string; Icon: typeof Paintbrush }> = [
+    { id: 'pinceles', label: 'Pinceles y Catálogo', Icon: Paintbrush },
+    { id: 'noticias', label: 'Barra de Noticias', Icon: Newspaper },
+    { id: 'finanzas', label: 'Finanzas', Icon: Coins },
+    { id: 'respaldo', label: 'Respaldo y Nube', Icon: Cloud },
+  ];
+
+  const balance = (Number(props.finanzas.totalGanancia) || 0) - (Number(props.finanzas.totalDeuda) || 0);
+  const ingresosMes = props.ingresos.filter(
+    (i) => String(i.anio) === String(props.selectedYear) && Number(i.mes) === Number(props.selectedMonthIdx)
+  );
+  const totalIngMes = ingresosMes.reduce((a, i) => a + (Number(i.monto) || 0), 0);
+  const firebaseEnabled = isFirebaseConfigured();
+
+  const renderCHRCard = (tipo: CHRItem['tipo']) => {
+    const items = props.catalogoCHR.filter((x) => x.tipo === tipo);
+    const dia = props.fechaDiaActivo.isoDate;
+    return (
+      <div key={tipo} className={`${CARD} space-y-2.5`}>
+        <h3 className="text-xs font-bold text-slate-700">{tipo}s</h3>
+        {items.length === 0 && (
+          <p className="text-xs text-slate-500">Aún no hay {tipo.toLowerCase()}s registradas.</p>
+        )}
+        {items.map((x) => {
+          const meta = x.vecesDia || 1;
+          const hecho = Number((x.cumplimiento || {})[dia]) || 0;
+          return (
+            <div key={x.id} className="text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 space-y-1.5">
+              <div className="flex justify-between items-center gap-2 font-semibold">
+                <span>
+                  {x.nombre}
+                  {tipo === 'Rutina' && x.cantidad
+                    ? ` · ${x.cantidad} ${x.unidad === 'seg' ? 'seg' : 'reps'} × ${meta}/día`
+                    : ''}
+                </span>
+                <button
+                  type="button"
+                  aria-label={`Eliminar ${x.nombre}`}
+                  className="text-rose-600 font-bold cursor-pointer"
+                  onClick={() => props.onDeleteCHR(x.id)}
+                >
+                  ✕
+                </button>
+              </div>
+              {tipo === 'Rutina' && (
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <span className={`font-mono-num font-bold ${hecho >= meta ? 'text-emerald-700' : 'text-slate-600'}`}>
+                      {dia}: {hecho}/{meta} {hecho >= meta ? '(cumplida)' : ''}
+                    </span>
+                    <button type="button" className={BTN} onClick={() => props.onMarkRoutine(x.id, 1)}>
+                      + Hecha
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Restar cumplimiento de ${x.nombre}`}
+                      className="bg-slate-200 hover:bg-slate-300 font-bold text-xs px-2.5 py-1.5 rounded-lg cursor-pointer"
+                      onClick={() => props.onMarkRoutine(x.id, -1)}
+                    >
+                      −
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const nom = chrInputs[tipo].trim();
+            if (!nom) {
+              props.showToast('Escribe un nombre');
+              return;
+            }
+            if (tipo === 'Rutina' && (!(rCant > 0) || !(rVeces > 0))) {
+              props.showToast('Indica cantidad y veces por día mayores a 0');
+              return;
+            }
+            props.onAddCHR(
+              tipo === 'Rutina'
+                ? { tipo, nombre: nom, cantidad: rCant, unidad: rUni, vecesDia: rVeces, cumplimiento: {} }
+                : { tipo, nombre: nom }
+            );
+            setChrInputs((prev) => ({ ...prev, [tipo]: '' }));
+          }}
+          className="flex gap-2 flex-wrap"
+        >
+          <input
+            aria-label={`Añadir ${tipo.toLowerCase()}`}
+            className={`${INP} flex-1 min-w-[8rem]`}
+            placeholder={`Añadir ${tipo.toLowerCase()}…`}
+            value={chrInputs[tipo]}
+            onChange={(e) => setChrInputs((prev) => ({ ...prev, [tipo]: e.target.value }))}
+          />
+          {tipo === 'Rutina' && (
+            <>
+              <input
+                type="number"
+                aria-label="Cantidad o segundos"
+                min={1}
+                className={`${INP} !w-16`}
+                value={rCant}
+                onChange={(e) => setRCant(Number(e.target.value))}
+              />
+              <select
+                aria-label="Unidad"
+                className={`${INP} !w-20`}
+                value={rUni}
+                onChange={(e) => setRUni(e.target.value as 'rep' | 'seg')}
+              >
+                <option value="rep">reps</option>
+                <option value="seg">seg</option>
+              </select>
+              <input
+                type="number"
+                aria-label="Veces por día"
+                min={1}
+                className={`${INP} !w-16`}
+                value={rVeces}
+                onChange={(e) => setRVeces(Number(e.target.value))}
+              />
+            </>
+          )}
+          <button type="submit" className={BTN}>
+            Agregar
+          </button>
+        </form>
+      </div>
+    );
+  };
+
+  return (
+    <div className="space-y-4 animate-fade-in">
+      <div role="tablist" aria-label="Herramientas del S.O.P." className="flex items-center gap-1.5 bg-slate-100 p-1.5 rounded-xl border border-slate-200 overflow-x-auto no-scrollbar">
+        {tabs.map(({ id, label, Icon }) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === id}
+            onClick={() => onChangeTab(id)}
+            className={`shrink-0 flex-1 px-3 py-2 rounded-lg text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              activeTab === id
+                ? 'bg-indigo-600 text-white shadow-sm'
+                : 'bg-white text-slate-700 hover:bg-slate-50 border border-slate-200/80'
+            }`}
+          >
+            <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>{label}</span>
+          </button>
+        ))}
+      </div>
+
+      {activeTab === 'pinceles' && (
+        <div className="space-y-4">
+          <div className={`${CARD} space-y-2`}>
+            <h3 className="text-xs font-bold text-slate-700 mb-2">Cánones y metas semanales (horas)</h3>
+            {Object.keys(props.categorias).map((k) => {
+              const c = props.categorias[k];
+              return (
+                <div key={k} className="flex items-center gap-2 text-xs font-semibold">
+                  <input
+                    type="color"
+                    aria-label={`Color de ${c.nombre}`}
+                    value={c.color}
+                    onChange={(e) => props.onUpdateCategoria(k, { color: e.target.value })}
+                    className="w-7 h-7 rounded cursor-pointer border border-slate-200"
+                  />
+                  <span className="flex-1 truncate">{c.nombre}</span>
+                  <input
+                    type="number"
+                    aria-label={`Meta semanal en horas de ${c.nombre}`}
+                    className={`${INP} !w-20 font-mono-num`}
+                    value={c.meta}
+                    onChange={(e) => props.onUpdateCategoria(k, { meta: Number(e.target.value) || 0 })}
+                  />
+                  <span className="text-slate-500">h</span>
+                  {k !== 'Sin Asignar' && (
+                    <button
+                      type="button"
+                      aria-label={`Eliminar canon ${c.nombre}`}
+                      className="text-rose-600 font-bold px-1 cursor-pointer"
+                      onClick={() => props.onDeleteCategoria(k)}
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!cNombre.trim()) return;
+              props.onCreateCategoria(cNombre.trim(), cEmoji, cColor, cMeta);
+              setCNombre('');
+            }}
+            className={`${CARD} grid grid-cols-2 sm:grid-cols-4 gap-2`}
+          >
+            <input
+              aria-label="Nombre del nuevo canon"
+              className={`${INP} sm:col-span-2`}
+              placeholder="Nombre del nuevo canon"
+              value={cNombre}
+              onChange={(e) => setCNombre(e.target.value)}
+            />
+            <input
+              aria-label="Emoji del canon"
+              className={INP}
+              placeholder="Emoji"
+              value={cEmoji}
+              onChange={(e) => setCEmoji(e.target.value)}
+            />
+            <div className="flex gap-2">
+              <input
+                type="color"
+                aria-label="Color del nuevo canon"
+                className="w-9 h-8 rounded border border-slate-200 cursor-pointer"
+                value={cColor}
+                onChange={(e) => setCColor(e.target.value)}
+              />
+              <input
+                type="number"
+                aria-label="Meta en horas"
+                className={`${INP} font-mono-num`}
+                value={cMeta}
+                onChange={(e) => setCMeta(Number(e.target.value))}
+              />
+            </div>
+            <button type="submit" className={`${BTN} col-span-2 sm:col-span-4`}>
+              Crear canon
+            </button>
+          </form>
+
+          {renderCHRCard('Costumbre')}
+          {renderCHRCard('Hábito')}
+          {renderCHRCard('Rutina')}
+        </div>
+      )}
+
+      {activeTab === 'noticias' && (
+        <div className="space-y-4">
+          <div className={`${CARD} space-y-3`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-bold text-slate-800">Configuración de la Barra de Noticias</h3>
+              <label className="text-xs font-semibold flex items-center gap-2 text-indigo-700">
+                <input
+                  type="checkbox"
+                  checked={!!props.newsConfig.mostrarBarra}
+                  onChange={(e) =>
+                    props.onChangeNewsConfig((prev) => ({ ...prev, mostrarBarra: e.target.checked }))
+                  }
+                />
+                Mostrar barra superior
+              </label>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <label className="text-xs font-semibold text-slate-600">
+                Modo de selección
+                <select
+                  className={`${INP} mt-1`}
+                  value={props.newsConfig.modoRandom ? 'random' : 'orden'}
+                  onChange={(e) =>
+                    props.onChangeNewsConfig((prev) => ({ ...prev, modoRandom: e.target.value === 'random' }))
+                  }
+                >
+                  <option value="random">Aleatorio al avanzar</option>
+                  <option value="orden">Secuencial en orden</option>
+                </select>
+              </label>
+              <label className="text-xs font-semibold text-slate-600">
+                Velocidad base (seg)
+                <input
+                  type="number"
+                  min={4}
+                  max={120}
+                  className={`${INP} mt-1 font-mono-num`}
+                  value={props.newsConfig.intervaloSeg}
+                  onChange={(e) =>
+                    props.onChangeNewsConfig((prev) => ({
+                      ...prev,
+                      intervaloSeg: Number(e.target.value) || 14,
+                    }))
+                  }
+                />
+              </label>
+              <label className="text-xs font-semibold text-slate-600">
+                Ventana de eventos próximos (días)
+                <input
+                  type="number"
+                  min={1}
+                  max={90}
+                  className={`${INP} mt-1 font-mono-num`}
+                  value={props.newsConfig.diasAvisoEventos}
+                  onChange={(e) =>
+                    props.onChangeNewsConfig((prev) => ({
+                      ...prev,
+                      diasAvisoEventos: Number(e.target.value) || 15,
+                    }))
+                  }
+                />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 text-xs font-medium pt-1">
+              {(
+                [
+                  ['proximoEvento', 'Próximos eventos exactos'],
+                  ['festivos', 'Días festivos cercanos'],
+                  ['cumpleanos', 'Cumpleaños cercanos'],
+                  ['reglasNumeros', 'Reglas de días (Día 25, Viernes 13)'],
+                  ['analisisDatos', 'Análisis semanal de horas'],
+                  ['tareasPendientes', 'Tareas pendientes por asignar'],
+                  ['tareas10y15', 'Rangos de tiempo (10d, 15d y N días)'],
+                  ['notasDiario', 'Notas del Diario notificables'],
+                  ['enfoques', 'Enfoques activos de la Matrix'],
+                  ['cumplimientoSemanal', 'Cumplimiento semanal (24h + X)'],
+                  ['horasVaciasManana', 'Horas vacías del día siguiente'],
+                  ['clusterDia', 'Estado del Clúster de Habilidad'],
+                  ['mensajesCustom', 'Avisos personalizados'],
+                ] as const
+              ).map(([k, label]) => (
+                <label
+                  key={k}
+                  className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl p-2 cursor-pointer"
+                >
+                  <input
+                    type="checkbox"
+                    checked={!!props.newsConfig.fuentes[k]}
+                    onChange={(e) =>
+                      props.onChangeNewsConfig((prev) => ({
+                        ...prev,
+                        fuentes: { ...prev.fuentes, [k]: e.target.checked },
+                      }))
+                    }
+                  />
+                  <span>{label}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+
+          <div className={`${CARD} space-y-2.5`}>
+            <h4 className="text-xs font-bold text-slate-700">Avisos personalizados</h4>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const txt = nuevoMsgNews.trim();
+                if (!txt) return;
+                props.onChangeNewsConfig((prev) => ({
+                  ...prev,
+                  mensajesCustom: [{ id: `msg_${Date.now()}`, texto: txt, activo: true }, ...prev.mensajesCustom],
+                }));
+                setNuevoMsgNews('');
+              }}
+              className="flex gap-2"
+            >
+              <input
+                aria-label="Nuevo aviso personalizado"
+                className={INP}
+                placeholder="Escribe un recordatorio para rotar en la barra..."
+                value={nuevoMsgNews}
+                onChange={(e) => setNuevoMsgNews(e.target.value)}
+              />
+              <button type="submit" className={BTN}>
+                Añadir
+              </button>
+            </form>
+            {props.newsConfig.mensajesCustom.map((m) => (
+              <div
+                key={m.id}
+                className="flex items-center justify-between text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5"
+              >
+                <span>{m.texto}</span>
+                <button
+                  type="button"
+                  aria-label={`Eliminar aviso ${m.texto}`}
+                  className="text-rose-600 font-bold cursor-pointer"
+                  onClick={() =>
+                    props.onChangeNewsConfig((prev) => ({
+                      ...prev,
+                      mensajesCustom: prev.mensajesCustom.filter((x) => x.id !== m.id),
+                    }))
+                  }
+                >
+                  ✕
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'finanzas' && (
+        <div className="space-y-4">
+          <div className={`${CARD} grid grid-cols-1 sm:grid-cols-2 gap-3`}>
+            {(
+              [
+                ['totalDeuda', 'Deuda Total'],
+                ['totalGanancia', 'Ganancia Total'],
+                ['totalPagado', 'Total Pagado'],
+                ['llegadoEnElMes', 'Llegado en el Mes'],
+              ] as const
+            ).map(([k, n]) => (
+              <label key={k} className="text-xs font-semibold text-slate-600">
+                {n}
+                <input
+                  type="number"
+                  className={`${INP} mt-1 font-mono-num`}
+                  value={props.finanzas[k]}
+                  onChange={(e) => props.onChangeFinanzas({ [k]: Number(e.target.value) || 0 })}
+                />
+              </label>
+            ))}
+            <div
+              className={`sm:col-span-2 rounded-xl p-3 text-center font-bold font-mono-num border ${
+                balance >= 0
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                  : 'bg-rose-50 text-rose-800 border-rose-200'
+              }`}
+            >
+              Balance Neto: {balance.toLocaleString('es-CO')}
+            </div>
+          </div>
+
+          <div className={`${CARD} space-y-3`}>
+            <h3 className="text-xs font-bold text-slate-700">
+              Ingresos de {MESES[props.selectedMonthIdx]} {props.selectedYear}
+            </h3>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const monto = Number(ingMonto);
+                if (!ingConcepto.trim() || !(monto > 0)) {
+                  props.showToast('Escribe el concepto y un monto mayor a 0');
+                  return;
+                }
+                props.onAddIngreso(ingConcepto.trim(), monto);
+                setIngConcepto('');
+                setIngMonto('');
+              }}
+              className="grid grid-cols-3 gap-2"
+            >
+              <input
+                aria-label="Concepto del ingreso"
+                className={`${INP} col-span-2`}
+                placeholder="Concepto del ingreso"
+                value={ingConcepto}
+                onChange={(e) => setIngConcepto(e.target.value)}
+              />
+              <input
+                type="number"
+                aria-label="Monto del ingreso"
+                min={0}
+                className={`${INP} font-mono-num`}
+                placeholder="Monto"
+                value={ingMonto}
+                onChange={(e) => setIngMonto(e.target.value)}
+              />
+              <button type="submit" className={`${BTN} col-span-3`}>
+                Guardar ingreso
+              </button>
+            </form>
+
+            {ingresosMes.length === 0 ? (
+              <p className="text-xs text-slate-500">Sin ingresos registrados en este mes.</p>
+            ) : (
+              ingresosMes.map((i) => (
+                <div
+                  key={i.id}
+                  className="flex justify-between items-center text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg px-3 py-2"
+                >
+                  <span>
+                    {i.fecha} · {i.concepto}
+                  </span>
+                  <span className="font-mono-num flex items-center gap-2">
+                    {Number(i.monto).toLocaleString('es-CO')}
+                    <button
+                      type="button"
+                      aria-label={`Eliminar ingreso ${i.concepto}`}
+                      className="text-rose-600 font-bold cursor-pointer"
+                      onClick={() => props.onDeleteIngreso(i.id)}
+                    >
+                      ✕
+                    </button>
+                  </span>
+                </div>
+              ))
+            )}
+            <div className="text-right text-xs font-bold font-mono-num text-emerald-700">
+              Total del mes: {totalIngMes.toLocaleString('es-CO')}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'respaldo' && (
+        <div className="space-y-4">
+          {/* Firebase Auth + Firestore (opcional por .env) */}
+          <div className={`${CARD} space-y-3`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-indigo-600 shrink-0" aria-hidden="true" />
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Respaldo en Firebase (Autenticado por usuario)
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Se guarda únicamente bajo <code className="font-mono-num">users/&#123;uid&#125;/sop/estado</code>.
+                  </p>
+                </div>
+              </div>
+              <span className="text-xs font-semibold text-slate-600">{props.cloudSyncStatus}</span>
+            </div>
+
+            {!firebaseEnabled ? (
+              <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl p-3">
+                Modo local activo (IndexedDB). Para habilitar sincronización en la nube, define{' '}
+                <code className="font-mono-num">VITE_FIREBASE_*</code> en <code className="font-mono-num">.env.local</code> y despliega{' '}
+                <code className="font-mono-num">docs/firestore.rules</code>.
+              </p>
+            ) : props.cloudUser ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-xs">
+                <span className="font-semibold text-emerald-900">
+                  Sesión activa: {props.cloudUser.email || props.cloudUser.displayName || props.cloudUser.uid}
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={props.onCloudPull}
+                    className="bg-white hover:bg-slate-50 border border-emerald-300 text-emerald-800 font-semibold px-3 py-1.5 rounded-lg cursor-pointer"
+                  >
+                    Restaurar desde nube
+                  </button>
+                  <button
+                    type="button"
+                    onClick={props.onCloudSignOut}
+                    className="bg-slate-800 hover:bg-slate-900 text-white font-semibold px-3 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Salir</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={props.onCloudSignIn}
+                className={`${BTN} flex items-center gap-1.5`}
+              >
+                <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Iniciar sesión con Google (Firebase Auth)</span>
+              </button>
+            )}
+          </div>
+
+          {/* Google Apps Script con Token Secreto */}
+          <div className={`${CARD} space-y-3`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Sincronización con Google Sheets (Apps Script con Token)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Usa el script seguro incluido en <code className="font-mono-num">docs/google-apps-script.gs</code> con validación de <code className="font-mono-num">SOP_WEBHOOK_TOKEN</code>.
+                </p>
+              </div>
+              {props.driveBridgeCfg.lastSync && (
+                <span className="text-xs font-mono-num text-emerald-700 font-semibold">
+                  Última sinc: {props.driveBridgeCfg.lastSync}
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              <label className="text-xs font-semibold text-slate-600">
+                URL de la Web App (HTTPS)
+                <input
+                  type="url"
+                  className={`${INP} mt-1`}
+                  placeholder="https://script.google.com/macros/s/.../exec"
+                  value={props.driveBridgeCfg.webhookUrl}
+                  onChange={(e) => props.onChangeDriveBridge({ webhookUrl: e.target.value })}
+                />
+              </label>
+              <label className="text-xs font-semibold text-slate-600">
+                Token Secreto (mín. 12 caracteres)
+                <input
+                  type="password"
+                  className={`${INP} mt-1`}
+                  placeholder="Tu SOP_WEBHOOK_TOKEN"
+                  value={props.driveBridgeCfg.token}
+                  onChange={(e) => props.onChangeDriveBridge({ token: e.target.value })}
+                />
+              </label>
+            </div>
+
+            {props.driveBridgeCfg.lastStatus === 'error' && props.driveBridgeCfg.lastError && (
+              <div role="alert" className="text-xs font-semibold text-rose-800 bg-rose-50 border border-rose-200 rounded-xl p-2.5">
+                {props.driveBridgeCfg.lastError}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-xs font-semibold text-slate-700 flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={!!props.driveBridgeCfg.autoSync}
+                  onChange={(e) => props.onChangeDriveBridge({ autoSync: e.target.checked })}
+                />
+                Sincronizar automáticamente al guardar cambios
+              </label>
+              <button
+                type="button"
+                onClick={props.onSyncDriveNow}
+                className="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs px-3.5 py-2 rounded-lg cursor-pointer"
+              >
+                Sincronizar ahora con Sheets
+              </button>
+            </div>
+          </div>
+
+          {/* Exportación / Importación validada / Cierre de ciclo */}
+          <div className={`${CARD} space-y-3`}>
+            <h3 className="text-sm font-bold text-slate-900">Respaldos locales y cierre de ciclo</h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button type="button" className={BTN} onClick={props.onExportJSON}>
+                Descargar respaldo .json
+              </button>
+              <button type="button" className={BTN} onClick={props.onExportXLSX}>
+                Descargar Excel .xlsx (9 hojas)
+              </button>
+            </div>
+
+            <label className="block text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-xl p-3">
+              Importar respaldo .json (con validación de esquema y migración automática V6.4 → V6.5 ISO)
+              <input
+                type="file"
+                accept=".json,application/json"
+                className="block mt-2 text-xs"
+                onChange={(e) => {
+                  props.onImportJSON(e.target.files?.[0] || null);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+
+            <button
+              type="button"
+              className="w-full bg-rose-600 hover:bg-rose-700 text-white font-semibold text-xs px-3.5 py-2.5 rounded-lg cursor-pointer"
+              onClick={props.onRequestCloseCycle}
+            >
+              Cierre de Ciclo (exportar JSON + Excel y reiniciar)
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

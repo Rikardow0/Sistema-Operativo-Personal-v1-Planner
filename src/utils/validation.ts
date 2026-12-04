@@ -1,0 +1,249 @@
+import {
+  CANONES_PRECONFIGURADOS,
+  CATEGORIAS_10D_DEFAULT,
+  CATEGORIAS_15D_DEFAULT,
+  CATEGORIAS_RANGO_LIBRE_DEFAULT,
+  COSTUMBRES_HABITOS_RUTINAS_DEFAULT,
+  DEFAULT_BLOQUES_DIA,
+  DIARIO_MATRIX_DEFAULT,
+  DRIVE_BRIDGE_DEFAULT,
+  FINANZAS_DEFAULT,
+  MARCADORES_DEFAULT,
+  NEWS_CONFIG_DEFAULT,
+  OBJETIVOS_DIARIOS_DEFAULT,
+  RANGOS_SPACES_DEFAULT,
+} from '../constants/catalogs';
+import type { SopSnapshot } from '../types/sop';
+import { migrateLegacyMinutesToByDateHour, migrateLegacySchedulesToByDate } from './dates';
+
+export type SnapshotValidationResult =
+  | { ok: true; data: Partial<SopSnapshot>; migratedLegacy: boolean }
+  | { ok: false; error: string };
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function isSafeImageDataUrl(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(v)) return v;
+  return null;
+}
+
+/** Valida estrictamente cualquier archivo JSON importado (actual o legado V6.x) antes de aplicarlo al estado. */
+export function validarSnapshotImportado(raw: unknown): SnapshotValidationResult {
+  if (!isPlainObject(raw)) {
+    return { ok: false, error: 'El archivo no contiene un objeto JSON válido de S.O.P.' };
+  }
+
+  const recognizedKeys = [
+    'cicloConfig',
+    'categorias',
+    'schedulesByDate',
+    'schedulesByWeek',
+    'diaryEntries',
+    'tasks',
+    'dailyClusters',
+    'finanzas',
+  ];
+  const hasAnyRecognized = recognizedKeys.some((k) => k in raw);
+  if (!hasAnyRecognized) {
+    return {
+      ok: false,
+      error: 'El JSON no corresponde a un respaldo de S.O.P. V6 (faltan secciones reconocidas).',
+    };
+  }
+
+  const out: Partial<SopSnapshot> = {};
+  let migratedLegacy = false;
+
+  if (raw.cicloConfig !== undefined && raw.cicloConfig !== null) {
+    if (!isPlainObject(raw.cicloConfig)) {
+      return { ok: false, error: 'El campo "cicloConfig" tiene un formato inválido.' };
+    }
+    const anio = Number(raw.cicloConfig.anioBase ?? raw.cicloConfig.anioInicio);
+    if (!Number.isInteger(anio) || anio < 1970 || anio > 2200) {
+      return { ok: false, error: 'El año base en "cicloConfig" debe estar entre 1970 y 2200.' };
+    }
+    out.cicloConfig = { anioBase: anio };
+  }
+
+  if (raw.categorias !== undefined) {
+    if (!isPlainObject(raw.categorias)) {
+      return { ok: false, error: 'El campo "categorias" debe ser un objeto válido.' };
+    }
+    out.categorias = { ...CANONES_PRECONFIGURADOS, ...(raw.categorias as SopSnapshot['categorias']) };
+  }
+
+  if (raw.bloquesDia !== undefined) {
+    if (!Array.isArray(raw.bloquesDia)) {
+      return { ok: false, error: 'El campo "bloquesDia" debe ser una lista.' };
+    }
+    out.bloquesDia = raw.bloquesDia.length > 0 ? (raw.bloquesDia as SopSnapshot['bloquesDia']) : DEFAULT_BLOQUES_DIA;
+  }
+
+  if (raw.historialBloques !== undefined && Array.isArray(raw.historialBloques)) {
+    out.historialBloques = raw.historialBloques as SopSnapshot['historialBloques'];
+  }
+
+  if (raw.enfoquesMatrix !== undefined && isPlainObject(raw.enfoquesMatrix)) {
+    out.enfoquesMatrix = raw.enfoquesMatrix as SopSnapshot['enfoquesMatrix'];
+  }
+
+  if (raw.catalogoCHR !== undefined) {
+    if (!Array.isArray(raw.catalogoCHR)) {
+      return { ok: false, error: 'El campo "catalogoCHR" debe ser una lista.' };
+    }
+    out.catalogoCHR = raw.catalogoCHR as SopSnapshot['catalogoCHR'];
+  }
+
+  if (raw.dailyObjectives !== undefined && Array.isArray(raw.dailyObjectives)) {
+    out.dailyObjectives = raw.dailyObjectives as SopSnapshot['dailyObjectives'];
+  }
+
+  if (raw.dailyObjectiveMarks !== undefined && isPlainObject(raw.dailyObjectiveMarks)) {
+    out.dailyObjectiveMarks = raw.dailyObjectiveMarks as SopSnapshot['dailyObjectiveMarks'];
+  }
+
+  // Migración automática si viene en formato antiguo `schedulesByWeek`
+  if (raw.schedulesByDate !== undefined) {
+    if (!isPlainObject(raw.schedulesByDate)) {
+      return { ok: false, error: 'El campo "schedulesByDate" tiene un formato inválido.' };
+    }
+    out.schedulesByDate = raw.schedulesByDate as SopSnapshot['schedulesByDate'];
+  } else if (raw.schedulesByWeek !== undefined) {
+    if (!isPlainObject(raw.schedulesByWeek)) {
+      return { ok: false, error: 'El campo legado "schedulesByWeek" tiene un formato inválido.' };
+    }
+    out.schedulesByDate = migrateLegacySchedulesToByDate(
+      raw.schedulesByWeek as Record<string, Record<string, Record<number, Partial<import('../types/sop').CeldaHora>>>>
+    );
+    migratedLegacy = true;
+  }
+
+  if (raw.minutesByDateHour !== undefined && isPlainObject(raw.minutesByDateHour)) {
+    out.minutesByDateHour = raw.minutesByDateHour as SopSnapshot['minutesByDateHour'];
+  } else if (raw.minutesData !== undefined && isPlainObject(raw.minutesData)) {
+    out.minutesByDateHour = migrateLegacyMinutesToByDateHour(
+      raw.minutesData as Record<string, Record<number, import('../types/sop').CeldaMinuto>>
+    );
+    migratedLegacy = true;
+  }
+
+  if (raw.tasks !== undefined && Array.isArray(raw.tasks)) out.tasks = raw.tasks as SopSnapshot['tasks'];
+  if (raw.tasks10d !== undefined && Array.isArray(raw.tasks10d)) out.tasks10d = raw.tasks10d as SopSnapshot['tasks10d'];
+  if (raw.tasks15d !== undefined && Array.isArray(raw.tasks15d)) out.tasks15d = raw.tasks15d as SopSnapshot['tasks15d'];
+  if (raw.customRanges !== undefined && Array.isArray(raw.customRanges)) out.customRanges = raw.customRanges as SopSnapshot['customRanges'];
+  if (raw.rangosCustomSpaces !== undefined && Array.isArray(raw.rangosCustomSpaces)) {
+    out.rangosCustomSpaces = raw.rangosCustomSpaces as SopSnapshot['rangosCustomSpaces'];
+  }
+  if (raw.categoriasRangoLibre !== undefined && Array.isArray(raw.categoriasRangoLibre)) {
+    out.categoriasRangoLibre = raw.categoriasRangoLibre as string[];
+  }
+  if (raw.categorias10d !== undefined && Array.isArray(raw.categorias10d)) {
+    out.categorias10d = raw.categorias10d as string[];
+  }
+  if (raw.categorias15d !== undefined && Array.isArray(raw.categorias15d)) {
+    out.categorias15d = raw.categorias15d as string[];
+  }
+  if (raw.calendarMarkers !== undefined && Array.isArray(raw.calendarMarkers)) {
+    out.calendarMarkers = raw.calendarMarkers as SopSnapshot['calendarMarkers'];
+  }
+  if (raw.newsConfig !== undefined && isPlainObject(raw.newsConfig)) {
+    out.newsConfig = {
+      ...NEWS_CONFIG_DEFAULT,
+      ...(raw.newsConfig as Partial<SopSnapshot['newsConfig']>),
+      fuentes: {
+        ...NEWS_CONFIG_DEFAULT.fuentes,
+        ...((raw.newsConfig.fuentes as Partial<SopSnapshot['newsConfig']['fuentes']>) || {}),
+      },
+    };
+  }
+  if (raw.diarioMatrix !== undefined && isPlainObject(raw.diarioMatrix)) {
+    out.diarioMatrix = {
+      ...DIARIO_MATRIX_DEFAULT,
+      ...(raw.diarioMatrix as Partial<SopSnapshot['diarioMatrix']>),
+    };
+  }
+  if (raw.diaryEntries !== undefined) {
+    if (!Array.isArray(raw.diaryEntries)) {
+      return { ok: false, error: 'El campo "diaryEntries" debe ser una lista.' };
+    }
+    out.diaryEntries = raw.diaryEntries
+      .filter(isPlainObject)
+      .map((entry) => ({
+        id: String(entry.id || `note_${Date.now()}`),
+        fecha: String(entry.fecha || ''),
+        semanaKey: String(entry.semanaKey || ''),
+        diarioTipo: String(entry.diarioTipo || 'Diario Estratégico'),
+        proyecto: String(entry.proyecto || 'General'),
+        texto: String(entry.texto || ''),
+        canon: String(entry.canon || 'Sin Asignar'),
+        color: String(entry.color || 'amarillo'),
+        img: isSafeImageDataUrl(entry.img),
+        notificar: entry.notificar !== false,
+      }));
+  }
+  if (raw.dailyClusters !== undefined && isPlainObject(raw.dailyClusters)) {
+    out.dailyClusters = raw.dailyClusters as SopSnapshot['dailyClusters'];
+  }
+  if (raw.driveBridgeCfg !== undefined && isPlainObject(raw.driveBridgeCfg)) {
+    const rawUrl = String(raw.driveBridgeCfg.webhookUrl || '').trim();
+    const safeUrl = rawUrl === '' || rawUrl.startsWith('https://') ? rawUrl : '';
+    out.driveBridgeCfg = {
+      ...DRIVE_BRIDGE_DEFAULT,
+      webhookUrl: safeUrl,
+      token: String(raw.driveBridgeCfg.token || ''),
+      autoSync: Boolean(raw.driveBridgeCfg.autoSync),
+      lastSync: raw.driveBridgeCfg.lastSync ? String(raw.driveBridgeCfg.lastSync) : null,
+      lastStatus: 'idle',
+      lastError: null,
+    };
+  }
+  if (raw.finanzas !== undefined && isPlainObject(raw.finanzas)) {
+    out.finanzas = {
+      totalDeuda: Number(raw.finanzas.totalDeuda) || 0,
+      totalGanancia: Number(raw.finanzas.totalGanancia) || 0,
+      totalPagado: Number(raw.finanzas.totalPagado) || 0,
+      llegadoEnElMes: Number(raw.finanzas.llegadoEnElMes) || 0,
+    };
+  }
+  if (raw.ingresos !== undefined && Array.isArray(raw.ingresos)) {
+    out.ingresos = raw.ingresos as SopSnapshot['ingresos'];
+  }
+
+  return { ok: true, data: out, migratedLegacy };
+}
+
+export function crearSnapshotInicial(cicloAnioBase: number | null = null): SopSnapshot {
+  return {
+    version: 'V6.5-ISO',
+    exportado: new Date().toISOString(),
+    cicloConfig: cicloAnioBase ? { anioBase: cicloAnioBase } : null,
+    categorias: { ...CANONES_PRECONFIGURADOS },
+    bloquesDia: [...DEFAULT_BLOQUES_DIA],
+    historialBloques: [],
+    enfoquesMatrix: { periodo: {}, anio: {}, semestre: {}, trimestre: {}, mes: {}, semana: {}, dia: {} },
+    catalogoCHR: [...COSTUMBRES_HABITOS_RUTINAS_DEFAULT],
+    dailyObjectives: [...OBJETIVOS_DIARIOS_DEFAULT],
+    dailyObjectiveMarks: {},
+    schedulesByDate: {},
+    minutesByDateHour: {},
+    tasks: [],
+    tasks10d: [],
+    tasks15d: [],
+    customRanges: [],
+    rangosCustomSpaces: [...RANGOS_SPACES_DEFAULT],
+    categoriasRangoLibre: [...CATEGORIAS_RANGO_LIBRE_DEFAULT],
+    categorias10d: [...CATEGORIAS_10D_DEFAULT],
+    categorias15d: [...CATEGORIAS_15D_DEFAULT],
+    calendarMarkers: [...MARCADORES_DEFAULT],
+    newsConfig: { ...NEWS_CONFIG_DEFAULT },
+    diarioMatrix: { ...DIARIO_MATRIX_DEFAULT },
+    diaryEntries: [],
+    dailyClusters: {},
+    driveBridgeCfg: { ...DRIVE_BRIDGE_DEFAULT },
+    finanzas: { ...FINANZAS_DEFAULT },
+    ingresos: [],
+  };
+}

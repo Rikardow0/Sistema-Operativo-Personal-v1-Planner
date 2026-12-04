@@ -1,0 +1,2886 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  BookOpen,
+  Bot,
+  Calendar,
+  Compass,
+  Info,
+  Radar,
+  SlidersHorizontal,
+  Sun,
+  X,
+  Zap,
+} from 'lucide-react';
+import {
+  BTN,
+  CANONES_PRECONFIGURADOS,
+  CATEGORIAS_10D_DEFAULT,
+  CATEGORIAS_15D_DEFAULT,
+  CATEGORIAS_RANGO_LIBRE_DEFAULT,
+  CLUSTER_FIELDS,
+  COSTUMBRES_HABITOS_RUTINAS_DEFAULT,
+  DEFAULT_BLOQUES_DIA,
+  DIARIO_MATRIX_DEFAULT,
+  DIAS,
+  DRIVE_BRIDGE_DEFAULT,
+  FINANZAS_DEFAULT,
+  HORAS,
+  INP,
+  MARCADORES_DEFAULT,
+  MESES,
+  MODOS_SEMANA,
+  NEWS_CONFIG_DEFAULT,
+  OBJETIVOS_DIARIOS_DEFAULT,
+  PERIODOS_PRESIDENCIALES,
+  RANGOS_SPACES_DEFAULT,
+  SEL,
+  TIPOS_SEMANA,
+} from './constants/catalogs';
+import type {
+  AgendaViewMode,
+  BloqueDia,
+  BotMatrixTab,
+  CalendarMarker,
+  Categoria,
+  CeldaHora,
+  CHRItem,
+  CicloConfig,
+  CustomRangeSpace,
+  DailyClusterEntry,
+  DailyClusters,
+  DailyObjective,
+  DailyObjectiveMarks,
+  DiaNombre,
+  DiarioMatrix,
+  DiaryEntry,
+  DriveBridgeConfig,
+  EnfoquesMatrix,
+  FinanzasData,
+  HistorialBloque,
+  IngresoItem,
+  MainTab,
+  MinutesByDateHour,
+  NewsConfig,
+  PendingRangeDraft,
+  PeriodoId,
+  Prioridad,
+  RangeTaskItem,
+  SchedulesByDate,
+  SopSnapshot,
+  TaskItem,
+  ToolsSubTab,
+  UiState,
+} from './types/sop';
+import {
+  compactarDia,
+  compactarMinutosDeHora,
+  construirSemanaDesdeFechas,
+  crearCeldaHoraDefault,
+  crearPlantillaDiaSOP,
+  evaluarMarcadoresDelDia,
+  evaluarRangosActivosDelDia,
+  formatIsoDate,
+  formatearSubtituloBloque,
+  generarHorasDeBloque,
+  getDecenaQuincena,
+  getFechasDeSemana,
+  getFechasDeSemanaAnterior,
+  mapearDateObjACalendarioSOP,
+  obtenerHorasVaciasDeFecha,
+  parseIsoDate,
+  sumarDiasAFechaIso,
+} from './utils/dates';
+import {
+  calcularAnalisisSemanal,
+  calcularMetricasCumplimientoSemana,
+  contarCamposCluster,
+  verificarCumplimientoObjetivoEnFecha,
+} from './utils/metrics';
+import { construirPoolNoticias } from './utils/news';
+import { validarSnapshotImportado } from './utils/validation';
+import {
+  clearAllLocalStorageAndIdb,
+  loadPersistedSnapshot,
+  loadPersistedUiState,
+  savePersistedSnapshot,
+  savePersistedUiState,
+} from './utils/storage';
+import {
+  deleteSnapshotFromFirestore,
+  loadSnapshotFromFirestore,
+  saveSnapshotToFirestore,
+  signInCloudWithGoogle,
+  signOutCloud,
+  subscribeToCloudAuth,
+  syncSnapshotToDriveWebhook,
+  type CloudUser,
+} from './utils/cloudSync';
+import { exportarExcelCompleto } from './utils/excelExport';
+
+import { BotMatrixView } from './components/BotMatrixView';
+import { DiaryView } from './components/DiaryView';
+import { DualBoardView } from './components/DualBoardView';
+import { HourCommandCenter } from './components/HourCommandCenter';
+import {
+  CloseCycleModal,
+  DayMiniReportModal,
+  RadarPanel,
+  RangeStartModal,
+  SundayWizardModal,
+} from './components/Modals';
+import { MorningReadView } from './components/MorningReadView';
+import { NewsTicker } from './components/NewsTicker';
+import { ToolsView } from './components/ToolsView';
+
+const DEFAULT_UI_STATE: UiState = {
+  mainTab: 'agenda',
+  navSubView: 'semana',
+  mobileDrill: 'days',
+  agendaViewMode: 'tabla',
+  quickMarkMode: false,
+  modoBase24h: 'asignadas',
+  autoSyncHoy: true,
+  selectedBlockId: 'manana',
+  selectedPeriodo: 'P1',
+  selectedYear: String(new Date().getFullYear()),
+  selectedSemester: Math.floor(new Date().getMonth() / 6) + 1,
+  selectedTrimester: Math.floor(new Date().getMonth() / 3) + 1,
+  selectedMonthIdx: new Date().getMonth(),
+  selectedWeekNum: 1,
+  selectedDia: DIAS[(new Date().getDay() + 6) % 7],
+  selectedHora: 6,
+  botMatrixTab: 'enfoques',
+  toolsSubTab: 'pinceles',
+  diasReplica: [],
+};
+
+export default function App() {
+  const [hydrated, setHydrated] = useState(false);
+  const [storageError, setStorageError] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToast(msg);
+    toastTimerRef.current = setTimeout(() => setToast(null), 3400);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  // Estados principales
+  const [cicloConfig, setCicloConfig] = useState<CicloConfig | null>(null);
+  const [setupYearInput, setSetupYearInput] = useState<number>(new Date().getFullYear());
+  const [uiState, setUiState] = useState<UiState>(DEFAULT_UI_STATE);
+
+  const [categorias, setCategorias] = useState<Record<string, Categoria>>(CANONES_PRECONFIGURADOS);
+  const [bloquesDia, setBloquesDia] = useState<BloqueDia[]>(DEFAULT_BLOQUES_DIA);
+  const [historialBloques, setHistorialBloques] = useState<HistorialBloque[]>([]);
+  const [enfoquesMatrix, setEnfoquesMatrix] = useState<EnfoquesMatrix>({
+    periodo: {},
+    anio: {},
+    semestre: {},
+    trimestre: {},
+    mes: {},
+    semana: {},
+    dia: {},
+  });
+  const [catalogoCHR, setCatalogoCHR] = useState<CHRItem[]>(COSTUMBRES_HABITOS_RUTINAS_DEFAULT);
+  const [dailyObjectives, setDailyObjectives] = useState<DailyObjective[]>(OBJETIVOS_DIARIOS_DEFAULT);
+  const [dailyObjectiveMarks, setDailyObjectiveMarks] = useState<DailyObjectiveMarks>({});
+  const [schedulesByDate, setSchedulesByDate] = useState<SchedulesByDate>({});
+  const [minutesByDateHour, setMinutesByDateHour] = useState<MinutesByDateHour>({});
+  const [tasks, setTasks] = useState<TaskItem[]>([]);
+  const [tasks10d, setTasks10d] = useState<RangeTaskItem[]>([]);
+  const [tasks15d, setTasks15d] = useState<RangeTaskItem[]>([]);
+  const [customRanges, setCustomRanges] = useState<RangeTaskItem[]>([]);
+  const [rangosCustomSpaces, setRangosCustomSpaces] = useState<CustomRangeSpace[]>(RANGOS_SPACES_DEFAULT);
+  const [categoriasRangoLibre, setCategoriasRangoLibre] = useState<string[]>(CATEGORIAS_RANGO_LIBRE_DEFAULT);
+  const [categorias10d, setCategorias10d] = useState<string[]>(CATEGORIAS_10D_DEFAULT);
+  const [categorias15d, setCategorias15d] = useState<string[]>(CATEGORIAS_15D_DEFAULT);
+  const [calendarMarkers, setCalendarMarkers] = useState<CalendarMarker[]>(MARCADORES_DEFAULT);
+  const [newsConfig, setNewsConfig] = useState<NewsConfig>(NEWS_CONFIG_DEFAULT);
+  const [diarioMatrix, setDiarioMatrix] = useState<DiarioMatrix>(DIARIO_MATRIX_DEFAULT);
+  const [diaryEntries, setDiaryEntries] = useState<DiaryEntry[]>([]);
+  const [dailyClusters, setDailyClusters] = useState<DailyClusters>({});
+  const [driveBridgeCfg, setDriveBridgeCfg] = useState<DriveBridgeConfig>(DRIVE_BRIDGE_DEFAULT);
+  const [finanzas, setFinanzas] = useState<FinanzasData>(FINANZAS_DEFAULT);
+  const [ingresos, setIngresos] = useState<IngresoItem[]>([]);
+
+  // Estados de overlays y UI transitoria
+  const [newsIdx, setNewsIdx] = useState(0);
+  const [newsRep, setNewsRep] = useState(1);
+  const [tickerCycleKey, setTickerCycleKey] = useState(0);
+  const [clusterTargetIso, setClusterTargetIso] = useState('');
+  const [showTomorrowPopup, setShowTomorrowPopup] = useState(false);
+  const [tomorrowPopupExpanded, setTomorrowPopupExpanded] = useState(false);
+  const [showRadarPanel, setShowRadarPanel] = useState(false);
+  const [showSundayWizard, setShowSundayWizard] = useState(false);
+  const [sundayStep, setSundayStep] = useState(1);
+  const [showCierre, setShowCierre] = useState(false);
+  const [miniInformeDia, setMiniInformeDia] = useState<DiaNombre | null>(null);
+  const [pendingRangeModal, setPendingRangeModal] = useState<PendingRangeDraft | null>(null);
+  const [isPaintingCompliance, setIsPaintingCompliance] = useState(false);
+  const paintTargetRef = useRef<'Cumplido' | 'Pendiente'>('Cumplido');
+
+  // Firebase Auth opcional
+  const [cloudUser, setCloudUser] = useState<CloudUser | null>(null);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<string>('Modo local (IndexedDB)');
+
+  const updateUi = useCallback((patch: Partial<UiState>) => {
+    setUiState((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const aplicarSnapshot = useCallback((d: Partial<SopSnapshot>) => {
+    if (d.cicloConfig !== undefined) setCicloConfig(d.cicloConfig);
+    if (d.categorias) setCategorias(d.categorias);
+    if (d.bloquesDia) setBloquesDia(d.bloquesDia);
+    if (d.historialBloques) setHistorialBloques(d.historialBloques);
+    if (d.enfoquesMatrix) setEnfoquesMatrix(d.enfoquesMatrix);
+    if (d.catalogoCHR) setCatalogoCHR(d.catalogoCHR);
+    if (d.dailyObjectives) setDailyObjectives(d.dailyObjectives);
+    if (d.dailyObjectiveMarks) setDailyObjectiveMarks(d.dailyObjectiveMarks);
+    if (d.schedulesByDate) setSchedulesByDate(d.schedulesByDate);
+    if (d.minutesByDateHour) setMinutesByDateHour(d.minutesByDateHour);
+    if (d.tasks) setTasks(d.tasks);
+    if (d.tasks10d) setTasks10d(d.tasks10d);
+    if (d.tasks15d) setTasks15d(d.tasks15d);
+    if (d.customRanges) setCustomRanges(d.customRanges);
+    if (d.rangosCustomSpaces) setRangosCustomSpaces(d.rangosCustomSpaces);
+    if (d.categoriasRangoLibre) setCategoriasRangoLibre(d.categoriasRangoLibre);
+    if (d.categorias10d) setCategorias10d(d.categorias10d);
+    if (d.categorias15d) setCategorias15d(d.categorias15d);
+    if (d.calendarMarkers) setCalendarMarkers(d.calendarMarkers);
+    if (d.newsConfig) setNewsConfig(d.newsConfig);
+    if (d.diarioMatrix) setDiarioMatrix(d.diarioMatrix);
+    if (d.diaryEntries) setDiaryEntries(d.diaryEntries);
+    if (d.dailyClusters) setDailyClusters(d.dailyClusters);
+    if (d.driveBridgeCfg) setDriveBridgeCfg(d.driveBridgeCfg);
+    if (d.finanzas) setFinanzas(d.finanzas);
+    if (d.ingresos) setIngresos(d.ingresos);
+  }, []);
+
+  // Hidratación inicial desde IndexedDB (con migración automática de localStorage y soporte ?autostart=1)
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const [persisted, savedUi] = await Promise.all([
+        loadPersistedSnapshot(),
+        loadPersistedUiState(),
+      ]);
+      if (!active) return;
+
+      if (persisted.error) setStorageError(persisted.error);
+      if (savedUi) setUiState((prev) => ({ ...prev, ...savedUi }));
+
+      if (persisted.data) {
+        aplicarSnapshot(persisted.data);
+        if (persisted.migratedFromLocalStorage) {
+          showToast('Datos migrados de localStorage a IndexedDB (formato ISO)');
+        }
+      } else if (
+        typeof window !== 'undefined' &&
+        new URLSearchParams(window.location.search).get('autostart') === '1'
+      ) {
+        const y = new Date().getFullYear();
+        setCicloConfig({ anioBase: y });
+      }
+      setHydrated(true);
+    })();
+    return () => {
+      active = false;
+    };
+  }, [aplicarSnapshot, showToast]);
+
+  // Suscripción opcional a Firebase Auth
+  useEffect(() => {
+    const unsub = subscribeToCloudAuth((user) => {
+      setCloudUser(user);
+      setCloudSyncStatus(user ? 'Conectado a Firebase' : 'Modo local (IndexedDB)');
+    });
+    return unsub;
+  }, []);
+
+  const buildSnapshot = useCallback((): SopSnapshot => {
+    return {
+      version: 'V6.5-ISO',
+      exportado: new Date().toISOString(),
+      cicloConfig,
+      categorias,
+      bloquesDia,
+      historialBloques,
+      enfoquesMatrix,
+      catalogoCHR,
+      dailyObjectives,
+      dailyObjectiveMarks,
+      schedulesByDate,
+      minutesByDateHour,
+      tasks,
+      tasks10d,
+      tasks15d,
+      customRanges,
+      rangosCustomSpaces,
+      categoriasRangoLibre,
+      categorias10d,
+      categorias15d,
+      calendarMarkers,
+      newsConfig,
+      diarioMatrix,
+      diaryEntries,
+      dailyClusters,
+      driveBridgeCfg,
+      finanzas,
+      ingresos,
+    };
+  }, [
+    cicloConfig,
+    categorias,
+    bloquesDia,
+    historialBloques,
+    enfoquesMatrix,
+    catalogoCHR,
+    dailyObjectives,
+    dailyObjectiveMarks,
+    schedulesByDate,
+    minutesByDateHour,
+    tasks,
+    tasks10d,
+    tasks15d,
+    customRanges,
+    rangosCustomSpaces,
+    categoriasRangoLibre,
+    categorias10d,
+    categorias15d,
+    calendarMarkers,
+    newsConfig,
+    diarioMatrix,
+    diaryEntries,
+    dailyClusters,
+    driveBridgeCfg,
+    finanzas,
+    ingresos,
+  ]);
+
+  // Persistencia debounced en IndexedDB + Firestore autenticado + Drive Bridge opcional
+  useEffect(() => {
+    if (!hydrated) return;
+    const t = setTimeout(() => {
+      void savePersistedUiState(uiState);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [hydrated, uiState]);
+
+  useEffect(() => {
+    if (!hydrated || !cicloConfig) return;
+    const t = setTimeout(async () => {
+      const snap = buildSnapshot();
+      const res = await savePersistedSnapshot(snap);
+      if (!res.ok) {
+        setStorageError(res.error || 'Error guardando en IndexedDB');
+      } else {
+        setStorageError(null);
+      }
+
+      if (cloudUser) {
+        setCloudSyncStatus('Sincronizando…');
+        const cloudRes = await saveSnapshotToFirestore(cloudUser.uid, snap);
+        setCloudSyncStatus(
+          cloudRes.ok ? 'Sincronizado en Firebase' : `Error nube: ${cloudRes.error}`
+        );
+      }
+
+      if (
+        driveBridgeCfg.autoSync &&
+        driveBridgeCfg.webhookUrl.trim().startsWith('https://script.google.com/macros/') &&
+        driveBridgeCfg.token.trim().length >= 12
+      ) {
+        const driveRes = await syncSnapshotToDriveWebhook(driveBridgeCfg, snap);
+        setDriveBridgeCfg((prev) => ({
+          ...prev,
+          lastSync: driveRes.ok ? new Date().toLocaleString('es-CO') : prev.lastSync,
+          lastStatus: driveRes.ok ? 'ok' : 'error',
+          lastError: driveRes.ok ? null : driveRes.message,
+        }));
+      }
+    }, 900);
+    return () => clearTimeout(t);
+  }, [hydrated, cicloConfig, buildSnapshot, cloudUser, driveBridgeCfg.autoSync, driveBridgeCfg.webhookUrl, driveBridgeCfg.token]);
+
+  // Periodos presidenciales (4 periodos × 4 años = 16 años)
+  const mapaPeriodos = useMemo(() => {
+    const base = Number(cicloConfig?.anioBase) || new Date().getFullYear();
+    return {
+      P1: { id: 'P1' as PeriodoId, label: 'P1', anios: [base, base + 1, base + 2, base + 3].map(String) },
+      P2: { id: 'P2' as PeriodoId, label: 'P2', anios: [base + 4, base + 5, base + 6, base + 7].map(String) },
+      P3: { id: 'P3' as PeriodoId, label: 'P3', anios: [base + 8, base + 9, base + 10, base + 11].map(String) },
+      P4: { id: 'P4' as PeriodoId, label: 'P4', anios: [base + 12, base + 13, base + 14, base + 15].map(String) },
+    };
+  }, [cicloConfig]);
+
+  const aniosDelPeriodoActivo = mapaPeriodos[uiState.selectedPeriodo]?.anios || ['2026', '2027', '2028', '2029'];
+
+  useEffect(() => {
+    if (cicloConfig && !aniosDelPeriodoActivo.includes(String(uiState.selectedYear))) {
+      updateUi({ selectedYear: aniosDelPeriodoActivo[0] });
+    }
+  }, [cicloConfig, aniosDelPeriodoActivo, uiState.selectedYear, updateUi]);
+
+  // Fechas de la semana activa (basadas en calendario real, datos leídos por ISO date)
+  const fechasSemanaActiva = useMemo(
+    () => getFechasDeSemana(uiState.selectedYear, uiState.selectedMonthIdx, uiState.selectedWeekNum),
+    [uiState.selectedYear, uiState.selectedMonthIdx, uiState.selectedWeekNum]
+  );
+  const fechaDiaActivo = fechasSemanaActiva[uiState.selectedDia] || fechasSemanaActiva.Lunes;
+  const currentIsoWeekKey = fechaDiaActivo.isoWeekKey;
+  const info10y15Activo = useMemo(() => getDecenaQuincena(fechaDiaActivo), [fechaDiaActivo]);
+
+  const currentSchedule = useMemo(
+    () => construirSemanaDesdeFechas(schedulesByDate, fechasSemanaActiva),
+    [schedulesByDate, fechasSemanaActiva]
+  );
+
+  // Sincronizar objetivos diarios automáticamente cuando se añaden hábitos/costumbres/rutinas
+  useEffect(() => {
+    setDailyObjectives((prev) => {
+      let changed = false;
+      const next = [...prev];
+      catalogoCHR.forEach((chr) => {
+        if (!next.some((o) => o.chrId === chr.id || o.nombre === chr.nombre)) {
+          next.push({
+            id: `obj_${chr.id}`,
+            chrId: chr.id,
+            tipo: chr.tipo,
+            nombre: chr.nombre,
+            metaSemanal: chr.tipo === 'Rutina' ? 6 : 7,
+            activo: true,
+          });
+          changed = true;
+        }
+      });
+      return changed ? next : prev;
+    });
+  }, [catalogoCHR]);
+
+  // Parar arrastre de pintado con mouseup global
+  useEffect(() => {
+    const stopPaint = () => setIsPaintingCompliance(false);
+    window.addEventListener('mouseup', stopPaint);
+    return () => window.removeEventListener('mouseup', stopPaint);
+  }, []);
+
+  // Sincronización con hoy (con dependencias correctas en visibilitychange!)
+  const ultimoSyncIsoRef = useRef('');
+  const sincronizarConHoy = useCallback(
+    (forzar = false, avisar = false) => {
+      if (!cicloConfig) return;
+      const hoy = new Date();
+      const base = Number(cicloConfig.anioBase) || hoy.getFullYear();
+      if (hoy.getFullYear() < base || hoy.getFullYear() > base + 15) {
+        if (avisar) showToast(`Hoy (${hoy.getFullYear()}) queda fuera de tu ciclo ${base}–${base + 15}`);
+        return;
+      }
+      const info = mapearDateObjACalendarioSOP(hoy, base);
+      if (!forzar && ultimoSyncIsoRef.current === info.isoDate) return;
+      ultimoSyncIsoRef.current = info.isoDate;
+      updateUi({
+        selectedPeriodo: info.periodoId,
+        selectedYear: info.anio,
+        selectedSemester: Math.floor(info.mesIdx / 6) + 1,
+        selectedTrimester: Math.floor(info.mesIdx / 3) + 1,
+        selectedMonthIdx: info.mesIdx,
+        selectedWeekNum: info.semanaNum,
+        selectedDia: info.diaNombre,
+        navSubView: 'semana',
+        mobileDrill: 'days',
+      });
+      if (avisar) {
+        showToast(`Sincronizado con hoy: ${info.diaNombre} ${info.diaNumero} de ${info.mesNombre}`);
+      }
+    },
+    [cicloConfig, showToast, updateUi]
+  );
+
+  useEffect(() => {
+    if (hydrated && cicloConfig && uiState.autoSyncHoy) {
+      sincronizarConHoy(true, false);
+    }
+  }, [hydrated, cicloConfig, uiState.autoSyncHoy, sincronizarConHoy]);
+
+  useEffect(() => {
+    const alVolver = () => {
+      if (!document.hidden && uiState.autoSyncHoy) sincronizarConHoy(false, false);
+    };
+    document.addEventListener('visibilitychange', alVolver);
+    return () => document.removeEventListener('visibilitychange', alVolver);
+  }, [uiState.autoSyncHoy, sincronizarConHoy]);
+
+  // Métricas y analítica
+  const metricasCumplimientoSem = useMemo(
+    () =>
+      calcularMetricasCumplimientoSemana(
+        currentSchedule,
+        fechasSemanaActiva,
+        dailyObjectives,
+        dailyObjectiveMarks,
+        catalogoCHR,
+        uiState.modoBase24h
+      ),
+    [currentSchedule, fechasSemanaActiva, dailyObjectives, dailyObjectiveMarks, catalogoCHR, uiState.modoBase24h]
+  );
+
+  const matrixAnalysis = useMemo(
+    () =>
+      calcularAnalisisSemanal(
+        schedulesByDate,
+        minutesByDateHour,
+        fechasSemanaActiva,
+        categorias,
+        uiState.selectedWeekNum
+      ),
+    [schedulesByDate, minutesByDateHour, fechasSemanaActiva, categorias, uiState.selectedWeekNum]
+  );
+
+  const rangosSemanaActiva = useMemo(() => {
+    const map = {} as Record<DiaNombre, ReturnType<typeof evaluarRangosActivosDelDia>>;
+    DIAS.forEach((d) => {
+      map[d] = evaluarRangosActivosDelDia(fechasSemanaActiva[d], tasks10d, tasks15d, customRanges);
+    });
+    return map;
+  }, [fechasSemanaActiva, tasks10d, tasks15d, customRanges]);
+
+  const rangosDiaActivo = rangosSemanaActiva[uiState.selectedDia] || [];
+
+  const datosManana = useMemo(() => {
+    const dNext = new Date(fechaDiaActivo.dateObj);
+    dNext.setDate(dNext.getDate() + 1);
+    const { info, horasVacias } = obtenerHorasVaciasDeFecha(
+      dNext,
+      schedulesByDate,
+      cicloConfig?.anioBase || new Date().getFullYear()
+    );
+    const clusterObj = dailyClusters[info.isoDate] || {};
+    const clusterStats = contarCamposCluster(clusterObj);
+    return { info, horasVacias, clusterObj, clusterStats };
+  }, [fechaDiaActivo, schedulesByDate, dailyClusters, cicloConfig]);
+
+  // Diario & Proyecto de la semana (indexado por semana ISO!)
+  const configDiarioSemanaActiva = useMemo(() => {
+    const base = diarioMatrix.porSemana[currentIsoWeekKey] || {};
+    const catD = diarioMatrix.catalogoDiarios || DIARIO_MATRIX_DEFAULT.catalogoDiarios;
+    const catP = diarioMatrix.catalogoProyectos || DIARIO_MATRIX_DEFAULT.catalogoProyectos;
+    return {
+      diario: base.diario || catD[0] || 'Diario Estratégico',
+      proyecto: base.proyecto || catP[0] || 'S.O.P. V6',
+      tipoSemana: base.tipoSemana || TIPOS_SEMANA[0],
+      modoSemana: base.modoSemana || MODOS_SEMANA[0],
+      objetivo: base.objetivo || '',
+      porDia: base.porDia || {},
+    };
+  }, [diarioMatrix, currentIsoWeekKey]);
+
+  const getDiarioProyectoDeDia = useCallback(
+    (diaNombre: DiaNombre) => {
+      const override = configDiarioSemanaActiva.porDia[diaNombre] || {};
+      return {
+        diario: override.diario || configDiarioSemanaActiva.diario,
+        proyecto: override.proyecto || configDiarioSemanaActiva.proyecto,
+      };
+    },
+    [configDiarioSemanaActiva]
+  );
+
+  const nivelesEnfoque = useMemo(
+    (): Array<[string, string, string]> => [
+      ['periodo', 'Periodo Presidencial', uiState.selectedPeriodo],
+      ['anio', 'Año', uiState.selectedYear],
+      ['semestre', 'Semestre', `${uiState.selectedYear}-S${Math.floor(uiState.selectedMonthIdx / 6) + 1}`],
+      ['trimestre', 'Trimestre', `${uiState.selectedYear}-T${Math.floor(uiState.selectedMonthIdx / 3) + 1}`],
+      ['mes', 'Mes', `${uiState.selectedYear}-${uiState.selectedMonthIdx}`],
+      ['quincena15', `Quincena 15d (${info10y15Activo.quincenaLabel})`, info10y15Activo.quincenaKey],
+      ['decena10', `Decena 10d (${info10y15Activo.decenaLabel})`, info10y15Activo.decenaKey],
+      ['semana', 'Semana ISO', currentIsoWeekKey],
+      ['dia', 'Día', fechaDiaActivo.isoDate],
+    ],
+    [
+      uiState.selectedPeriodo,
+      uiState.selectedYear,
+      uiState.selectedMonthIdx,
+      info10y15Activo,
+      currentIsoWeekKey,
+      fechaDiaActivo.isoDate,
+    ]
+  );
+
+  const enfoqueVigente = useMemo((): [string, string] | null => {
+    const found = nivelesEnfoque
+      .slice()
+      .reverse()
+      .find((x) => ((enfoquesMatrix[x[0]] || {})[x[2]] || '').trim() !== '');
+    return found ? [found[1], enfoquesMatrix[found[0]][found[2]]] : null;
+  }, [nivelesEnfoque, enfoquesMatrix]);
+
+  // Pool determinista de noticias (SIN Math.random dentro de useMemo!)
+  const poolNoticias = useMemo(
+    () =>
+      construirPoolNoticias({
+        newsConfig,
+        fechaDiaActivo,
+        calendarMarkers,
+        matrixAnalysis,
+        metricasCumplimientoSem,
+        tasks,
+        tasks10d,
+        tasks15d,
+        customRanges,
+        rangosDiaActivo,
+        diaryEntries,
+        enfoquesMatrix,
+        nivelesEnfoque,
+        selectedWeekNum: uiState.selectedWeekNum,
+        info10y15Activo,
+        datosManana,
+        dailyClusters,
+        configDiarioSemanaActiva,
+      }),
+    [
+      newsConfig,
+      fechaDiaActivo,
+      calendarMarkers,
+      matrixAnalysis,
+      metricasCumplimientoSem,
+      tasks,
+      tasks10d,
+      tasks15d,
+      customRanges,
+      rangosDiaActivo,
+      diaryEntries,
+      enfoquesMatrix,
+      nivelesEnfoque,
+      uiState.selectedWeekNum,
+      info10y15Activo,
+      datosManana,
+      dailyClusters,
+      configDiarioSemanaActiva,
+    ]
+  );
+
+  const avanzarNoticia = useCallback(() => {
+    setNewsRep(1);
+    setTickerCycleKey((prev) => prev + 1);
+    if (poolNoticias.length <= 1) {
+      setNewsIdx(0);
+      return;
+    }
+    if (newsConfig.modoRandom) {
+      setNewsIdx((prev) => {
+        let next = Math.floor(Math.random() * poolNoticias.length);
+        if (next === prev) next = (prev + 1) % poolNoticias.length;
+        return next;
+      });
+    } else {
+      setNewsIdx((prev) => (prev + 1) % poolNoticias.length);
+    }
+  }, [poolNoticias.length, newsConfig.modoRandom]);
+
+  // Mutaciones de horarios indexados por fecha ISO
+  const setCeldaEnFecha = useCallback((isoDate: string, hora: number, cell: CeldaHora) => {
+    setSchedulesByDate((prev) => {
+      const next = { ...prev };
+      const day = { ...(next[isoDate] || {}), [hora]: cell };
+      const comp = compactarDia(day);
+      if (comp) next[isoDate] = comp;
+      else delete next[isoDate];
+      return next;
+    });
+  }, []);
+
+  const toggleCumplimientoHora = useCallback(
+    (dia: DiaNombre, hora: number, forzar: 'Cumplido' | 'Pendiente' | null = null) => {
+      const iso = fechasSemanaActiva[dia].isoDate;
+      setSchedulesByDate((prev) => {
+        const next = { ...prev };
+        const cur = next[iso]?.[hora]
+          ? { ...crearCeldaHoraDefault(), ...next[iso][hora] }
+          : crearCeldaHoraDefault();
+        const nuevoEstado = forzar || (cur.estado === 'Cumplido' ? 'Pendiente' : 'Cumplido');
+        const comp = compactarDia({ ...(next[iso] || {}), [hora]: { ...cur, estado: nuevoEstado } });
+        if (comp) next[iso] = comp;
+        else delete next[iso];
+        return next;
+      });
+    },
+    [fechasSemanaActiva]
+  );
+
+  const marcarHorasDiaEnLote = (dia: DiaNombre) => {
+    const iso = fechasSemanaActiva[dia].isoDate;
+    setSchedulesByDate((prev) => {
+      const next = { ...prev };
+      const day = { ...(next[iso] || {}) };
+      HORAS.forEach((h) => {
+        const c = day[h];
+        if (!c) return;
+        const asg =
+          (c.categoria && c.categoria !== 'Sin Asignar') || (c.actividad && c.actividad.trim() !== '');
+        if (asg) day[h] = { ...c, estado: 'Cumplido' };
+      });
+      const comp = compactarDia(day);
+      if (comp) next[iso] = comp;
+      return next;
+    });
+    showToast(`Horas asignadas marcadas con X en ${dia}`);
+  };
+
+  const propagarCeldaFija = () => {
+    const c = currentSchedule[uiState.selectedDia][uiState.selectedHora];
+    if (c.tipoAsignacion !== 'Fija') return;
+    const diasTarget =
+      uiState.diasReplica && uiState.diasReplica.length > 0 ? uiState.diasReplica : null;
+    const startDate = new Date(fechaDiaActivo.dateObj);
+    const yr = Number(uiState.selectedYear);
+    const mIdx = Number(uiState.selectedMonthIdx);
+    let endDate = new Date(startDate);
+
+    if (c.alcanceFijo === 'semana') {
+      endDate = new Date(fechasSemanaActiva.Domingo.dateObj);
+    } else if (c.alcanceFijo === 'mes') {
+      endDate = new Date(yr, mIdx + 1, 0);
+    } else if (c.alcanceFijo === 'trimestre') {
+      const mEnd = Math.floor(mIdx / 3) * 3 + 3;
+      endDate = new Date(yr, mEnd, 0);
+    } else if (c.alcanceFijo === 'semestre') {
+      const mEnd = Math.floor(mIdx / 6) * 6 + 6;
+      endDate = new Date(yr, mEnd, 0);
+    } else if (c.alcanceFijo === 'anio') {
+      endDate = new Date(yr, 11, 31);
+    } else {
+      const lastYear = Number(aniosDelPeriodoActivo[aniosDelPeriodoActivo.length - 1]) || yr + 3;
+      endDate = new Date(lastYear, 11, 31);
+    }
+
+    setSchedulesByDate((prev) => {
+      const next = { ...prev };
+      const cursor = new Date(startDate);
+      let safety = 0;
+      while (cursor <= endDate && safety < 1500) {
+        const dName = DIAS[(cursor.getDay() + 6) % 7];
+        const matchDay = diasTarget
+          ? diasTarget.includes(dName)
+          : c.alcanceFijo === 'semana'
+          ? true
+          : dName === uiState.selectedDia;
+        if (matchDay) {
+          const iso = formatIsoDate(cursor);
+          const comp = compactarDia({
+            ...(next[iso] || {}),
+            [uiState.selectedHora]: { ...c },
+          });
+          if (comp) next[iso] = comp;
+        }
+        cursor.setDate(cursor.getDate() + 1);
+        safety++;
+      }
+      return next;
+    });
+    showToast(`Bloque fijo replicado por fecha ISO hasta fin de ${c.alcanceFijo}`);
+  };
+
+  const aplicarPlantillaSOPASemanaActual = () => {
+    setSchedulesByDate((prev) => {
+      const next = { ...prev };
+      DIAS.forEach((d) => {
+        const iso = fechasSemanaActiva[d].isoDate;
+        next[iso] = crearPlantillaDiaSOP(d);
+      });
+      return next;
+    });
+    showToast(`Plantilla Base S.O.P. cargada en Semana ${uiState.selectedWeekNum}`);
+  };
+
+  const clonarSemanaAnteriorAActual = () => {
+    const prevFechas = getFechasDeSemanaAnterior(fechasSemanaActiva);
+    let copied = 0;
+    setSchedulesByDate((prev) => {
+      const next = { ...prev };
+      DIAS.forEach((d) => {
+        const prevIso = prevFechas[d].isoDate;
+        const currIso = fechasSemanaActiva[d].isoDate;
+        const prevDay = prev[prevIso];
+        if (!prevDay) return;
+        const targetDay = { ...(next[currIso] || {}) };
+        HORAS.forEach((h) => {
+          const o = prevDay[h];
+          if (o && o.tipoAsignacion === 'Fija') {
+            targetDay[h] = { ...o, estado: 'Pendiente' };
+            copied++;
+          }
+        });
+        const comp = compactarDia(targetDay);
+        if (comp) next[currIso] = comp;
+      });
+      return next;
+    });
+    showToast(
+      copied > 0
+        ? `Se clonaron ${copied} bloques fijos desde la semana anterior`
+        : 'La semana anterior no tiene bloques fijos; usa la Plantilla Base S.O.P.'
+    );
+  };
+
+  const toggleObjetivoFranklin = (obj: DailyObjective, iso: string) => {
+    const nuevo = !verificarCumplimientoObjetivoEnFecha(obj, iso, dailyObjectiveMarks, catalogoCHR);
+    setDailyObjectiveMarks((prev) => {
+      const next = { ...prev };
+      const dm = { ...(next[iso] || {}) };
+      if (nuevo) dm[obj.id] = true;
+      else delete dm[obj.id];
+      if (Object.keys(dm).length) next[iso] = dm;
+      else delete next[iso];
+      return next;
+    });
+    if (obj.chrId) {
+      setCatalogoCHR((prev) =>
+        prev.map((it) =>
+          it.id !== obj.chrId || it.tipo !== 'Rutina'
+            ? it
+            : {
+                ...it,
+                cumplimiento: {
+                  ...(it.cumplimiento || {}),
+                  [iso]: nuevo ? Number(it.vecesDia) || 1 : 0,
+                },
+              }
+        )
+      );
+    }
+  };
+
+  const asignarTareaConBot = (t: TaskItem, diaTarget: DiaNombre = uiState.selectedDia) => {
+    const iso = fechasSemanaActiva[diaTarget].isoDate;
+    const hora = HORAS.find((h) => {
+      const c = currentSchedule[diaTarget][h];
+      return c.aceptaTareas && !c.actividad && c.categoria === 'Sin Asignar';
+    });
+    if (hora === undefined) {
+      showToast('No hay horas libres que acepten tareas en este día');
+      return;
+    }
+    setCeldaEnFecha(iso, hora, {
+      ...currentSchedule[diaTarget][hora],
+      categoria: t.categoria,
+      actividad: t.titulo,
+      prioridad: t.prioridad,
+    });
+    const etiqueta = `${fechasSemanaActiva[diaTarget].etiquetaCompleta} · ${String(hora).padStart(2, '0')}:00`;
+    setTasks((prev) => prev.map((x) => (x.id === t.id ? { ...x, asignada: etiqueta } : x)));
+    showToast(`Tarea asignada: ${etiqueta}`);
+  };
+
+  const repartirTareasPendientes = () => {
+    const usadas = new Set<string>();
+    const plan: Array<{ tk: TaskItem; d: DiaNombre; h: number }> = [];
+    tasks
+      .filter((x) => !x.asignada)
+      .forEach((tk) => {
+        for (const d of DIAS) {
+          const h = HORAS.find((x) => {
+            const c = currentSchedule[d][x];
+            return c.aceptaTareas && !c.actividad && c.categoria === 'Sin Asignar' && !usadas.has(`${d}-${x}`);
+          });
+          if (h !== undefined) {
+            usadas.add(`${d}-${h}`);
+            plan.push({ tk, d, h });
+            break;
+          }
+        }
+      });
+    if (!plan.length) {
+      showToast('No hay tareas pendientes o no quedan horas libres');
+      return;
+    }
+    setSchedulesByDate((prev) => {
+      const next = { ...prev };
+      plan.forEach(({ tk, d, h }) => {
+        const iso = fechasSemanaActiva[d].isoDate;
+        const cur = next[iso]?.[h] || crearCeldaHoraDefault();
+        const comp = compactarDia({
+          ...(next[iso] || {}),
+          [h]: {
+            ...cur,
+            categoria: tk.categoria || 'Sin Asignar',
+            actividad: tk.titulo,
+            prioridad: tk.prioridad || 'Media',
+          },
+        });
+        if (comp) next[iso] = comp;
+      });
+      return next;
+    });
+    setTasks((prev) =>
+      prev.map((x) => {
+        const p = plan.find((q) => q.tk.id === x.id);
+        return p
+          ? { ...x, asignada: `${fechasSemanaActiva[p.d].etiquetaCompleta} · ${String(p.h).padStart(2, '0')}:00` }
+          : x;
+      })
+    );
+    showToast(`${plan.length} tarea(s) repartidas en huecos libres`);
+  };
+
+  const navegarAFechaSOP = (
+    dateObj: Date,
+    opciones: {
+      hora?: number;
+      mainTab?: MainTab;
+      botMatrixTab?: BotMatrixTab;
+      navSubView?: UiState['navSubView'];
+      mobileDrill?: UiState['mobileDrill'];
+      clusterIso?: string;
+    } = {}
+  ) => {
+    const info = mapearDateObjACalendarioSOP(dateObj, cicloConfig?.anioBase || new Date().getFullYear());
+    const patch: Partial<UiState> = {
+      selectedPeriodo: info.periodoId,
+      selectedYear: info.anio,
+      selectedSemester: Math.floor(info.mesIdx / 6) + 1,
+      selectedTrimester: Math.floor(info.mesIdx / 3) + 1,
+      selectedMonthIdx: info.mesIdx,
+      selectedWeekNum: info.semanaNum,
+      selectedDia: info.diaNombre,
+    };
+    if (opciones.hora !== undefined) patch.selectedHora = opciones.hora;
+    if (opciones.mainTab) patch.mainTab = opciones.mainTab;
+    if (opciones.botMatrixTab) patch.botMatrixTab = opciones.botMatrixTab;
+    if (opciones.navSubView) patch.navSubView = opciones.navSubView;
+    if (opciones.mobileDrill) patch.mobileDrill = opciones.mobileDrill;
+    updateUi(patch);
+    if (opciones.clusterIso) setClusterTargetIso(opciones.clusterIso);
+  };
+
+  const setCampoCluster = (isoDate: string, key: keyof DailyClusterEntry, valor: string) => {
+    setDailyClusters((prev) => {
+      const next = { ...prev };
+      const cur = { ...(next[isoDate] || {}) };
+      if (valor.trim() !== '') cur[key] = valor;
+      else delete cur[key];
+      if (Object.keys(cur).length > 0) next[isoDate] = cur;
+      else delete next[isoDate];
+      return next;
+    });
+  };
+
+  const setEnfoqueNivel = (nivel: string, key: string, val: string) => {
+    setEnfoquesMatrix((prev) => ({
+      ...prev,
+      [nivel]: { ...(prev[nivel] || {}), [key]: val },
+    }));
+  };
+
+  const confirmarGuardarRangoConFechaInicio = () => {
+    if (!pendingRangeModal) return;
+    const dur = Math.max(1, Number(pendingRangeModal.diasRango) || 10);
+    const fIni = pendingRangeModal.fechaInicio || fechaDiaActivo.isoDate;
+    const fFin = sumarDiasAFechaIso(fIni, dur);
+    const nuevoItem: RangeTaskItem = {
+      id: pendingRangeModal.idExistente || `rng_${Date.now()}`,
+      titulo: pendingRangeModal.titulo,
+      clasificacion: pendingRangeModal.clasificacion,
+      canon: pendingRangeModal.canon,
+      prioridad: pendingRangeModal.prioridad,
+      diasRango: dur,
+      fechaInicio: fIni,
+      fechaFin: fFin,
+      repetirCiclo: !!pendingRangeModal.repetirCiclo,
+      color: pendingRangeModal.color,
+      spaceId: pendingRangeModal.spaceId || null,
+      decenaKey: info10y15Activo.decenaKey,
+      quincenaKey: info10y15Activo.quincenaKey,
+      hecha: false,
+    };
+
+    if (pendingRangeModal.destino === '10d') {
+      setTasks10d((prev) =>
+        pendingRangeModal.idExistente
+          ? prev.map((x) => (x.id === pendingRangeModal.idExistente ? nuevoItem : x))
+          : [nuevoItem, ...prev]
+      );
+    } else if (pendingRangeModal.destino === '15d') {
+      setTasks15d((prev) =>
+        pendingRangeModal.idExistente
+          ? prev.map((x) => (x.id === pendingRangeModal.idExistente ? nuevoItem : x))
+          : [nuevoItem, ...prev]
+      );
+    } else {
+      setCustomRanges((prev) =>
+        pendingRangeModal.idExistente
+          ? prev.map((x) => (x.id === pendingRangeModal.idExistente ? nuevoItem : x))
+          : [nuevoItem, ...prev]
+      );
+    }
+
+    if (pendingRangeModal.aplicarEnHoraTabla) {
+      const startDt = parseIsoDate(fIni);
+      const horaDest = Math.max(0, Math.min(23, Number(pendingRangeModal.horaTabla) || 8));
+      setSchedulesByDate((prev) => {
+        const next = { ...prev };
+        for (let offset = 0; offset < dur; offset++) {
+          const curDate = new Date(startDt);
+          curDate.setDate(curDate.getDate() + offset);
+          const iso = formatIsoDate(curDate);
+          const cur = next[iso]?.[horaDest] || crearCeldaHoraDefault();
+          const comp = compactarDia({
+            ...(next[iso] || {}),
+            [horaDest]: {
+              ...cur,
+              categoria: nuevoItem.canon,
+              actividad: `[Día ${offset + 1}/${dur} · ${nuevoItem.clasificacion}] ${nuevoItem.titulo}`,
+              prioridad: nuevoItem.prioridad,
+            },
+          });
+          if (comp) next[iso] = comp;
+        }
+        return next;
+      });
+    }
+
+    setPendingRangeModal(null);
+    showToast(`Rango de ${dur} días activado: ${fIni} al ${fFin}`);
+  };
+
+  // Exportación / Importación validada / Cierre
+  const descargarBlob = (nombre: string, blob: Blob) => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = nombre;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  };
+
+  const exportarJSON = () => {
+    if (!cicloConfig) return;
+    descargarBlob(
+      `sop_v6_respaldo_${cicloConfig.anioBase}.json`,
+      new Blob([JSON.stringify(buildSnapshot(), null, 2)], { type: 'application/json' })
+    );
+  };
+
+  const exportarXLSX = () => {
+    if (!cicloConfig) return;
+    exportarExcelCompleto({
+      anioBase: cicloConfig.anioBase,
+      currentIsoWeekKey,
+      fechaDiaActivoIso: fechaDiaActivo.isoDate,
+      schedulesByDate,
+      minutesByDateHour,
+      diaryEntries,
+      finanzas,
+      ingresos,
+      dailyClusters,
+      tasks10d,
+      tasks15d,
+      customRanges,
+      dailyObjectives,
+      dailyObjectiveMarks,
+      metricasCumplimientoSem,
+    });
+    showToast('Libro Excel (.xlsx) de 9 hojas descargado');
+  };
+
+  const importarJSON = (file: File | null) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result || ''));
+        const validation = validarSnapshotImportado(parsed);
+        if (!validation.ok) {
+          showToast(`Importación rechazada: ${validation.error}`);
+          return;
+        }
+        aplicarSnapshot(validation.data);
+        showToast(
+          validation.migratedLegacy
+            ? 'Respaldo legado importado y migrado a fechas ISO'
+            : 'Respaldo validado e importado correctamente'
+        );
+      } catch {
+        showToast('Error: el archivo seleccionado no es un JSON válido');
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const cerrarCiclo = async () => {
+    exportarJSON();
+    exportarXLSX();
+    if (cloudUser) await deleteSnapshotFromFirestore(cloudUser.uid);
+    await clearAllLocalStorageAndIdb();
+    setShowCierre(false);
+    setCicloConfig(null);
+    setSchedulesByDate({});
+    setMinutesByDateHour({});
+    setDiaryEntries([]);
+    setDailyClusters({});
+    setTasks([]);
+    showToast('Ciclo exportado y reiniciado');
+  };
+
+  const activeBlockObj = useMemo(
+    () => bloquesDia.find((b) => b.id === uiState.selectedBlockId) || bloquesDia[0],
+    [bloquesDia, uiState.selectedBlockId]
+  );
+  const horasDelBloqueActivo = useMemo(
+    () => generarHorasDeBloque(activeBlockObj.horaInicio, activeBlockObj.horaFin),
+    [activeBlockObj]
+  );
+
+  // =========================================================================
+  // PANTALLA DE CARGA O INICIALIZACIÓN DE CICLO (4 periodos × 4 años = 16 años)
+  // =========================================================================
+  if (!hydrated) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6 text-sm font-semibold text-slate-600">
+        Cargando S.O.P. V6 desde IndexedDB…
+      </div>
+    );
+  }
+
+  if (!cicloConfig) {
+    return (
+      <main className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-4">
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-7 shadow-2xl animate-zoom-in space-y-5">
+          <div className="flex items-center gap-2.5">
+            <div className="w-10 h-10 rounded-xl bg-indigo-600 flex items-center justify-center">
+              <Compass className="w-5 h-5 text-white" aria-hidden="true" />
+            </div>
+            <div>
+              <h1 className="text-lg font-bold text-white">Inicialización S.O.P. V6</h1>
+              <p className="text-xs text-slate-400">Sistema Operativo Personal · Offline-First</p>
+            </div>
+          </div>
+
+          <p className="text-xs text-slate-300 leading-relaxed">
+            Define el año base de tu horizonte estratégico. El sistema generará{' '}
+            <strong className="text-white">4 periodos de 4 años (16 años en total)</strong> con
+            almacenamiento local en IndexedDB e indexación por fecha ISO.
+          </p>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const y = Math.max(1970, Math.min(2200, Number(setupYearInput) || new Date().getFullYear()));
+              setCicloConfig({ anioBase: y });
+              updateUi({ selectedYear: String(y) });
+            }}
+            className="space-y-4"
+          >
+            <label className="block text-xs font-semibold text-slate-300">
+              Año base de inicio ({setupYearInput}–{Number(setupYearInput) + 15})
+              <input
+                type="number"
+                min={1970}
+                max={2200}
+                value={setupYearInput}
+                onChange={(e) => setSetupYearInput(Number(e.target.value))}
+                className="mt-1.5 w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 text-base font-mono-num font-bold text-white focus:outline-none focus:border-indigo-500"
+              />
+            </label>
+            <button
+              type="submit"
+              className="w-full bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm py-3 rounded-xl transition-colors cursor-pointer"
+            >
+              Iniciar S.O.P.
+            </button>
+          </form>
+        </div>
+      </main>
+    );
+  }
+
+  // =========================================================================
+  // BLOQUES REUTILIZABLES DE LA INTERFAZ
+  // =========================================================================
+  const irAMes = (m: number) =>
+    updateUi({
+      selectedMonthIdx: m,
+      selectedTrimester: Math.floor(m / 3) + 1,
+      selectedSemester: Math.floor(m / 6) + 1,
+    });
+
+  const renderNavegador = () => (
+    <div className="flex flex-wrap items-center gap-2">
+      <select
+        aria-label="Periodo presidencial"
+        className={SEL}
+        value={uiState.selectedPeriodo}
+        onChange={(e) => updateUi({ selectedPeriodo: e.target.value as PeriodoId })}
+      >
+        {PERIODOS_PRESIDENCIALES.map((p) => (
+          <option key={p} value={p}>
+            {mapaPeriodos[p].label}
+          </option>
+        ))}
+      </select>
+      <select
+        aria-label="Año"
+        className={SEL}
+        value={uiState.selectedYear}
+        onChange={(e) => updateUi({ selectedYear: e.target.value })}
+      >
+        {aniosDelPeriodoActivo.map((y) => (
+          <option key={y} value={y}>
+            Año {y}
+          </option>
+        ))}
+      </select>
+      <select
+        aria-label="Semestre"
+        className={SEL}
+        value={Math.floor(uiState.selectedMonthIdx / 6) + 1}
+        onChange={(e) => irAMes((Number(e.target.value) - 1) * 6)}
+      >
+        <option value={1}>Semestre 1</option>
+        <option value={2}>Semestre 2</option>
+      </select>
+      <select
+        aria-label="Trimestre"
+        className={SEL}
+        value={Math.floor(uiState.selectedMonthIdx / 3) + 1}
+        onChange={(e) => irAMes((Number(e.target.value) - 1) * 3)}
+      >
+        {[1, 2, 3, 4].map((t) => (
+          <option key={t} value={t}>
+            Q{t}
+          </option>
+        ))}
+      </select>
+      <select
+        aria-label="Mes"
+        className={SEL}
+        value={uiState.selectedMonthIdx}
+        onChange={(e) => irAMes(Number(e.target.value))}
+      >
+        {MESES.map((m, i) => (
+          <option key={m} value={i}>
+            {m}
+          </option>
+        ))}
+      </select>
+      <select
+        aria-label="Semana"
+        className={SEL}
+        value={uiState.selectedWeekNum}
+        onChange={(e) => updateUi({ selectedWeekNum: Number(e.target.value) })}
+      >
+        {[1, 2, 3, 4, 5].map((w) => (
+          <option key={w} value={w}>
+            Sem {w}
+          </option>
+        ))}
+      </select>
+      <button
+        type="button"
+        onClick={aplicarPlantillaSOPASemanaActual}
+        className="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-semibold text-xs px-3 py-1.5 rounded-lg flex items-center gap-1 whitespace-nowrap cursor-pointer"
+      >
+        <Zap className="w-3.5 h-3.5" aria-hidden="true" />
+        <span>Plantilla S.O.P.</span>
+      </button>
+    </div>
+  );
+
+  const renderBannerDiarioSemana = () => {
+    const dpHoy = getDiarioProyectoDeDia(uiState.selectedDia);
+    const stHoy = contarCamposCluster(dailyClusters[fechaDiaActivo.isoDate]);
+    return (
+      <div className="bg-slate-900 text-white rounded-2xl p-4 border border-slate-800 flex flex-wrap items-center justify-between gap-3">
+        <div className="space-y-1">
+          <div className="text-xs text-slate-300 flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-cyan-300">
+              Semana {uiState.selectedWeekNum} ({currentIsoWeekKey})
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>Diario: <strong className="text-white">{dpHoy.diario}</strong></span>
+            <span aria-hidden="true">·</span>
+            <span>Proyecto: <strong className="text-white">{dpHoy.proyecto}</strong></span>
+          </div>
+          <div className="text-xs text-slate-400">
+            {configDiarioSemanaActiva.tipoSemana} · Modo: {configDiarioSemanaActiva.modoSemana}
+            {configDiarioSemanaActiva.objetivo ? ` · Foco: ${configDiarioSemanaActiva.objetivo}` : ''}
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => updateUi({ mainTab: 'diario' })}
+            className="bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs px-3 py-1.5 rounded-lg whitespace-nowrap cursor-pointer"
+          >
+            Escribir en Diario
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setClusterTargetIso(fechaDiaActivo.isoDate);
+              updateUi({ mainTab: 'botmatrix', botMatrixTab: 'diarioCfg' });
+            }}
+            className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 font-semibold text-xs px-3 py-1.5 rounded-lg whitespace-nowrap cursor-pointer"
+          >
+            Clúster Hoy ({stHoy.llenos}/9)
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const renderBarraVistasAgenda = () => (
+    <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1.5 rounded-xl border border-slate-200">
+      <button
+        type="button"
+        onClick={() => sincronizarConHoy(true, true)}
+        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-white whitespace-nowrap cursor-pointer"
+      >
+        Ir a hoy
+      </button>
+      <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 px-2 cursor-pointer">
+        <input
+          type="checkbox"
+          checked={uiState.autoSyncHoy}
+          onChange={() => updateUi({ autoSyncHoy: !uiState.autoSyncHoy })}
+        />
+        Auto-hoy
+      </label>
+      {(
+        [
+          ['tabla', 'Tabla 24h'],
+          ['tableroDoble', 'Tablero Doble'],
+          ['modoManana', 'Lectura Matutina'],
+        ] as Array<[AgendaViewMode, string]>
+      ).map(([id, label]) => (
+        <button
+          key={id}
+          type="button"
+          aria-pressed={uiState.agendaViewMode === id}
+          onClick={() => updateUi({ agendaViewMode: id })}
+          className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+            uiState.agendaViewMode === id
+              ? 'bg-indigo-600 text-white shadow-sm'
+              : 'bg-white text-slate-700 hover:bg-slate-50 border border-slate-200/80'
+          }`}
+        >
+          {label}
+        </button>
+      ))}
+      <button
+        type="button"
+        aria-pressed={uiState.quickMarkMode}
+        onClick={() => updateUi({ quickMarkMode: !uiState.quickMarkMode })}
+        className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap cursor-pointer ${
+          uiState.quickMarkMode
+            ? 'bg-emerald-600 text-white border-emerald-700'
+            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+        }`}
+      >
+        {uiState.quickMarkMode ? 'Modo Marcar (X) activo' : 'Modo Planificar'}
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          setSundayStep(1);
+          setShowSundayWizard(true);
+        }}
+        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 whitespace-nowrap cursor-pointer"
+      >
+        Planificar Semana
+      </button>
+    </div>
+  );
+
+  const renderBarrasProgreso = () => {
+    const doneTotalHours =
+      Object.values(matrixAnalysis.doneByCat).reduce((a, b) => a + b, 0) / 60;
+    return (
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-xs font-bold text-slate-700">
+            Progreso Sem {uiState.selectedWeekNum}
+          </h2>
+          <span className="text-xs font-mono-num font-bold text-indigo-600">
+            {matrixAnalysis.totalCurrentHours.toFixed(1)}h / 168h · ✓ {doneTotalHours.toFixed(1)}h
+          </span>
+        </div>
+        <div className="space-y-1.5 max-h-[380px] overflow-y-auto pr-1">
+          {Object.keys(categorias)
+            .filter((c) => c !== 'Sin Asignar')
+            .map((catKey) => {
+              const cat = categorias[catKey];
+              const totalMin = matrixAnalysis.currentByCat[catKey] || 0;
+              const totalH = totalMin / 60;
+              const pct = cat.meta > 0 ? Math.min(100, (totalH / cat.meta) * 100) : 0;
+              const doneMin = matrixAnalysis.doneByCat[catKey] || 0;
+              const donePct = totalMin > 0 ? Math.min(100, (doneMin / totalMin) * 100) : 0;
+              return (
+                <div key={cat.nombre} className="bg-slate-50 border border-slate-200/70 p-2 rounded-xl">
+                  <div className="flex justify-between items-center text-[11px] mb-1">
+                    <span className="font-semibold text-slate-700 truncate">
+                      {cat.emoji} {cat.shortLabel}
+                    </span>
+                    <span className="font-mono-num font-semibold text-slate-600">
+                      {totalH.toFixed(1)}h/{cat.meta}h
+                    </span>
+                  </div>
+                  <div className="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-all"
+                      style={{ width: `${pct}%`, backgroundColor: cat.color }}
+                    />
+                  </div>
+                  <div className="flex items-center gap-1.5 mt-1">
+                    <div className="flex-1 bg-slate-200 h-1 rounded-full overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-emerald-500 transition-all"
+                        style={{ width: `${donePct}%` }}
+                      />
+                    </div>
+                    <span className="text-[10px] font-mono-num text-emerald-700 font-semibold">
+                      {(doneMin / 60).toFixed(1)}h
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+        </div>
+      </div>
+    );
+  };
+
+  const renderHourCommandView = (fromMobile: boolean) => {
+    const curCell = currentSchedule[uiState.selectedDia][uiState.selectedHora];
+    const minKeyActual = `${fechaDiaActivo.isoDate}-${uiState.selectedHora}`;
+    return (
+      <HourCommandCenter
+        selectedPeriodoLabel={mapaPeriodos[uiState.selectedPeriodo].label}
+        selectedYear={uiState.selectedYear}
+        selectedMonthIdx={uiState.selectedMonthIdx}
+        selectedWeekNum={uiState.selectedWeekNum}
+        selectedDia={uiState.selectedDia}
+        selectedHora={uiState.selectedHora}
+        fechaDiaActivo={fechaDiaActivo}
+        enfoqueVigente={enfoqueVigente}
+        enfoqueDiaValor={(enfoquesMatrix.dia || {})[fechaDiaActivo.isoDate] || ''}
+        onChangeEnfoqueDia={(val) => setEnfoqueNivel('dia', fechaDiaActivo.isoDate, val)}
+        currentHourData={curCell}
+        categorias={categorias}
+        catalogoCHR={catalogoCHR}
+        minutesByDateHour={minutesByDateHour}
+        diasReplica={uiState.diasReplica || []}
+        onChangeDiasReplica={(dias) => updateUi({ diasReplica: dias })}
+        onBack={() =>
+          updateUi(fromMobile ? { mobileDrill: 'hours' } : { navSubView: 'semana' })
+        }
+        onUpdateHour={(patch) =>
+          setCeldaEnFecha(fechaDiaActivo.isoDate, uiState.selectedHora, { ...curCell, ...patch })
+        }
+        onPropagateFixed={propagarCeldaFija}
+        onCloneHour={(horasTarget, diasTarget) => {
+          if (!horasTarget.length) {
+            showToast('Selecciona al menos una hora destino');
+            return;
+          }
+          const minsOrigen = minutesByDateHour[minKeyActual]
+            ? JSON.parse(JSON.stringify(minutesByDateHour[minKeyActual]))
+            : null;
+          setSchedulesByDate((prev) => {
+            const next = { ...prev };
+            diasTarget.forEach((dName) => {
+              const iso = fechasSemanaActiva[dName].isoDate;
+              const day = { ...(next[iso] || {}) };
+              horasTarget.forEach((hDest) => {
+                day[hDest] = JSON.parse(JSON.stringify(curCell));
+              });
+              const comp = compactarDia(day);
+              if (comp) next[iso] = comp;
+            });
+            return next;
+          });
+          if (minsOrigen) {
+            setMinutesByDateHour((prev) => {
+              const nextM = { ...prev };
+              diasTarget.forEach((dName) => {
+                const iso = fechasSemanaActiva[dName].isoDate;
+                horasTarget.forEach((hDest) => {
+                  nextM[`${iso}-${hDest}`] = JSON.parse(JSON.stringify(minsOrigen));
+                });
+              });
+              return nextM;
+            });
+          }
+          showToast(`Copiado a ${horasTarget.length} hora(s) en ${diasTarget.join(', ')}`);
+        }}
+        onAddMinuteSubBlock={(desde, hasta, titulo, desc, cat) => {
+          const d = Math.max(0, Math.min(59, Number(desde) || 0));
+          const hMax = Math.max(d, Math.min(59, Number(hasta) || 0));
+          setMinutesByDateHour((prev) => {
+            const cur = { ...(prev[minKeyActual] || {}) };
+            for (let i = d; i <= hMax; i++) {
+              cur[i] = {
+                minute: i,
+                categoria: cat,
+                actividad: titulo || curCell.actividad || 'Sub-bloque',
+                descripcion: desc,
+                estado: 'Pendiente',
+              };
+            }
+            const comp = compactarMinutosDeHora(cur);
+            const next = { ...prev };
+            if (comp) next[minKeyActual] = comp;
+            else delete next[minKeyActual];
+            return next;
+          });
+          setCeldaEnFecha(fechaDiaActivo.isoDate, uiState.selectedHora, {
+            ...curCell,
+            subBloquesMinutos: [
+              ...(curCell.subBloquesMinutos || []),
+              { desde: d, hasta: hMax, titulo, categoria: cat },
+            ],
+          });
+        }}
+        onRemoveMinuteSubBlock={(idx) => {
+          const sb = curCell.subBloquesMinutos[idx];
+          if (!sb) return;
+          setMinutesByDateHour((prev) => {
+            const cur = { ...(prev[minKeyActual] || {}) };
+            for (let i = sb.desde; i <= sb.hasta; i++) delete cur[i];
+            const comp = compactarMinutosDeHora(cur);
+            const next = { ...prev };
+            if (comp) next[minKeyActual] = comp;
+            else delete next[minKeyActual];
+            return next;
+          });
+          setCeldaEnFecha(fechaDiaActivo.isoDate, uiState.selectedHora, {
+            ...curCell,
+            subBloquesMinutos: curCell.subBloquesMinutos.filter((_, i) => i !== idx),
+          });
+        }}
+      />
+    );
+  };
+
+  const renderMainActiveView = () => {
+    if (uiState.mainTab === 'botmatrix') {
+      return (
+        <BotMatrixView
+          activeTab={uiState.botMatrixTab}
+          onChangeTab={(tab) => updateUi({ botMatrixTab: tab })}
+          selectedYear={uiState.selectedYear}
+          selectedMonthIdx={uiState.selectedMonthIdx}
+          selectedWeekNum={uiState.selectedWeekNum}
+          currentIsoWeekKey={currentIsoWeekKey}
+          fechaDiaActivo={fechaDiaActivo}
+          fechasSemanaActiva={fechasSemanaActiva}
+          info10y15Activo={info10y15Activo}
+          nivelesEnfoque={nivelesEnfoque}
+          enfoquesMatrix={enfoquesMatrix}
+          onSetEnfoqueNivel={setEnfoqueNivel}
+          diarioMatrix={diarioMatrix}
+          configDiarioSemanaActiva={configDiarioSemanaActiva}
+          onSetDiarioSemana={(patch) =>
+            setDiarioMatrix((prev) => ({
+              ...prev,
+              porSemana: {
+                ...prev.porSemana,
+                [currentIsoWeekKey]: { ...(prev.porSemana[currentIsoWeekKey] || {}), ...patch },
+              },
+            }))
+          }
+          onSetDiarioDiaSemana={(dia, patch) =>
+            setDiarioMatrix((prev) => {
+              const sem = prev.porSemana[currentIsoWeekKey] || {};
+              return {
+                ...prev,
+                porSemana: {
+                  ...prev.porSemana,
+                  [currentIsoWeekKey]: {
+                    ...sem,
+                    porDia: { ...(sem.porDia || {}), [dia]: { ...(sem.porDia?.[dia] || {}), ...patch } },
+                  },
+                },
+              };
+            })
+          }
+          onReplicarDiarioMes={() => {
+            setDiarioMatrix((prev) => {
+              const nextPorSem = { ...prev.porSemana };
+              for (let w = uiState.selectedWeekNum; w <= 5; w++) {
+                const wkIso = getFechasDeSemana(uiState.selectedYear, uiState.selectedMonthIdx, w).Lunes
+                  .isoWeekKey;
+                nextPorSem[wkIso] = {
+                  ...(nextPorSem[wkIso] || {}),
+                  diario: configDiarioSemanaActiva.diario,
+                  proyecto: configDiarioSemanaActiva.proyecto,
+                  objetivo: configDiarioSemanaActiva.objetivo,
+                };
+              }
+              return { ...prev, porSemana: nextPorSem };
+            });
+            showToast(`Diario y Proyecto replicados hasta fin de ${MESES[uiState.selectedMonthIdx]}`);
+          }}
+          onAddDiarioCatalogo={(name) =>
+            setDiarioMatrix((prev) => ({
+              ...prev,
+              catalogoDiarios: [...new Set([...prev.catalogoDiarios, name])],
+            }))
+          }
+          onRemoveDiarioCatalogo={(name) =>
+            setDiarioMatrix((prev) => ({
+              ...prev,
+              catalogoDiarios: prev.catalogoDiarios.filter((x) => x !== name),
+            }))
+          }
+          onAddProyectoCatalogo={(name) =>
+            setDiarioMatrix((prev) => ({
+              ...prev,
+              catalogoProyectos: [...new Set([...prev.catalogoProyectos, name])],
+            }))
+          }
+          onRemoveProyectoCatalogo={(name) =>
+            setDiarioMatrix((prev) => ({
+              ...prev,
+              catalogoProyectos: prev.catalogoProyectos.filter((x) => x !== name),
+            }))
+          }
+          clusterTargetIso={clusterTargetIso}
+          onChangeClusterTargetIso={setClusterTargetIso}
+          datosManana={datosManana}
+          dailyClusters={dailyClusters}
+          schedulesByDate={schedulesByDate}
+          anioBase={cicloConfig.anioBase}
+          onSetCampoCluster={setCampoCluster}
+          onNavigateToHour={(d, h) =>
+            navegarAFechaSOP(d, { hora: h, mainTab: 'agenda', navSubView: 'hora', mobileDrill: 'hourCommand' })
+          }
+          onSyncClusterWithDayFocus={(iso, text) => {
+            if (!text) {
+              showToast('Llena al menos un espacio del Clúster primero');
+              return;
+            }
+            setEnfoqueNivel('dia', iso, text);
+            showToast(`Síntesis sincronizada con el Enfoque del Día (${iso})`);
+          }}
+          bloquesDia={bloquesDia}
+          historialBloques={historialBloques}
+          onGuardarBloqueHorario={(id, campo, valor) => {
+            const v = Math.max(0, Math.min(23, Number(valor) || 0));
+            const b = bloquesDia.find((x) => x.id === id);
+            if (!b) return;
+            setHistorialBloques((prev) => [
+              ...prev,
+              { fecha: new Date().toISOString(), bloque: b.nombre, campo, de: b[campo], a: v },
+            ]);
+            setBloquesDia((prev) => prev.map((x) => (x.id === id ? { ...x, [campo]: v } : x)));
+          }}
+          categorias={categorias}
+          tasks={tasks}
+          onAddTask={(titulo, prioridad, categoria) =>
+            setTasks((prev) => [
+              ...prev,
+              { id: `task_${Date.now()}`, titulo, prioridad, categoria, asignada: null },
+            ])
+          }
+          onDeleteTask={(id) => setTasks((prev) => prev.filter((x) => x.id !== id))}
+          onAssignTaskWithBot={(t) => asignarTareaConBot(t)}
+          tasks10d={tasks10d}
+          tasks15d={tasks15d}
+          customRanges={customRanges}
+          rangosCustomSpaces={rangosCustomSpaces}
+          categoriasRangoLibre={categoriasRangoLibre}
+          categorias10d={categorias10d}
+          categorias15d={categorias15d}
+          onAddCatRangoLibre={(val) =>
+            setCategoriasRangoLibre((prev) => (prev.includes(val) ? prev : [...prev, val]))
+          }
+          onAddCat10d={(val) => setCategorias10d((prev) => (prev.includes(val) ? prev : [...prev, val]))}
+          onAddCat15d={(val) => setCategorias15d((prev) => (prev.includes(val) ? prev : [...prev, val]))}
+          onAddCustomSpace={(dias, nombre, color) => {
+            setRangosCustomSpaces((prev) => [
+              ...prev,
+              {
+                id: `space_${dias}d_${Date.now()}`,
+                dias,
+                nombre,
+                color,
+                clasificaciones: [`Sprint ${dias}d`, `Meta ${dias}d`, `Hábito ${dias}d`],
+              },
+            ]);
+            showToast(`Caja de ${dias} días creada`);
+          }}
+          onRemoveCustomSpace={(id) =>
+            setRangosCustomSpaces((prev) => prev.filter((x) => x.id !== id))
+          }
+          onAddCatToSpace={(spaceId, val) =>
+            setRangosCustomSpaces((prev) =>
+              prev.map((x) =>
+                x.id === spaceId
+                  ? { ...x, clasificaciones: [...new Set([...x.clasificaciones, val])] }
+                  : x
+              )
+            )
+          }
+          onRequestSaveRange={(borrador) => {
+            const tituloLimpio = String(borrador.titulo || '').trim();
+            if (!tituloLimpio) {
+              showToast('Escribe primero el título o actividad del rango');
+              return;
+            }
+            setPendingRangeModal({
+              idExistente: borrador.idExistente || null,
+              destino: borrador.destino || 'custom',
+              spaceId: borrador.spaceId || null,
+              titulo: tituloLimpio,
+              clasificacion: borrador.clasificacion || 'Rango Personalizado',
+              canon: borrador.canon || '⚡ Productividad',
+              prioridad: borrador.prioridad || 'Alta',
+              diasRango: Math.max(1, Number(borrador.diasRango) || 10),
+              fechaInicio: borrador.fechaInicio || fechaDiaActivo.isoDate,
+              repetirCiclo: !!borrador.repetirCiclo,
+              aplicarEnHoraTabla: !!borrador.aplicarEnHoraTabla,
+              horaTabla: borrador.horaTabla ?? 8,
+              color: borrador.color || '#0891b2',
+            });
+          }}
+          onToggleRangeDone={(origen, id) => {
+            const toggle = (arr: RangeTaskItem[]) =>
+              arr.map((x) => (x.id === id ? { ...x, hecha: !x.hecha } : x));
+            if (origen === '10d') setTasks10d(toggle);
+            else if (origen === '15d') setTasks15d(toggle);
+            else setCustomRanges(toggle);
+          }}
+          onDeleteRange={(origen, id) => {
+            const del = (arr: RangeTaskItem[]) => arr.filter((x) => x.id !== id);
+            if (origen === '10d') setTasks10d(del);
+            else if (origen === '15d') setTasks15d(del);
+            else setCustomRanges(del);
+          }}
+          onAssignRangeToday={(t, label) => {
+            const hora = HORAS.find((h) => {
+              const c = currentSchedule[uiState.selectedDia][h];
+              return c.aceptaTareas && !c.actividad && c.categoria === 'Sin Asignar';
+            });
+            if (hora === undefined) {
+              showToast('No hay horas libres que acepten tareas hoy');
+              return;
+            }
+            setCeldaEnFecha(fechaDiaActivo.isoDate, hora, {
+              ...currentSchedule[uiState.selectedDia][hora],
+              categoria: t.canon || '⚡ Productividad',
+              actividad: `[${label} · ${t.clasificacion}] ${t.titulo}`,
+              prioridad: t.prioridad || 'Alta',
+            });
+            showToast(`Asignado hoy a las ${String(hora).padStart(2, '0')}:00`);
+          }}
+          onPropagateRangeEveryN={(t, cadaDias) => {
+            const cursor = new Date(fechaDiaActivo.dateObj);
+            const finAnio = Number(aniosDelPeriodoActivo[aniosDelPeriodoActivo.length - 1]) || Number(uiState.selectedYear) + 1;
+            const limite = new Date(finAnio, 11, 31);
+            let count = 0;
+            setSchedulesByDate((prev) => {
+              const next = { ...prev };
+              while (cursor <= limite && count < 120) {
+                const iso = formatIsoDate(cursor);
+                const day = next[iso] || {};
+                const hLibre =
+                  HORAS.find((h) => !day[h] || (day[h].aceptaTareas && !day[h].actividad && day[h].categoria === 'Sin Asignar')) ?? 8;
+                const comp = compactarDia({
+                  ...day,
+                  [hLibre]: {
+                    ...(day[hLibre] || crearCeldaHoraDefault()),
+                    categoria: t.canon || '⚡ Productividad',
+                    actividad: `[Cada ${cadaDias}d · ${t.clasificacion}] ${t.titulo}`,
+                    prioridad: t.prioridad || 'Alta',
+                  },
+                });
+                if (comp) next[iso] = comp;
+                cursor.setDate(cursor.getDate() + cadaDias);
+                count++;
+              }
+              return next;
+            });
+            showToast(`Programado cada ${cadaDias} días (${count} repeticiones)`);
+          }}
+          calendarMarkers={calendarMarkers}
+          onAddCalendarMarker={(mk) => {
+            setCalendarMarkers((prev) => [{ ...mk, id: `mk_${Date.now()}` }, ...prev]);
+            showToast('Regla agregada al calendario y a la Barra de Noticias');
+          }}
+          onToggleCalendarMarker={(id) =>
+            setCalendarMarkers((prev) =>
+              prev.map((x) => (x.id === id ? { ...x, activo: !x.activo } : x))
+            )
+          }
+          onDeleteCalendarMarker={(id) =>
+            setCalendarMarkers((prev) => prev.filter((x) => x.id !== id))
+          }
+          matrixAnalysis={matrixAnalysis}
+          metricasCumplimientoSem={metricasCumplimientoSem}
+          modoBase24h={uiState.modoBase24h}
+          onToggleModoBase24h={() =>
+            updateUi({ modoBase24h: uiState.modoBase24h === '24h' ? 'asignadas' : '24h' })
+          }
+          currentSchedule={currentSchedule}
+          dailyObjectives={dailyObjectives}
+          dailyObjectiveMarks={dailyObjectiveMarks}
+          catalogoCHR={catalogoCHR}
+          onToggleCumplimientoHora={(d, h) => toggleCumplimientoHora(d, h)}
+          onMarcarDiaCompleto={marcarHorasDiaEnLote}
+          onToggleObjetivoFranklin={toggleObjetivoFranklin}
+          onToggleActivoObjetivo={(id, activo) =>
+            setDailyObjectives((prev) => prev.map((x) => (x.id === id ? { ...x, activo } : x)))
+          }
+          onAgregarObjetivo={(titulo) => {
+            setDailyObjectives((prev) => [
+              ...prev,
+              {
+                id: `obj_${Date.now()}`,
+                chrId: null,
+                tipo: 'Objetivo Diario',
+                nombre: titulo,
+                metaSemanal: 7,
+                activo: true,
+              },
+            ]);
+            showToast('Objetivo agregado al Tablero Diario');
+          }}
+          showToast={showToast}
+        />
+      );
+    }
+
+    if (uiState.mainTab === 'diario') {
+      return (
+        <DiaryView
+          fechaDiaActivo={fechaDiaActivo}
+          fechasSemanaActiva={fechasSemanaActiva}
+          dpHoy={getDiarioProyectoDeDia(uiState.selectedDia)}
+          diarioMatrix={diarioMatrix}
+          categorias={categorias}
+          diaryEntries={diaryEntries}
+          onSaveEntry={({ texto, canon, color, img, notificar }) => {
+            const dpHoy = getDiarioProyectoDeDia(uiState.selectedDia);
+            setDiaryEntries((prev) => [
+              {
+                id: `note_${Date.now()}`,
+                fecha: fechaDiaActivo.isoDate,
+                semanaKey: currentIsoWeekKey,
+                diarioTipo: dpHoy.diario,
+                proyecto: dpHoy.proyecto,
+                texto,
+                canon,
+                color,
+                img,
+                notificar,
+              },
+              ...prev,
+            ]);
+            showToast(`Nota guardada en ${dpHoy.diario}`);
+          }}
+          onToggleNotify={(id) =>
+            setDiaryEntries((prev) =>
+              prev.map((x) => (x.id === id ? { ...x, notificar: !x.notificar } : x))
+            )
+          }
+          onDeleteEntry={(id) => setDiaryEntries((prev) => prev.filter((x) => x.id !== id))}
+          clusterTargetIso={clusterTargetIso}
+          onChangeClusterTargetIso={setClusterTargetIso}
+          datosManana={datosManana}
+          dailyClusters={dailyClusters}
+          schedulesByDate={schedulesByDate}
+          anioBase={cicloConfig.anioBase}
+          onSetCampoCluster={setCampoCluster}
+          onNavigateToHour={(d, h) =>
+            navegarAFechaSOP(d, { hora: h, mainTab: 'agenda', navSubView: 'hora', mobileDrill: 'hourCommand' })
+          }
+          onSyncClusterWithDayFocus={(iso, text) => {
+            if (!text) {
+              showToast('Llena al menos un espacio del Clúster primero');
+              return;
+            }
+            setEnfoqueNivel('dia', iso, text);
+            showToast(`Sincronizado con el Enfoque del Día (${iso})`);
+          }}
+          banner={renderBannerDiarioSemana()}
+          showToast={showToast}
+        />
+      );
+    }
+
+    if (uiState.mainTab === 'herramientas') {
+      return (
+        <ToolsView
+          activeTab={uiState.toolsSubTab}
+          onChangeTab={(tab: ToolsSubTab) => updateUi({ toolsSubTab: tab })}
+          selectedYear={uiState.selectedYear}
+          selectedMonthIdx={uiState.selectedMonthIdx}
+          fechaDiaActivo={fechaDiaActivo}
+          categorias={categorias}
+          onUpdateCategoria={(key, patch) =>
+            setCategorias((prev) => ({ ...prev, [key]: { ...prev[key], ...patch } }))
+          }
+          onDeleteCategoria={(key) =>
+            setCategorias((prev) => {
+              const n = { ...prev };
+              delete n[key];
+              return n;
+            })
+          }
+          onCreateCategoria={(nombre, emoji, color, meta) => {
+            const full = `${emoji} ${nombre}`;
+            setCategorias((prev) => ({
+              ...prev,
+              [full]: { nombre: full, emoji, shortLabel: nombre, color, meta },
+            }));
+            showToast(`Canon "${nombre}" creado`);
+          }}
+          catalogoCHR={catalogoCHR}
+          onAddCHR={(item) =>
+            setCatalogoCHR((prev) => [...prev, { ...item, id: `chr_${Date.now()}` }])
+          }
+          onDeleteCHR={(id) => setCatalogoCHR((prev) => prev.filter((x) => x.id !== id))}
+          onMarkRoutine={(id, delta) => {
+            const iso = fechaDiaActivo.isoDate;
+            setCatalogoCHR((prev) =>
+              prev.map((x) => {
+                if (x.id !== id) return x;
+                const act = Number(x.cumplimiento?.[iso]) || 0;
+                return { ...x, cumplimiento: { ...(x.cumplimiento || {}), [iso]: Math.max(0, act + delta) } };
+              })
+            );
+          }}
+          newsConfig={newsConfig}
+          onChangeNewsConfig={setNewsConfig}
+          finanzas={finanzas}
+          onChangeFinanzas={(patch) => setFinanzas((prev) => ({ ...prev, ...patch }))}
+          ingresos={ingresos}
+          onAddIngreso={(concepto, monto) => {
+            setIngresos((prev) => [
+              {
+                id: `ing_${Date.now()}`,
+                anio: String(uiState.selectedYear),
+                mes: Number(uiState.selectedMonthIdx),
+                fecha: fechaDiaActivo.isoDate,
+                concepto,
+                monto,
+              },
+              ...prev,
+            ]);
+            showToast('Ingreso registrado');
+          }}
+          onDeleteIngreso={(id) => setIngresos((prev) => prev.filter((x) => x.id !== id))}
+          driveBridgeCfg={driveBridgeCfg}
+          onChangeDriveBridge={(patch) => setDriveBridgeCfg((prev) => ({ ...prev, ...patch }))}
+          onSyncDriveNow={async () => {
+            const res = await syncSnapshotToDriveWebhook(driveBridgeCfg, buildSnapshot());
+            setDriveBridgeCfg((prev) => ({
+              ...prev,
+              lastSync: res.ok ? new Date().toLocaleString('es-CO') : prev.lastSync,
+              lastStatus: res.ok ? 'ok' : 'error',
+              lastError: res.ok ? null : res.message,
+            }));
+            showToast(res.message);
+          }}
+          cloudUser={cloudUser}
+          cloudSyncStatus={cloudSyncStatus}
+          onCloudSignIn={async () => {
+            const res = await signInCloudWithGoogle();
+            if (!res.ok) showToast(res.error || 'No se pudo iniciar sesión');
+            else showToast('Sesión iniciada en Firebase');
+          }}
+          onCloudSignOut={async () => {
+            await signOutCloud();
+            showToast('Sesión cerrada');
+          }}
+          onCloudPull={async () => {
+            if (!cloudUser) return;
+            const res = await loadSnapshotFromFirestore(cloudUser.uid);
+            if (!res.ok) {
+              showToast(res.error || 'Error leyendo desde Firebase');
+              return;
+            }
+            if (!res.raw) {
+              showToast('No hay respaldo guardado aún para tu cuenta');
+              return;
+            }
+            const validated = validarSnapshotImportado(res.raw);
+            if (!validated.ok) {
+              showToast(`Respaldo remoto inválido: ${validated.error}`);
+              return;
+            }
+            aplicarSnapshot(validated.data);
+            showToast('Datos restaurados desde Firebase');
+          }}
+          onExportJSON={exportarJSON}
+          onExportXLSX={exportarXLSX}
+          onImportJSON={importarJSON}
+          onRequestCloseCycle={() => setShowCierre(true)}
+          showToast={showToast}
+        />
+      );
+    }
+
+    return null;
+  };
+
+  return (
+    <div className="min-h-screen w-full bg-slate-50 text-slate-900">
+      {/* Barra de Noticias */}
+      <div className="sticky top-0 z-50">
+        <NewsTicker
+          newsConfig={newsConfig}
+          poolNoticias={poolNoticias}
+          newsIdx={newsIdx}
+          newsRep={newsRep}
+          tickerCycleKey={tickerCycleKey}
+          datosManana={datosManana}
+          onOpenTomorrowPopup={() => setShowTomorrowPopup(true)}
+          onAnimationIteration={() => setNewsRep((prev) => Math.min(5, prev + 1))}
+          onAdvanceNews={avanzarNoticia}
+          onToggleRandom={() =>
+            setNewsConfig((prev) => ({ ...prev, modoRandom: !prev.modoRandom }))
+          }
+          onOpenNewsSettings={() =>
+            updateUi({ mainTab: 'herramientas', toolsSubTab: 'noticias' })
+          }
+        />
+      </div>
+
+      {/* Alerta explícita si falla IndexedDB */}
+      {storageError && (
+        <div
+          role="alert"
+          className="bg-rose-600 text-white text-xs font-semibold px-4 py-2 flex items-center justify-between gap-2"
+        >
+          <span>Alerta de almacenamiento: {storageError}</span>
+          <button
+            type="button"
+            onClick={() => setStorageError(null)}
+            className="underline cursor-pointer"
+          >
+            Descartar
+          </button>
+        </div>
+      )}
+
+      {/* ===================== VISTA ESCRITORIO (lg+) ===================== */}
+      <div className="hidden lg:block pb-20">
+        <header className="bg-white border-b border-slate-200 px-6 py-3.5 flex items-center justify-between gap-8">
+          <a
+            href="#agenda"
+            onClick={(e) => {
+              e.preventDefault();
+              updateUi({ mainTab: 'agenda', navSubView: 'semana' });
+            }}
+            className="text-lg font-extrabold tracking-tight text-slate-950 whitespace-nowrap shrink-0"
+          >
+            S.O.P. V6
+          </a>
+
+          <nav aria-label="Navegación principal" className="flex items-center gap-6 text-sm font-semibold">
+            {(
+              [
+                ['agenda', 'Agenda'],
+                ['botmatrix', 'Bot Matrix'],
+                ['diario', 'Diario'],
+                ['herramientas', 'Herramientas'],
+              ] as Array<[MainTab, string]>
+            ).map(([tabId, label]) => (
+              <button
+                key={tabId}
+                type="button"
+                aria-current={uiState.mainTab === tabId ? 'page' : undefined}
+                onClick={() => updateUi({ mainTab: tabId })}
+                className={`whitespace-nowrap shrink-0 pb-1 border-b-2 transition-colors cursor-pointer ${
+                  uiState.mainTab === tabId
+                    ? 'border-indigo-600 text-indigo-700'
+                    : 'border-transparent text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
+
+          <div className="shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowRadarPanel((prev) => !prev)}
+              className="bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold px-4 py-2 rounded-lg whitespace-nowrap flex items-center gap-1.5 cursor-pointer"
+            >
+              <Radar className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Radar de Vacíos</span>
+            </button>
+          </div>
+        </header>
+
+        <main className="p-5 max-w-[1680px] mx-auto grid grid-cols-1 lg:grid-cols-[260px_minmax(0,1fr)] gap-5 items-start">
+          {/* Sidebar Izquierda */}
+          <aside className="flex flex-col gap-4 lg:sticky lg:top-16">
+            {renderBarrasProgreso()}
+
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h2 className="text-xs font-bold text-slate-700">Clúster de Habilidad</h2>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClusterTargetIso(fechaDiaActivo.isoDate);
+                    updateUi({ mainTab: 'botmatrix', botMatrixTab: 'diarioCfg' });
+                  }}
+                  className="text-xs font-semibold text-indigo-600 hover:underline cursor-pointer"
+                >
+                  Abrir 9 espacios
+                </button>
+              </div>
+              {(
+                [
+                  [`Hoy (${fechaDiaActivo.etiquetaCorta})`, fechaDiaActivo.isoDate, contarCamposCluster(dailyClusters[fechaDiaActivo.isoDate])],
+                  [`Mañana (${datosManana.info.etiquetaCorta})`, datosManana.info.isoDate, datosManana.clusterStats],
+                ] as const
+              ).map(([label, iso, st]) => (
+                <div key={iso} className="bg-slate-50 border border-slate-200/80 rounded-xl p-2.5 space-y-1">
+                  <div className="flex justify-between items-center text-xs font-semibold text-slate-800">
+                    <span>{label}</span>
+                    <span className={`font-mono-num ${st.completo ? 'text-emerald-700' : 'text-purple-700'}`}>
+                      {st.llenos}/9
+                    </span>
+                  </div>
+                  <div className="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-purple-600 rounded-full"
+                      style={{ width: `${(st.llenos / 9) * 100}%` }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2">
+              <div className="flex items-center justify-between">
+                <h2 className="text-xs font-bold text-slate-700">
+                  Mañana ({datosManana.info.etiquetaCorta})
+                </h2>
+                <span className="text-xs font-mono-num font-semibold text-slate-600">
+                  {datosManana.horasVacias.length}h libres
+                </span>
+              </div>
+              {datosManana.horasVacias.length === 0 ? (
+                <p className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl p-2.5">
+                  Día siguiente 100% asignado.
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-1 max-h-28 overflow-y-auto">
+                  {datosManana.horasVacias.map((h) => (
+                    <button
+                      key={h}
+                      type="button"
+                      onClick={() =>
+                        navegarAFechaSOP(datosManana.info.dateObj, {
+                          hora: h,
+                          mainTab: 'agenda',
+                          navSubView: 'hora',
+                        })
+                      }
+                      className="px-2 py-1 rounded-md bg-rose-50 hover:bg-rose-600 hover:text-white text-rose-800 border border-rose-200 text-[11px] font-mono-num font-semibold transition-colors cursor-pointer"
+                    >
+                      {String(h).padStart(2, '0')}:00
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </aside>
+
+          {/* Workspace Principal */}
+          <section className="bg-white border border-slate-200 rounded-2xl p-5 min-w-0 overflow-hidden">
+            {uiState.mainTab === 'agenda' ? (
+              <div className="flex flex-col gap-4 animate-fade-in">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                  <span className="text-xs font-semibold text-slate-500">
+                    Ciclo {cicloConfig.anioBase}–{cicloConfig.anioBase + 15} · Semana ISO{' '}
+                    <span className="font-mono-num text-slate-800">{currentIsoWeekKey}</span>
+                  </span>
+                  {renderNavegador()}
+                </div>
+
+                {renderBannerDiarioSemana()}
+                {uiState.navSubView === 'semana' && renderBarraVistasAgenda()}
+
+                {uiState.navSubView !== 'semana' ? (
+                  renderHourCommandView(false)
+                ) : uiState.agendaViewMode === 'tableroDoble' ? (
+                  <DualBoardView
+                    metrics={metricasCumplimientoSem}
+                    modoBase24h={uiState.modoBase24h}
+                    onToggleModoBase24h={() =>
+                      updateUi({ modoBase24h: uiState.modoBase24h === '24h' ? 'asignadas' : '24h' })
+                    }
+                    currentSchedule={currentSchedule}
+                    fechasSemanaActiva={fechasSemanaActiva}
+                    categorias={categorias}
+                    dailyObjectives={dailyObjectives}
+                    dailyObjectiveMarks={dailyObjectiveMarks}
+                    catalogoCHR={catalogoCHR}
+                    onToggleCumplimientoHora={(d, h) => toggleCumplimientoHora(d, h)}
+                    onMarcarDiaCompleto={marcarHorasDiaEnLote}
+                    onToggleObjetivoFranklin={toggleObjetivoFranklin}
+                    onToggleActivoObjetivo={(id, activo) =>
+                      setDailyObjectives((prev) =>
+                        prev.map((x) => (x.id === id ? { ...x, activo } : x))
+                      )
+                    }
+                    onAgregarObjetivo={(titulo) => {
+                      setDailyObjectives((prev) => [
+                        ...prev,
+                        {
+                          id: `obj_${Date.now()}`,
+                          chrId: null,
+                          tipo: 'Objetivo Diario',
+                          nombre: titulo,
+                          metaSemanal: 7,
+                          activo: true,
+                        },
+                      ]);
+                      showToast('Objetivo agregado');
+                    }}
+                  />
+                ) : uiState.agendaViewMode === 'modoManana' ? (
+                  <MorningReadView
+                    fechaDiaActivo={fechaDiaActivo}
+                    selectedDia={uiState.selectedDia}
+                    enfoqueVigente={enfoqueVigente}
+                    clusterHoy={dailyClusters[fechaDiaActivo.isoDate] || {}}
+                    rangosDiaActivo={rangosDiaActivo}
+                    bloquesDia={bloquesDia}
+                    activeBlockObj={activeBlockObj}
+                    horasDelBloqueActivo={horasDelBloqueActivo}
+                    onSelectBlock={(id) => updateUi({ selectedBlockId: id })}
+                    currentScheduleDay={currentSchedule[uiState.selectedDia]}
+                    categorias={categorias}
+                    dailyObjectives={dailyObjectives}
+                    dailyObjectiveMarks={dailyObjectiveMarks}
+                    catalogoCHR={catalogoCHR}
+                    dayMetrics={metricasCumplimientoSem.porDia[uiState.selectedDia]}
+                    onToggleCumplimientoHora={(d, h) => toggleCumplimientoHora(d, h)}
+                    onToggleObjetivoFranklin={toggleObjetivoFranklin}
+                  />
+                ) : (
+                  <div className="w-full overflow-x-auto rounded-xl border border-slate-200">
+                    <table className="w-full min-w-[760px] table-fixed text-left excel-table text-xs">
+                      <thead>
+                        <tr className="bg-slate-100 text-slate-700 font-bold">
+                          <th className="p-1.5 w-[74px] text-center align-top">
+                            <div>Hora</div>
+                            <button
+                              type="button"
+                              onClick={() => setMiniInformeDia(uiState.selectedDia)}
+                              className="mt-1.5 w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-[10px] px-1 py-1 rounded-md cursor-pointer"
+                            >
+                              Inf. ({rangosDiaActivo.length})
+                            </button>
+                          </th>
+                          {DIAS.map((d) => {
+                            const fInfo = fechasSemanaActiva[d];
+                            const mks = evaluarMarcadoresDelDia(fInfo, calendarMarkers);
+                            const rgsDia = rangosSemanaActiva[d] || [];
+                            const stCl = contarCamposCluster(dailyClusters[fInfo.isoDate]);
+                            return (
+                              <th key={d} className="p-1.5 text-center align-top">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    updateUi({ selectedDia: d });
+                                    setMiniInformeDia(d);
+                                  }}
+                                  className="font-bold text-[11px] text-slate-800 hover:text-indigo-600 inline-flex items-center gap-0.5 cursor-pointer max-w-full"
+                                >
+                                  <span className="truncate">{fInfo.etiquetaCorta}</span>
+                                  <Info className="w-3 h-3 text-indigo-500 shrink-0" aria-hidden="true" />
+                                </button>
+                                <div className="text-[10px] font-medium text-slate-500 mt-0.5 truncate mx-auto">
+                                  {getDiarioProyectoDeDia(d).diario} · {stCl.llenos}/9
+                                </div>
+                                {(mks.length > 0 || rgsDia.length > 0) && (
+                                  <div className="flex flex-col items-center gap-1 mt-1">
+                                    {mks.map((m) => (
+                                      <span
+                                        key={m.id}
+                                        className="text-[10px] font-semibold px-1.5 py-0.5 rounded text-white max-w-[130px] truncate"
+                                        style={{ backgroundColor: m.color }}
+                                      >
+                                        {m.titulo}
+                                      </span>
+                                    ))}
+                                    {rgsDia.map((rg) => (
+                                      <button
+                                        key={rg.id}
+                                        type="button"
+                                        onClick={() => {
+                                          updateUi({ selectedDia: d });
+                                          setMiniInformeDia(d);
+                                        }}
+                                        className="text-[10px] font-semibold px-1.5 py-0.5 rounded text-white max-w-[130px] truncate cursor-pointer"
+                                        style={{ backgroundColor: rg.color }}
+                                      >
+                                        {rg.etiquetaConteo} · {rg.titulo}
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+                              </th>
+                            );
+                          })}
+                        </tr>
+                      </thead>
+                      <tbody className="bg-white">
+                        {HORAS.map((h) => (
+                          <tr key={h} className="hover:bg-slate-50/70">
+                            <td className="p-2 text-center font-mono-num font-bold text-slate-500 bg-slate-50">
+                              {String(h).padStart(2, '0')}:00
+                            </td>
+                            {DIAS.map((d) => {
+                              const cell = currentSchedule[d][h];
+                              const isAss = cell.categoria !== 'Sin Asignar';
+                              const cat = categorias[cell.categoria] || CANONES_PRECONFIGURADOS['Sin Asignar'];
+                              return (
+                                <td
+                                  key={d}
+                                  onMouseDown={() => {
+                                    if (uiState.quickMarkMode) {
+                                      paintTargetRef.current =
+                                        cell.estado === 'Cumplido' ? 'Pendiente' : 'Cumplido';
+                                      setIsPaintingCompliance(true);
+                                      toggleCumplimientoHora(d, h, paintTargetRef.current);
+                                    }
+                                  }}
+                                  onMouseEnter={() => {
+                                    if (
+                                      uiState.quickMarkMode &&
+                                      isPaintingCompliance &&
+                                      cell.estado !== paintTargetRef.current
+                                    ) {
+                                      toggleCumplimientoHora(d, h, paintTargetRef.current);
+                                    }
+                                  }}
+                                  className={`p-1.5 align-top relative min-h-[54px] ${
+                                    cell.estado === 'Cumplido' ? 'cell-cumplida-ring' : ''
+                                  }`}
+                                  style={{ backgroundColor: isAss ? `${cat.color}14` : '#ffffff' }}
+                                >
+                                  <button
+                                    type="button"
+                                    aria-label={`Abrir ${d} ${String(h).padStart(2, '0')}:00 ${cell.actividad || 'Bloque libre'}`}
+                                    onClick={() => {
+                                      if (!uiState.quickMarkMode) {
+                                        updateUi({ selectedDia: d, selectedHora: h, navSubView: 'hora' });
+                                      }
+                                    }}
+                                    className="w-full text-left pr-6 cursor-pointer"
+                                  >
+                                    <div
+                                      className="font-semibold text-[11px] truncate"
+                                      style={{ color: isAss ? cat.color : '#64748b' }}
+                                    >
+                                      {cat.emoji} {cat.shortLabel}
+                                    </div>
+                                    <div
+                                      className={`text-[11px] mt-0.5 truncate ${
+                                        isAss ? 'text-slate-800 font-medium' : 'text-slate-400 italic'
+                                      }`}
+                                    >
+                                      {cell.actividad || 'Bloque libre'}
+                                    </div>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label={`Marcar ${d} ${String(h).padStart(2, '0')}:00 como ${cell.estado === 'Cumplido' ? 'pendiente' : 'cumplida'}`}
+                                    aria-pressed={cell.estado === 'Cumplido'}
+                                    onMouseDown={(e) => e.stopPropagation()}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      toggleCumplimientoHora(d, h);
+                                    }}
+                                    className={`absolute top-1.5 right-1.5 w-5 h-5 rounded text-[10px] font-bold leading-none cursor-pointer ${
+                                      cell.estado === 'Cumplido'
+                                        ? 'bg-emerald-600 text-white'
+                                        : 'bg-slate-100 text-slate-500 hover:bg-emerald-100'
+                                    }`}
+                                  >
+                                    {cell.estado === 'Cumplido' ? 'X' : ''}
+                                  </button>
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            ) : (
+              renderMainActiveView()
+            )}
+          </section>
+        </main>
+      </div>
+
+      {/* ===================== VISTA MÓVIL (<lg) ===================== */}
+      <div className="block lg:hidden pb-24 min-h-screen bg-slate-50">
+        {uiState.mainTab === 'agenda' ? (
+          <div className="p-4 max-w-md mx-auto space-y-4 animate-fade-in">
+            {uiState.mobileDrill === 'days' && (
+              <>
+                <div className="bg-slate-900 text-white rounded-2xl p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-300">S.O.P. V6 · {currentIsoWeekKey}</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowRadarPanel((prev) => !prev)}
+                      className="text-xs font-semibold text-cyan-300 cursor-pointer"
+                    >
+                      Radar
+                    </button>
+                  </div>
+                  {renderNavegador()}
+                </div>
+                {renderBannerDiarioSemana()}
+                {renderBarraVistasAgenda()}
+
+                {uiState.agendaViewMode === 'tableroDoble' ? (
+                  <DualBoardView
+                    metrics={metricasCumplimientoSem}
+                    modoBase24h={uiState.modoBase24h}
+                    onToggleModoBase24h={() =>
+                      updateUi({ modoBase24h: uiState.modoBase24h === '24h' ? 'asignadas' : '24h' })
+                    }
+                    currentSchedule={currentSchedule}
+                    fechasSemanaActiva={fechasSemanaActiva}
+                    categorias={categorias}
+                    dailyObjectives={dailyObjectives}
+                    dailyObjectiveMarks={dailyObjectiveMarks}
+                    catalogoCHR={catalogoCHR}
+                    onToggleCumplimientoHora={(d, h) => toggleCumplimientoHora(d, h)}
+                    onMarcarDiaCompleto={marcarHorasDiaEnLote}
+                    onToggleObjetivoFranklin={toggleObjetivoFranklin}
+                    onToggleActivoObjetivo={(id, activo) =>
+                      setDailyObjectives((prev) =>
+                        prev.map((x) => (x.id === id ? { ...x, activo } : x))
+                      )
+                    }
+                    onAgregarObjetivo={(titulo) =>
+                      setDailyObjectives((prev) => [
+                        ...prev,
+                        { id: `obj_${Date.now()}`, chrId: null, tipo: 'Objetivo Diario', nombre: titulo, metaSemanal: 7, activo: true },
+                      ])
+                    }
+                  />
+                ) : uiState.agendaViewMode === 'modoManana' ? (
+                  <MorningReadView
+                    fechaDiaActivo={fechaDiaActivo}
+                    selectedDia={uiState.selectedDia}
+                    enfoqueVigente={enfoqueVigente}
+                    clusterHoy={dailyClusters[fechaDiaActivo.isoDate] || {}}
+                    rangosDiaActivo={rangosDiaActivo}
+                    bloquesDia={bloquesDia}
+                    activeBlockObj={activeBlockObj}
+                    horasDelBloqueActivo={horasDelBloqueActivo}
+                    onSelectBlock={(id) => updateUi({ selectedBlockId: id })}
+                    currentScheduleDay={currentSchedule[uiState.selectedDia]}
+                    categorias={categorias}
+                    dailyObjectives={dailyObjectives}
+                    dailyObjectiveMarks={dailyObjectiveMarks}
+                    catalogoCHR={catalogoCHR}
+                    dayMetrics={metricasCumplimientoSem.porDia[uiState.selectedDia]}
+                    onToggleCumplimientoHora={(d, h) => toggleCumplimientoHora(d, h)}
+                    onToggleObjetivoFranklin={toggleObjetivoFranklin}
+                  />
+                ) : (
+                  <div className="space-y-2.5">
+                    {DIAS.map((dia) => {
+                      const fInfo = fechasSemanaActiva[dia];
+                      const rgsDia = rangosSemanaActiva[dia] || [];
+                      return (
+                        <button
+                          key={dia}
+                          type="button"
+                          onClick={() => updateUi({ selectedDia: dia, mobileDrill: 'blocks' })}
+                          className="w-full text-left bg-white rounded-2xl p-3.5 border border-slate-200 flex items-center justify-between cursor-pointer"
+                        >
+                          <div className="flex items-center gap-3">
+                            <div className="w-11 h-11 rounded-xl bg-slate-50 border border-slate-200 flex flex-col items-center justify-center font-mono-num font-bold">
+                              <span className="text-sm">{fInfo.diaNumero}</span>
+                              <span className="text-[10px] text-slate-500">{fInfo.mesCorto}</span>
+                            </div>
+                            <div>
+                              <span className="text-sm font-bold text-slate-900 block">
+                                {fInfo.diaNombre}
+                              </span>
+                              <span className="text-xs text-slate-500">
+                                {getDiarioProyectoDeDia(dia).diario} · {rgsDia.length} rango(s)
+                              </span>
+                            </div>
+                          </div>
+                          <ArrowRight className="w-4 h-4 text-slate-400" aria-hidden="true" />
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            )}
+
+            {uiState.mobileDrill === 'blocks' && (
+              <div className="space-y-3">
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    aria-label="Volver a días"
+                    onClick={() => updateUi({ mobileDrill: 'days' })}
+                    className="w-10 h-10 rounded-full bg-white border border-slate-200 flex items-center justify-center cursor-pointer"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
+                  <h2 className="text-base font-bold text-slate-900">{fechaDiaActivo.etiquetaCompleta}</h2>
+                </div>
+                {bloquesDia.map((b) => (
+                  <button
+                    key={b.id}
+                    type="button"
+                    onClick={() => updateUi({ selectedBlockId: b.id, mobileDrill: 'hours' })}
+                    className={`w-full text-left ${b.cardBg} ${b.cardBorder} border rounded-2xl p-4 flex items-center justify-between cursor-pointer`}
+                  >
+                    <div>
+                      <h3 className={`text-base font-bold ${b.titleColor}`}>{b.nombre}</h3>
+                      <p className="text-xs text-slate-600">
+                        {formatearSubtituloBloque(b.horaInicio, b.horaFin)}
+                      </p>
+                    </div>
+                    <Sun className={`w-5 h-5 ${b.iconColor}`} aria-hidden="true" />
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setMiniInformeDia(uiState.selectedDia)}
+                  className={`${BTN} w-full py-2.5`}
+                >
+                  Abrir Mini Informe del Día ({rangosDiaActivo.length} rangos)
+                </button>
+              </div>
+            )}
+
+            {uiState.mobileDrill === 'hours' && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between pb-2 border-b border-slate-200">
+                  <button
+                    type="button"
+                    aria-label="Volver a bloques"
+                    onClick={() => updateUi({ mobileDrill: 'blocks' })}
+                    className="w-10 h-10 rounded-full bg-white border border-slate-200 flex items-center justify-center cursor-pointer"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
+                  <div className="text-center">
+                    <h2 className="text-sm font-bold text-slate-900">{fechaDiaActivo.etiquetaCompleta}</h2>
+                    <p className="text-xs font-semibold text-indigo-600">{activeBlockObj.nombre}</p>
+                  </div>
+                  <div className="w-10" />
+                </div>
+                {horasDelBloqueActivo.map((h) => {
+                  const cell = currentSchedule[uiState.selectedDia][h];
+                  const catObj = categorias[cell.categoria] || CANONES_PRECONFIGURADOS['Sin Asignar'];
+                  return (
+                    <div
+                      key={h}
+                      className="bg-white rounded-xl p-3 border border-slate-200 flex items-center justify-between gap-2"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => updateUi({ selectedHora: h, mobileDrill: 'hourCommand' })}
+                        className="flex items-center gap-3 flex-1 text-left cursor-pointer"
+                      >
+                        <span className="text-base font-mono-num font-bold text-slate-800 w-10 border-r border-slate-200">
+                          {String(h).padStart(2, '0')}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold" style={{ color: catObj.color }}>
+                            {catObj.emoji} {catObj.shortLabel}
+                          </div>
+                          <div className="text-sm font-semibold text-slate-800 truncate">
+                            {cell.actividad || 'Bloque libre'}
+                          </div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Marcar hora ${h}:00`}
+                        aria-pressed={cell.estado === 'Cumplido'}
+                        onClick={() => toggleCumplimientoHora(uiState.selectedDia, h)}
+                        className={`w-9 h-9 rounded-lg font-bold text-sm cursor-pointer ${
+                          cell.estado === 'Cumplido'
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-slate-100 text-slate-500'
+                        }`}
+                      >
+                        {cell.estado === 'Cumplido' ? 'X' : ''}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {(uiState.mobileDrill === 'hourCommand' || uiState.mobileDrill === 'minutes') &&
+              renderHourCommandView(true)}
+          </div>
+        ) : (
+          <div className="p-4">{renderMainActiveView()}</div>
+        )}
+
+        {/* Navegación inferior móvil (accesible, altura compacta) */}
+        <nav
+          aria-label="Navegación móvil"
+          className="fixed bottom-0 inset-x-0 h-15 bg-white border-t border-slate-200 z-50 flex items-center justify-around px-2"
+        >
+          {(
+            [
+              ['agenda', 'Agenda', Calendar],
+              ['botmatrix', 'Matrix', Bot],
+              ['diario', 'Diario', BookOpen],
+              ['herramientas', 'Ajustes', SlidersHorizontal],
+            ] as Array<[MainTab, string, typeof Calendar]>
+          ).map(([id, label, Icon]) => (
+            <button
+              key={id}
+              type="button"
+              aria-current={uiState.mainTab === id ? 'page' : undefined}
+              onClick={() =>
+                updateUi(id === 'agenda' ? { mainTab: 'agenda', mobileDrill: 'days' } : { mainTab: id })
+              }
+              className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold px-3 py-1.5 cursor-pointer ${
+                uiState.mainTab === id ? 'text-indigo-700' : 'text-slate-500'
+              }`}
+            >
+              <Icon className="w-4 h-4" aria-hidden="true" />
+              <span>{label}</span>
+            </button>
+          ))}
+        </nav>
+      </div>
+
+      {/* ===================== TOAST & MODALES ===================== */}
+      {toast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed top-14 left-1/2 -translate-x-1/2 bg-slate-900 text-white text-xs font-semibold px-4 py-2.5 rounded-xl z-[120] shadow-xl animate-fade-in"
+        >
+          {toast}
+        </div>
+      )}
+
+      {showCierre && (
+        <CloseCycleModal onCancel={() => setShowCierre(false)} onConfirm={cerrarCiclo} />
+      )}
+
+      {pendingRangeModal && (
+        <RangeStartModal
+          draft={pendingRangeModal}
+          onChange={(updater) => setPendingRangeModal((prev) => (prev ? updater(prev) : prev))}
+          onCancel={() => setPendingRangeModal(null)}
+          onConfirm={confirmarGuardarRangoConFechaInicio}
+        />
+      )}
+
+      {showSundayWizard && (
+        <SundayWizardModal
+          step={sundayStep}
+          onChangeStep={setSundayStep}
+          metrics={metricasCumplimientoSem}
+          pendingTasksCount={tasks.filter((x) => !x.asignada).length}
+          dailyObjectives={dailyObjectives}
+          onToggleObjectiveActive={(id, activo) =>
+            setDailyObjectives((prev) => prev.map((x) => (x.id === id ? { ...x, activo } : x)))
+          }
+          onGoNextWeek={() => {
+            const n = new Date(fechasSemanaActiva.Lunes.dateObj);
+            n.setDate(n.getDate() + 7);
+            navegarAFechaSOP(n, { mainTab: 'agenda', navSubView: 'semana' });
+            showToast('Navegando a la semana siguiente');
+          }}
+          onGoBotMatrixTab={(tab) => {
+            setShowSundayWizard(false);
+            updateUi({ mainTab: 'botmatrix', botMatrixTab: tab });
+          }}
+          onApplyTemplate={aplicarPlantillaSOPASemanaActual}
+          onClonePrevWeek={clonarSemanaAnteriorAActual}
+          onDistributeTasks={repartirTareasPendientes}
+          onClose={() => setShowSundayWizard(false)}
+        />
+      )}
+
+      {showTomorrowPopup && (
+        <div
+          role="dialog"
+          aria-label="Preparación del día siguiente"
+          className="fixed bottom-20 lg:bottom-6 left-4 z-[92] max-w-md w-[calc(100vw-2rem)] bg-slate-900 text-white border border-slate-700 rounded-2xl p-4 shadow-2xl animate-fade-in space-y-2.5"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <p className="text-xs font-semibold text-purple-300">Preparación del Día Siguiente</p>
+              <h4 className="text-sm font-bold">{datosManana.info.etiquetaCompleta}</h4>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setTomorrowPopupExpanded((prev) => !prev)}
+                className="text-cyan-300 text-xs font-semibold bg-slate-800 px-2.5 py-1 rounded-lg cursor-pointer"
+              >
+                {tomorrowPopupExpanded ? 'Compactar' : 'Rellenar aquí'}
+              </button>
+              <button
+                type="button"
+                aria-label="Cerrar preparación de mañana"
+                onClick={() => setShowTomorrowPopup(false)}
+                className="text-slate-400 hover:text-white p-1 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="bg-slate-800 rounded-xl p-2.5 text-xs">
+            <div className="flex justify-between font-semibold text-purple-200">
+              <span>Clúster de Mañana</span>
+              <span className="font-mono-num">{datosManana.clusterStats.llenos}/9</span>
+            </div>
+            <div className="text-slate-300 mt-0.5">
+              {datosManana.clusterStats.faltantes.length > 0
+                ? `Pendiente: ${datosManana.clusterStats.faltantes.join(', ')}`
+                : 'Clúster 100% completado.'}
+            </div>
+          </div>
+
+          {tomorrowPopupExpanded && (
+            <div className="bg-slate-950 border border-slate-800 rounded-xl p-2.5 max-h-56 overflow-y-auto space-y-2">
+              {CLUSTER_FIELDS.map((fl) => (
+                <label key={fl.key} className="block">
+                  <span className="text-[11px] font-semibold text-slate-400 block mb-0.5">{fl.label}</span>
+                  <input
+                    type="text"
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white"
+                    placeholder={fl.placeholder}
+                    value={(dailyClusters[datosManana.info.isoDate] || {})[fl.key] || ''}
+                    onChange={(e) => setCampoCluster(datosManana.info.isoDate, fl.key, e.target.value)}
+                  />
+                </label>
+              ))}
+            </div>
+          )}
+
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setClusterTargetIso(datosManana.info.isoDate);
+                updateUi({ mainTab: 'botmatrix', botMatrixTab: 'diarioCfg' });
+                setShowTomorrowPopup(false);
+              }}
+              className="flex-1 bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs py-2 rounded-xl cursor-pointer"
+            >
+              Abrir Clúster Mañana
+            </button>
+            {datosManana.horasVacias.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  navegarAFechaSOP(datosManana.info.dateObj, {
+                    hora: datosManana.horasVacias[0],
+                    mainTab: 'agenda',
+                    navSubView: 'hora',
+                    mobileDrill: 'hourCommand',
+                  });
+                  setShowTomorrowPopup(false);
+                }}
+                className="flex-1 bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs py-2 rounded-xl cursor-pointer"
+              >
+                Asignar Horas
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {showRadarPanel && (
+        <RadarPanel
+          baseDate={fechaDiaActivo.dateObj}
+          schedulesByDate={schedulesByDate}
+          dailyClusters={dailyClusters}
+          anioBase={cicloConfig.anioBase}
+          onClose={() => setShowRadarPanel(false)}
+          onJumpToHour={(d, h) =>
+            navegarAFechaSOP(d, { hora: h, mainTab: 'agenda', navSubView: 'hora', mobileDrill: 'hourCommand' })
+          }
+          onJumpToCluster={(d, iso) =>
+            navegarAFechaSOP(d, { mainTab: 'botmatrix', botMatrixTab: 'diarioCfg', clusterIso: iso })
+          }
+          onJumpToDay={(d, iso) =>
+            navegarAFechaSOP(d, { mainTab: 'agenda', navSubView: 'semana', mobileDrill: 'days', clusterIso: iso })
+          }
+        />
+      )}
+
+      {miniInformeDia && (
+        <DayMiniReportModal
+          dia={miniInformeDia}
+          fechasSemanaActiva={fechasSemanaActiva}
+          rangosSemanaActiva={rangosSemanaActiva}
+          getDiarioProyectoDeDia={getDiarioProyectoDeDia}
+          configObjetivoSemana={configDiarioSemanaActiva.objetivo}
+          dailyClusters={dailyClusters}
+          tasks={tasks}
+          diaryEntries={diaryEntries}
+          metricasCumplimientoSem={metricasCumplimientoSem}
+          selectedPeriodo={uiState.selectedPeriodo}
+          selectedYear={uiState.selectedYear}
+          selectedMonthIdx={uiState.selectedMonthIdx}
+          selectedWeekNum={uiState.selectedWeekNum}
+          currentIsoWeekKey={currentIsoWeekKey}
+          enfoquesMatrix={enfoquesMatrix}
+          onSelectDia={(d) => {
+            updateUi({ selectedDia: d });
+            setMiniInformeDia(d);
+          }}
+          onSetCampoCluster={setCampoCluster}
+          onGoRanges={() => {
+            setMiniInformeDia(null);
+            updateUi({ mainTab: 'botmatrix', botMatrixTab: 'ciclos10y15' });
+          }}
+          onGoClusterMatrix={(iso) => {
+            setClusterTargetIso(iso);
+            setMiniInformeDia(null);
+            updateUi({ mainTab: 'botmatrix', botMatrixTab: 'diarioCfg' });
+          }}
+          onGoTasks={() => {
+            setMiniInformeDia(null);
+            updateUi({ mainTab: 'botmatrix', botMatrixTab: 'tareas' });
+          }}
+          onAssignTaskToDay={(t, d) => asignarTareaConBot(t, d)}
+          onClose={() => setMiniInformeDia(null)}
+        />
+      )}
+    </div>
+  );
+}

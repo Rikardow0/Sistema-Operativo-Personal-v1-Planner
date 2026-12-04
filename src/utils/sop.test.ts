@@ -1,0 +1,251 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  construirSemanaDesdeFechas,
+  crearCeldaHoraDefault,
+  evaluarMarcadoresDelDia,
+  evaluarRangosActivosDelDia,
+  getFechaDia,
+  getFechasDeSemana,
+  migrateLegacyMinutesToByDateHour,
+  migrateLegacySchedulesToByDate,
+  sumarDiasAFechaIso,
+} from './dates';
+import {
+  calcularMetricasCumplimientoSemana,
+  contarCamposCluster,
+  escanearRadarVacios,
+} from './metrics';
+import { construirPoolNoticias } from './news';
+import { validarSnapshotImportado } from './validation';
+import {
+  CANONES_PRECONFIGURADOS,
+  MARCADORES_DEFAULT,
+  NEWS_CONFIG_DEFAULT,
+  OBJETIVOS_DIARIOS_DEFAULT,
+} from '../constants/catalogs';
+import type { SchedulesByDate } from '../types/sop';
+
+test('ISO-date schedule indexing avoids cross-month duplicate dates', () => {
+  // 2026-05-01 (Viernes) appears both in April week 5 and May week 1 in a 5-week/month calendar
+  const aprilW5Fri = getFechaDia(2026, 3, 5, 'Viernes');
+  const mayW1Fri = getFechaDia(2026, 4, 1, 'Viernes');
+  assert.equal(aprilW5Fri.isoDate, '2026-05-01');
+  assert.equal(mayW1Fri.isoDate, '2026-05-01');
+
+  const schedulesByDate: SchedulesByDate = {
+    '2026-05-01': {
+      8: {
+        ...crearCeldaHoraDefault(),
+        categoria: '⚡ Productividad',
+        actividad: 'Deep Work único sin colisión',
+        estado: 'Cumplido',
+      },
+    },
+  };
+
+  const semAbr5 = construirSemanaDesdeFechas(schedulesByDate, getFechasDeSemana(2026, 3, 5));
+  const semMay1 = construirSemanaDesdeFechas(schedulesByDate, getFechasDeSemana(2026, 4, 1));
+
+  assert.equal(semAbr5.Viernes[8].actividad, 'Deep Work único sin colisión');
+  assert.equal(semMay1.Viernes[8].actividad, 'Deep Work único sin colisión');
+  assert.equal(semMay1.Viernes[8].estado, 'Cumplido');
+});
+
+test('legacy schedulesByWeek and minutesData migrate losslessly to ISO date keys', () => {
+  const legacySched = {
+    '2026-4-1': {
+      Viernes: {
+        9: { categoria: '⚡ Productividad', actividad: 'Migrado desde v6.4', estado: 'Cumplido' as const },
+      },
+    },
+  };
+  const migrated = migrateLegacySchedulesToByDate(legacySched);
+  assert.equal(migrated['2026-05-01']?.[9]?.actividad, 'Migrado desde v6.4');
+  assert.equal(migrated['2026-05-01']?.[9]?.estado, 'Cumplido');
+
+  const legacyMinutes = {
+    '2026-4-1-Viernes-9': {
+      0: { minute: 0, categoria: '⚡ Productividad', actividad: 'Sub-bloque 0', estado: 'Pendiente' as const },
+    },
+  };
+  const migratedMin = migrateLegacyMinutesToByDateHour(legacyMinutes);
+  assert.equal(migratedMin['2026-05-01-9']?.[0]?.actividad, 'Sub-bloque 0');
+});
+
+test('range tasks calculate active day count and cyclic wraparound accurately', () => {
+  assert.equal(sumarDiasAFechaIso('2026-05-01', 10), '2026-05-10');
+  const rangeItem = {
+    id: 'r1',
+    titulo: 'Sprint 10d',
+    clasificacion: 'Sprint 10d',
+    canon: '⚡ Productividad',
+    prioridad: 'Alta' as const,
+    diasRango: 10,
+    fechaInicio: '2026-05-01',
+    fechaFin: '2026-05-10',
+    repetirCiclo: true,
+    color: '#7c3aed',
+    spaceId: null,
+    hecha: false,
+  };
+
+  const day3 = evaluarRangosActivosDelDia({ isoDate: '2026-05-03' }, [rangeItem]);
+  assert.equal(day3.length, 1);
+  assert.equal(day3[0].etiquetaConteo, 'Día 3/10');
+  assert.equal(day3[0].diasRestantes, 7);
+
+  const cycleDay2 = evaluarRangosActivosDelDia({ isoDate: '2026-05-12' }, [rangeItem]);
+  assert.equal(cycleDay2.length, 1);
+  assert.equal(cycleDay2[0].etiquetaConteo, 'Día 2/10 (Ciclo)');
+});
+
+test('calendar markers evaluate monthly, weekday+day, and holiday rules correctly', () => {
+  const friday13 = getFechaDia(2026, 1, 3, 'Viernes'); // 2026-02-13 is Friday the 13th (Week 3 of Feb 2026)
+  assert.equal(friday13.isoDate, '2026-02-13');
+  const hitsFri13 = evaluarMarcadoresDelDia(friday13, MARCADORES_DEFAULT);
+  assert.ok(hitsFri13.some((m) => m.id === 'mk_v13'));
+
+  const day25 = getFechaDia(2026, 4, 5, 'Lunes'); // 2026-05-25
+  assert.equal(day25.diaNumero, 25);
+  const hits25 = evaluarMarcadoresDelDia(day25, MARCADORES_DEFAULT);
+  assert.ok(hits25.some((m) => m.id === 'mk_p25'));
+});
+
+test('dual compliance metrics compute 50/50 index and 80% optimal zone', () => {
+  const fechas = getFechasDeSemana(2026, 4, 1);
+  const schedulesByDate: SchedulesByDate = {};
+  const marks: Record<string, Record<string, boolean>> = {};
+
+  Object.values(fechas).forEach((f) => {
+    schedulesByDate[f.isoDate] = {
+      6: { ...crearCeldaHoraDefault(), categoria: '⚡ Productividad', actividad: 'Focus', estado: 'Cumplido' },
+    };
+    marks[f.isoDate] = {};
+    OBJETIVOS_DIARIOS_DEFAULT.forEach((o) => {
+      marks[f.isoDate][o.id] = true;
+    });
+  });
+
+  const sched = construirSemanaDesdeFechas(schedulesByDate, fechas);
+  const metrics = calcularMetricasCumplimientoSemana(
+    sched,
+    fechas,
+    OBJETIVOS_DIARIOS_DEFAULT,
+    marks,
+    [],
+    'asignadas'
+  );
+  assert.equal(metrics.pct24hSemana, 100);
+  assert.equal(metrics.pctObjetivosSemana, 100);
+  assert.equal(metrics.pctGlobalSemana, 100);
+  assert.equal(metrics.enZonaOptima80, true);
+});
+
+test('construirPoolNoticias is deterministic (pure without Math.random)', () => {
+  const fechas = getFechasDeSemana(2026, 4, 1);
+  const fechaActivo = fechas.Viernes;
+  const sched = construirSemanaDesdeFechas({}, fechas);
+  const metrics = calcularMetricasCumplimientoSemana(sched, fechas, OBJETIVOS_DIARIOS_DEFAULT, {}, [], 'asignadas');
+  const params = {
+    newsConfig: NEWS_CONFIG_DEFAULT,
+    fechaDiaActivo: fechaActivo,
+    calendarMarkers: MARCADORES_DEFAULT,
+    matrixAnalysis: {
+      doneByCat: {},
+      currentByCat: Object.fromEntries(Object.keys(CANONES_PRECONFIGURADOS).map((k) => [k, 0])),
+      prevByCat: {},
+      breakdownBuckets: [],
+      totalCurrentHours: 0,
+      totalPrevHours: 0,
+      periodLabel: 'Semana 1',
+      prevPeriodLabel: 'Semana Anterior',
+    },
+    metricasCumplimientoSem: metrics,
+    tasks: [],
+    tasks10d: [
+      {
+        id: 't1',
+        titulo: 'Primero',
+        clasificacion: 'Sprint 10d',
+        canon: '⚡ Productividad',
+        prioridad: 'Alta' as const,
+        diasRango: 10,
+        fechaInicio: '2026-05-01',
+        fechaFin: '2026-05-10',
+        repetirCiclo: false,
+        color: '#7c3aed',
+        spaceId: null,
+        hecha: false,
+      },
+      {
+        id: 't2',
+        titulo: 'Segundo',
+        clasificacion: 'Sprint 10d',
+        canon: '⚡ Productividad',
+        prioridad: 'Media' as const,
+        diasRango: 10,
+        fechaInicio: '2026-05-01',
+        fechaFin: '2026-05-10',
+        repetirCiclo: false,
+        color: '#7c3aed',
+        spaceId: null,
+        hecha: false,
+      },
+    ],
+    tasks15d: [],
+    customRanges: [],
+    rangosDiaActivo: [],
+    diaryEntries: [],
+    enfoquesMatrix: {},
+    nivelesEnfoque: [] as Array<[string, string, string]>,
+    selectedWeekNum: 1,
+    info10y15Activo: { decenaLabel: 'D1 (1–10)', quincenaLabel: '15d-1 (1–15)' },
+    datosManana: {
+      info: { etiquetaCorta: 'Sábado 2 · May', isoDate: '2026-05-02' },
+      horasVacias: [6, 7],
+      clusterStats: contarCamposCluster(null),
+    },
+    dailyClusters: {},
+    configDiarioSemanaActiva: { diario: 'Diario Estratégico', proyecto: 'S.O.P. V6', objetivo: '' },
+  };
+
+  const run1 = construirPoolNoticias(params);
+  const run2 = construirPoolNoticias(params);
+  assert.deepEqual(run1, run2);
+});
+
+test('validarSnapshotImportado rejects malformed payloads and sanitizes image URLs', () => {
+  assert.equal(validarSnapshotImportado(null).ok, false);
+  assert.equal(validarSnapshotImportado({ unrelated: 123 }).ok, false);
+  assert.equal(validarSnapshotImportado({ cicloConfig: { anioBase: 1800 } }).ok, false);
+
+  const valid = validarSnapshotImportado({
+    cicloConfig: { anioBase: 2026 },
+    diaryEntries: [
+      {
+        id: 'n1',
+        fecha: '2026-05-01',
+        texto: 'Nota válida',
+        img: 'javascript:alert(1)',
+      },
+    ],
+    driveBridgeCfg: {
+      webhookUrl: 'http://insecure.example.com',
+      token: 'secret',
+    },
+  });
+  assert.equal(valid.ok, true);
+  if (valid.ok) {
+    assert.equal(valid.data.diaryEntries?.[0]?.img, null);
+    assert.equal(valid.data.driveBridgeCfg?.webhookUrl, '');
+  }
+});
+
+test('escanearRadarVacios locates nearest empty hours and incomplete cluster', () => {
+  const res = escanearRadarVacios(new Date(2026, 4, 1), {}, {}, 2026, 30);
+  assert.ok(res.proximoHorarioVacio);
+  assert.equal(res.proximoHorarioVacio?.info.isoDate, '2026-05-01');
+  assert.equal(res.proximoHorarioVacio?.horasVacias.length, 24);
+  assert.equal(res.listaHuecos.length, 6);
+});
