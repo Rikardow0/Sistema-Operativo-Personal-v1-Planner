@@ -7,22 +7,66 @@ const STORE_NAME = 'kv';
 const SNAPSHOT_KEY = 'sop_snapshot';
 const UI_KEY = 'sop_ui_state';
 
+let cachedDbPromise: Promise<IDBDatabase> | null = null;
+
 function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (cachedDbPromise) return cachedDbPromise;
+  cachedDbPromise = new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
+      cachedDbPromise = null;
       reject(new Error('IndexedDB no disponible en este entorno'));
       return;
     }
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(STORE_NAME)) {
-        db.createObjectStore(STORE_NAME);
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        cachedDbPromise = null;
+        reject(new Error('Tiempo de espera agotado al abrir IndexedDB'));
       }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error || new Error('No se pudo abrir IndexedDB'));
+    }, 3000);
+
+    try {
+      const req = indexedDB.open(DB_NAME, DB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_NAME)) {
+          db.createObjectStore(STORE_NAME);
+        }
+      };
+      req.onblocked = () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          cachedDbPromise = null;
+          reject(new Error('IndexedDB bloqueado por otra pestaña o restricción del navegador'));
+        }
+      };
+      req.onsuccess = () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(req.result);
+        }
+      };
+      req.onerror = () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          cachedDbPromise = null;
+          reject(req.error || new Error('No se pudo abrir IndexedDB'));
+        }
+      };
+    } catch (err) {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        cachedDbPromise = null;
+        reject(err instanceof Error ? err : new Error('Error iniciando IndexedDB'));
+      }
+    }
   });
+  return cachedDbPromise;
 }
 
 async function idbGet<T>(key: string): Promise<T | null> {

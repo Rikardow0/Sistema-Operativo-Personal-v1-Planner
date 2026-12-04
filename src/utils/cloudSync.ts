@@ -125,26 +125,31 @@ function getFirebaseRuntime(): FirebaseRuntime | null {
   const config = resolveFirebaseConfig();
   if (!config) return null;
 
-  const app = getApps().length > 0 ? getApps()[0] : initializeApp(config);
-  const auth = getAuth(app);
-  const db = config.firestoreDatabaseId
-    ? getFirestore(app, config.firestoreDatabaseId)
-    : getFirestore(app);
+  try {
+    const app = getApps().length > 0 ? getApps()[0] : initializeApp(config);
+    const auth = getAuth(app);
+    const db = config.firestoreDatabaseId
+      ? getFirestore(app, config.firestoreDatabaseId)
+      : getFirestore(app);
 
-  cachedRuntime = {
-    app,
-    auth,
-    db,
-    projectId: config.projectId,
-    databaseId: config.firestoreDatabaseId || '(default)',
-  };
+    cachedRuntime = {
+      app,
+      auth,
+      db,
+      projectId: config.projectId,
+      databaseId: config.firestoreDatabaseId || '(default)',
+    };
 
-  if (!connectionTested) {
-    connectionTested = true;
-    void testConnection(db);
+    if (!connectionTested) {
+      connectionTested = true;
+      void testConnection(db);
+    }
+
+    return cachedRuntime;
+  } catch (err) {
+    console.error('Firebase init fallback (modo local):', err);
+    return null;
   }
-
-  return cachedRuntime;
 }
 
 async function testConnection(db: Firestore): Promise<void> {
