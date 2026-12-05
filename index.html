@@ -25,11 +25,30 @@
   <body class="bg-slate-50 text-slate-900 antialiased">
     <div id="root">
       <div
-        style="min-height:100vh;display:flex;align-items:center;justify-content:center;background:#020617;color:#e2e8f0;font-family:'Plus Jakarta Sans',system-ui,sans-serif;font-size:14px;font-weight:600;padding:24px;text-align:center;"
+        id="sop-boot-loader"
+        style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:#020617;color:#e2e8f0;font-family:'Plus Jakarta Sans',system-ui,sans-serif;font-size:14px;font-weight:600;padding:24px;text-align:center;"
       >
-        Cargando S.O.P. V6…
+        <span>Cargando S.O.P. V6…</span>
+        <span
+          id="sop-boot-hint"
+          style="display:none;max-width:460px;font-size:12px;font-weight:400;line-height:1.5;color:#94a3b8;background:#0f172a;border:1px solid #1e293b;border-radius:12px;padding:14px;"
+        ></span>
       </div>
     </div>
+    <script>
+      setTimeout(function () {
+        var hint = document.getElementById('sop-boot-hint');
+        if (!hint) return;
+        hint.style.display = 'block';
+        if (location.hostname.indexOf('github.io') !== -1) {
+          hint.textContent =
+            'GitHub Pages está sirviendo el código fuente sin compilar. En tu repositorio ve a Settings → Pages → Build and deployment → Source y selecciona "GitHub Actions" para que se publique la versión compilada automáticamente.';
+        } else {
+          hint.textContent =
+            'La aplicación está tardando en cargar. Intenta recargar con Ctrl + Shift + R o abre el enlace en una pestaña nueva.';
+        }
+      }, 6000);
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

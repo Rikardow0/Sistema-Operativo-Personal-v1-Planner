@@ -52,6 +52,15 @@ La app funciona 100% en modo local sin configurar nada. Para activar respaldo au
 2. En **Configuración del proyecto → Propiedades de la secuencia de comandos**, crea la propiedad `SOP_WEBHOOK_TOKEN` con una clave secreta larga.
 3. Implementa como **Aplicación web** y pega la URL + tu token en **Herramientas → Respaldo**.
 
+## Publicación en GitHub Pages
+
+El proyecto incluye rutas relativas (`base: './'`) y el flujo automático `.github/workflows/deploy-pages.yml` para compilar y publicar `dist/` en GitHub Pages (`https://<tu-usuario>.github.io/<tu-repo>/`):
+
+1. Sube el repositorio a GitHub en la rama `main`.
+2. En tu repositorio de GitHub entra a **Settings → Pages → Build and deployment → Source** y selecciona **GitHub Actions**.
+3. Al finalizar el flujo **Deploy S.O.P. V6 to GitHub Pages**, el enlace de GitHub Pages quedará activo.
+4. Para usar el inicio de sesión con **Google** desde GitHub Pages, agrega `<tu-usuario>.github.io` en **Firebase Console → Authentication → Settings → Authorized domains**.
+
 ## Licencia
 
 Distribuido bajo licencia [MIT](./LICENSE).

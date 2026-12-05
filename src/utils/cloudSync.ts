@@ -361,8 +361,8 @@ export async function signInCloudWithGoogle(): Promise<{ ok: boolean; user?: Clo
     } else if (raw.includes('auth/popup-closed-by-user') || raw.includes('auth/cancelled-popup-request')) {
       friendly = 'Se cerró la ventana de inicio de sesión antes de completar el ingreso.';
     } else if (raw.includes('auth/unauthorized-domain')) {
-      friendly =
-        'Este dominio no está autorizado aún en Firebase Auth. Abre el enlace desde la vista de AI Studio o agrega el dominio en Firebase Console.';
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'este dominio';
+      friendly = `El dominio "${host}" aún no está autorizado en Firebase Auth. Agrégalo en Firebase Console → Authentication → Settings → Authorized domains (o continúa sin cuenta mientras lo activas).`;
     }
     return {
       ok: false,
