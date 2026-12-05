@@ -115,7 +115,9 @@ export function RangeStartModal({
               type="date"
               className={`${INP} mt-1`}
               value={draft.fechaInicio}
-              onChange={(e) => onChange((prev) => ({ ...prev, fechaInicio: e.target.value }))}
+              onChange={(e) => {
+                if (e.target.value) onChange((prev) => ({ ...prev, fechaInicio: e.target.value }));
+              }}
             />
           </label>
           <label className="text-xs font-semibold text-slate-600">

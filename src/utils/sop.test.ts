@@ -249,3 +249,27 @@ test('escanearRadarVacios locates nearest empty hours and incomplete cluster', (
   assert.equal(res.proximoHorarioVacio?.horasVacias.length, 24);
   assert.equal(res.listaHuecos.length, 6);
 });
+
+test('validarSnapshotImportado normalizes partial matrices, invalid blocks, and missing diary IDs', () => {
+  const res = validarSnapshotImportado({
+    cicloConfig: { anioBase: 2026 },
+    bloquesDia: [null, { id: 'b1', nombre: 'Mañana', horaInicio: 6, horaFin: 12 }, { bad: true }],
+    enfoquesMatrix: { dia: { '2026-05-01': 'Enfoque único' } },
+    diarioMatrix: { catalogoDiarios: ['Diario Propio'] },
+    diaryEntries: [
+      { fecha: '2026-05-01', texto: 'Primera sin ID' },
+      { fecha: '2026-05-01', texto: 'Segunda sin ID' },
+    ],
+  });
+  assert.equal(res.ok, true);
+  if (res.ok) {
+    assert.equal(res.data.bloquesDia?.length, 1);
+    assert.equal(res.data.bloquesDia?.[0]?.id, 'b1');
+    assert.deepEqual(res.data.enfoquesMatrix?.periodo, {});
+    assert.equal(res.data.enfoquesMatrix?.dia?.['2026-05-01'], 'Enfoque único');
+    assert.deepEqual(res.data.diarioMatrix?.porSemana, {});
+    assert.ok((res.data.diarioMatrix?.catalogoProyectos?.length ?? 0) > 0);
+    assert.notEqual(res.data.diaryEntries?.[0]?.id, res.data.diaryEntries?.[1]?.id);
+  }
+});
+

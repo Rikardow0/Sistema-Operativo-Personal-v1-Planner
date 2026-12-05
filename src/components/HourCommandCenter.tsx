@@ -78,6 +78,9 @@ export function HourCommandCenter({
 
   const hh = String(selectedHora).padStart(2, '0');
   const minKeyActual = `${fechaDiaActivo.isoDate}-${selectedHora}`;
+  const safeSubMinCat = categorias[subMinCat]
+    ? subMinCat
+    : Object.keys(categorias)[0] || 'Sin Asignar';
 
   return (
     <div className="space-y-4 animate-fade-in">
@@ -426,7 +429,10 @@ export function HourCommandCenter({
             max={59}
             className={INP}
             value={subMinDesde}
-            onChange={(e) => setSubMinDesde(Number(e.target.value))}
+            onChange={(e) => {
+              const v = Math.trunc(Number(e.target.value));
+              setSubMinDesde(Number.isFinite(v) ? Math.max(0, Math.min(59, v)) : 0);
+            }}
           />
           <input
             type="number"
@@ -435,7 +441,10 @@ export function HourCommandCenter({
             max={59}
             className={INP}
             value={subMinHasta}
-            onChange={(e) => setSubMinHasta(Number(e.target.value))}
+            onChange={(e) => {
+              const v = Math.trunc(Number(e.target.value));
+              setSubMinHasta(Number.isFinite(v) ? Math.max(0, Math.min(59, v)) : 0);
+            }}
           />
           <input
             aria-label="Título del sub-bloque"
@@ -449,7 +458,7 @@ export function HourCommandCenter({
           <select
             aria-label="Canon del sub-bloque"
             className={INP}
-            value={subMinCat}
+            value={safeSubMinCat}
             onChange={(e) => setSubMinCat(e.target.value)}
           >
             {Object.keys(categorias).map((k) => (
@@ -462,7 +471,7 @@ export function HourCommandCenter({
             type="button"
             className={BTN}
             onClick={() => {
-              onAddMinuteSubBlock(subMinDesde, subMinHasta, subMinTitulo, subMinDesc, subMinCat);
+              onAddMinuteSubBlock(subMinDesde, subMinHasta, subMinTitulo, subMinDesc, safeSubMinCat);
               setSubMinTitulo('');
               setSubMinDesc('');
             }}

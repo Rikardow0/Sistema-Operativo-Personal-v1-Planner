@@ -91,6 +91,17 @@ async function idbSet<T>(key: string, value: T): Promise<void> {
   });
 }
 
+async function idbDelete(key: string): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+    const req = store.delete(key);
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error || new Error('Error al eliminar clave en IndexedDB'));
+  });
+}
+
 async function idbClear(): Promise<void> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
@@ -151,6 +162,18 @@ function readLegacyLocalStorageSnapshot(): Partial<SopSnapshot> | null {
 
 const SNAPSHOT_KEY_PREFIX = 'sop_snapshot';
 const UI_KEY_PREFIX = 'sop_ui_state';
+const VALID_DIAS = new Set(['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo']);
+const VALID_BOT_TABS = new Set([
+  'enfoques',
+  'diarioCfg',
+  'ciclos10y15',
+  'fechas',
+  'bloques',
+  'tareas',
+  'analitica',
+  'cumplimiento',
+]);
+const VALID_TOOLS_TABS = new Set(['pinceles', 'noticias', 'finanzas', 'respaldo']);
 
 function snapshotKeyFor(uid?: string | null): string {
   return uid ? `${SNAPSHOT_KEY_PREFIX}_${uid}` : SNAPSHOT_KEY;
@@ -174,6 +197,7 @@ function sanitizeUiState(raw: unknown): Partial<UiState> | null {
     out.modoBase24h = r.modoBase24h;
   }
   if (typeof r.autoSyncHoy === 'boolean') out.autoSyncHoy = r.autoSyncHoy;
+  if (typeof r.quickMarkMode === 'boolean') out.quickMarkMode = r.quickMarkMode;
   if (r.selectedPeriodo === 'P1' || r.selectedPeriodo === 'P2' || r.selectedPeriodo === 'P3' || r.selectedPeriodo === 'P4') {
     out.selectedPeriodo = r.selectedPeriodo;
   }
@@ -186,8 +210,20 @@ function sanitizeUiState(raw: unknown): Partial<UiState> | null {
   if (typeof r.selectedWeekNum === 'number' && r.selectedWeekNum >= 1 && r.selectedWeekNum <= 5) {
     out.selectedWeekNum = Math.trunc(r.selectedWeekNum);
   }
+  if (typeof r.selectedDia === 'string' && VALID_DIAS.has(r.selectedDia)) {
+    out.selectedDia = r.selectedDia as UiState['selectedDia'];
+  }
+  if (typeof r.selectedHora === 'number' && r.selectedHora >= 0 && r.selectedHora <= 23) {
+    out.selectedHora = Math.trunc(r.selectedHora);
+  }
   if (typeof r.selectedBlockId === 'string' && r.selectedBlockId.length > 0) {
     out.selectedBlockId = r.selectedBlockId;
+  }
+  if (typeof r.botMatrixTab === 'string' && VALID_BOT_TABS.has(r.botMatrixTab)) {
+    out.botMatrixTab = r.botMatrixTab as UiState['botMatrixTab'];
+  }
+  if (typeof r.toolsSubTab === 'string' && VALID_TOOLS_TABS.has(r.toolsSubTab)) {
+    out.toolsSubTab = r.toolsSubTab as UiState['toolsSubTab'];
   }
   return out;
 }
@@ -259,19 +295,25 @@ export async function savePersistedUiState(uiState: UiState, uid?: string | null
   }
 }
 
-export async function clearAllLocalStorageAndIdb(): Promise<void> {
+export async function clearAllLocalStorageAndIdb(uid?: string | null): Promise<void> {
   try {
-    await idbClear();
+    if (uid) {
+      await Promise.all([idbDelete(snapshotKeyFor(uid)), idbDelete(uiKeyFor(uid))]);
+    } else {
+      await idbClear();
+    }
   } catch {
     // ignore if unavailable
   }
-  try {
-    if (typeof localStorage !== 'undefined') {
-      Object.keys(localStorage)
-        .filter((k) => k.startsWith('sop_v6_'))
-        .forEach((k) => localStorage.removeItem(k));
+  if (!uid) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        Object.keys(localStorage)
+          .filter((k) => k.startsWith('sop_v6_'))
+          .forEach((k) => localStorage.removeItem(k));
+      }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
   }
 }

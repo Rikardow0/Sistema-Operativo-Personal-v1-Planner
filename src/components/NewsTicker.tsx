@@ -31,7 +31,7 @@ export function NewsTicker({
   onToggleRandom,
   onOpenNewsSettings,
 }: NewsTickerProps) {
-  if (!newsConfig.mostrarBarra) return null;
+  if (!newsConfig.mostrarBarra || poolNoticias.length === 0) return null;
 
   const noticiaActual = poolNoticias[newsIdx % poolNoticias.length] || poolNoticias[0];
   const segPorPase = Math.max(4, Number(newsConfig.intervaloSeg) || 14) * 4;

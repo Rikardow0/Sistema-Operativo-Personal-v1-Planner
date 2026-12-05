@@ -250,15 +250,17 @@ export function ToolsView(props: ToolsViewProps) {
                     onChange={(e) => props.onUpdateCategoria(k, { meta: Number(e.target.value) || 0 })}
                   />
                   <span className="text-slate-500">h</span>
-                  {k !== 'Sin Asignar' && (
+                  {k !== 'Sin Asignar' ? (
                     <button
                       type="button"
                       aria-label={`Eliminar canon ${c.nombre}`}
-                      className="text-rose-600 font-bold px-1 cursor-pointer"
+                      className="text-rose-600 font-bold w-6 text-center cursor-pointer"
                       onClick={() => props.onDeleteCategoria(k)}
                     >
                       ✕
                     </button>
+                  ) : (
+                    <span className="w-6 inline-block" aria-hidden="true" />
                   )}
                 </div>
               );

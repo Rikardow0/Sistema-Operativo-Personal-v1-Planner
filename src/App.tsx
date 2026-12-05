@@ -923,6 +923,19 @@ export default function App() {
   const clonarSemanaAnteriorAActual = () => {
     const prevFechas = getFechasDeSemanaAnterior(fechasSemanaActiva);
     let copied = 0;
+    DIAS.forEach((d) => {
+      const prevDay = schedulesByDate[prevFechas[d].isoDate];
+      if (!prevDay) return;
+      HORAS.forEach((h) => {
+        if (prevDay[h]?.tipoAsignacion === 'Fija') copied++;
+      });
+    });
+
+    if (copied === 0) {
+      showToast('La semana anterior no tiene bloques fijos; usa la Plantilla Base S.O.P.');
+      return;
+    }
+
     setSchedulesByDate((prev) => {
       const next = { ...prev };
       DIAS.forEach((d) => {
@@ -935,7 +948,6 @@ export default function App() {
           const o = prevDay[h];
           if (o && o.tipoAsignacion === 'Fija') {
             targetDay[h] = { ...o, estado: 'Pendiente' };
-            copied++;
           }
         });
         const comp = compactarDia(targetDay);
@@ -943,11 +955,7 @@ export default function App() {
       });
       return next;
     });
-    showToast(
-      copied > 0
-        ? `Se clonaron ${copied} bloques fijos desde la semana anterior`
-        : 'La semana anterior no tiene bloques fijos; usa la Plantilla Base S.O.P.'
-    );
+    showToast(`Se clonaron ${copied} bloques fijos desde la semana anterior`);
   };
 
   const toggleObjetivoFranklin = (obj: DailyObjective, iso: string) => {
@@ -1143,10 +1151,12 @@ export default function App() {
 
     if (pendingRangeModal.aplicarEnHoraTabla) {
       const startDt = parseIsoDate(fIni);
-      const horaDest = Math.max(0, Math.min(23, Number(pendingRangeModal.horaTabla) || 8));
+      const rawHora = Number(pendingRangeModal.horaTabla);
+      const horaDest = Number.isFinite(rawHora) ? Math.max(0, Math.min(23, Math.trunc(rawHora))) : 8;
+      const maxPaintDays = Math.min(dur, 366);
       setSchedulesByDate((prev) => {
         const next = { ...prev };
-        for (let offset = 0; offset < dur; offset++) {
+        for (let offset = 0; offset < maxPaintDays; offset++) {
           const curDate = new Date(startDt);
           curDate.setDate(curDate.getDate() + offset);
           const iso = formatIsoDate(curDate);
@@ -1187,27 +1197,30 @@ export default function App() {
     );
   };
 
-  const exportarXLSX = () => {
+  const exportarXLSX = async () => {
     if (!cicloConfig) return;
-    void exportarExcelCompleto({
-      anioBase: cicloConfig.anioBase,
-      currentIsoWeekKey,
-      fechaDiaActivoIso: fechaDiaActivo.isoDate,
-      schedulesByDate,
-      minutesByDateHour,
-      diaryEntries,
-      finanzas,
-      ingresos,
-      dailyClusters,
-      tasks10d,
-      tasks15d,
-      customRanges,
-      dailyObjectives,
-      dailyObjectiveMarks,
-      metricasCumplimientoSem,
-    }).then(() => {
+    try {
+      await exportarExcelCompleto({
+        anioBase: cicloConfig.anioBase,
+        currentIsoWeekKey,
+        fechaDiaActivoIso: fechaDiaActivo.isoDate,
+        schedulesByDate,
+        minutesByDateHour,
+        diaryEntries,
+        finanzas,
+        ingresos,
+        dailyClusters,
+        tasks10d,
+        tasks15d,
+        customRanges,
+        dailyObjectives,
+        dailyObjectiveMarks,
+        metricasCumplimientoSem,
+      });
       showToast('Libro Excel (.xlsx) de 9 hojas descargado');
-    });
+    } catch {
+      showToast('No se pudo exportar el archivo Excel');
+    }
   };
 
   const importarJSON = (file: File | null) => {
@@ -1236,16 +1249,11 @@ export default function App() {
 
   const cerrarCiclo = async () => {
     exportarJSON();
-    exportarXLSX();
+    await exportarXLSX();
     if (cloudUser) await deleteSnapshotFromFirestore(cloudUser.uid);
-    await clearAllLocalStorageAndIdb();
+    await clearAllLocalStorageAndIdb(cloudUser?.uid || null);
     setShowCierre(false);
-    setCicloConfig(null);
-    setSchedulesByDate({});
-    setMinutesByDateHour({});
-    setDiaryEntries([]);
-    setDailyClusters({});
-    setTasks([]);
+    resetEstadoEnMemoria();
     showToast('Ciclo exportado y reiniciado');
   };
 
@@ -1633,12 +1641,12 @@ export default function App() {
       Object.values(matrixAnalysis.doneByCat).reduce((a, b) => a + b, 0) / 60;
     return (
       <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-xs font-bold text-slate-700">
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+          <h2 className="text-xs font-bold text-slate-700 whitespace-nowrap">
             Progreso Sem {uiState.selectedWeekNum}
           </h2>
-          <span className="text-xs font-mono-num font-bold text-indigo-600">
-            {matrixAnalysis.totalCurrentHours.toFixed(1)}h / 168h · ✓ {doneTotalHours.toFixed(1)}h
+          <span className="text-[11px] font-mono-num font-bold text-indigo-600 whitespace-nowrap">
+            {matrixAnalysis.totalCurrentHours.toFixed(0)}/168h · ✓ {doneTotalHours.toFixed(0)}h
           </span>
         </div>
         <div className="space-y-1.5 max-h-[380px] overflow-y-auto pr-1">
@@ -2011,14 +2019,22 @@ export default function App() {
             showToast(`Asignado hoy a las ${String(hora).padStart(2, '0')}:00`);
           }}
           onPropagateRangeEveryN={(t, cadaDias) => {
+            const step = Math.max(1, Math.trunc(Number(cadaDias) || 1));
             const cursor = new Date(fechaDiaActivo.dateObj);
             const finAnio = Number(aniosDelPeriodoActivo[aniosDelPeriodoActivo.length - 1]) || Number(uiState.selectedYear) + 1;
             const limite = new Date(finAnio, 11, 31);
-            let count = 0;
+            const targetIsos: string[] = [];
+            while (cursor <= limite && targetIsos.length < 120) {
+              targetIsos.push(formatIsoDate(cursor));
+              cursor.setDate(cursor.getDate() + step);
+            }
+            if (targetIsos.length === 0) {
+              showToast('No hay fechas disponibles dentro del periodo activo');
+              return;
+            }
             setSchedulesByDate((prev) => {
               const next = { ...prev };
-              while (cursor <= limite && count < 120) {
-                const iso = formatIsoDate(cursor);
+              for (const iso of targetIsos) {
                 const day = next[iso] || {};
                 const hLibre =
                   HORAS.find((h) => !day[h] || (day[h].aceptaTareas && !day[h].actividad && day[h].categoria === 'Sin Asignar')) ?? 8;
@@ -2027,17 +2043,15 @@ export default function App() {
                   [hLibre]: {
                     ...(day[hLibre] || crearCeldaHoraDefault()),
                     categoria: t.canon || '⚡ Productividad',
-                    actividad: `[Cada ${cadaDias}d · ${t.clasificacion}] ${t.titulo}`,
+                    actividad: `[Cada ${step}d · ${t.clasificacion}] ${t.titulo}`,
                     prioridad: t.prioridad || 'Alta',
                   },
                 });
                 if (comp) next[iso] = comp;
-                cursor.setDate(cursor.getDate() + cadaDias);
-                count++;
               }
               return next;
             });
-            showToast(`Programado cada ${cadaDias} días (${count} repeticiones)`);
+            showToast(`Programado cada ${step} días (${targetIsos.length} repeticiones)`);
           }}
           calendarMarkers={calendarMarkers}
           onAddCalendarMarker={(mk) => {
@@ -2155,15 +2169,16 @@ export default function App() {
           fechaDiaActivo={fechaDiaActivo}
           categorias={categorias}
           onUpdateCategoria={(key, patch) =>
-            setCategorias((prev) => ({ ...prev, [key]: { ...prev[key], ...patch } }))
+            setCategorias((prev) => (prev[key] ? { ...prev, [key]: { ...prev[key], ...patch } } : prev))
           }
-          onDeleteCategoria={(key) =>
+          onDeleteCategoria={(key) => {
+            if (key === 'Sin Asignar') return;
             setCategorias((prev) => {
               const n = { ...prev };
               delete n[key];
               return n;
-            })
-          }
+            });
+          }}
           onCreateCategoria={(nombre, emoji, color, meta) => {
             const full = `${emoji} ${nombre}`;
             setCategorias((prev) => ({
@@ -2781,22 +2796,25 @@ export default function App() {
                       {isFirebaseConfigured() && (
                         <button
                           type="button"
+                          disabled={cloudAuthBusy}
                           onClick={async () => {
                             if (cloudUser) {
                               updateUi({ mainTab: 'herramientas', toolsSubTab: 'respaldo' });
                             } else {
+                              setCloudAuthBusy(true);
                               const res = await signInCloudWithGoogle();
+                              setCloudAuthBusy(false);
                               if (!res.ok) showToast(res.error || 'No se pudo iniciar sesión');
                             }
                           }}
-                          className={`text-xs font-semibold px-2 py-1 rounded-md inline-flex items-center gap-1 cursor-pointer ${
+                          className={`text-xs font-semibold px-2 py-1 rounded-md inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
                             cloudUser
                               ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
                               : 'bg-indigo-600 text-white'
                           }`}
                         >
                           <LogIn className="w-3 h-3" aria-hidden="true" />
-                          <span>{cloudUser ? 'Nube' : 'Google'}</span>
+                          <span>{cloudUser ? 'Nube' : cloudAuthBusy ? 'Conectando…' : 'Google'}</span>
                         </button>
                       )}
                       <button
@@ -3047,7 +3065,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed top-14 left-1/2 -translate-x-1/2 bg-slate-900 text-white text-xs font-semibold px-4 py-2.5 rounded-xl z-[120] shadow-xl animate-fade-in"
+          className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 bg-slate-900/95 text-white text-xs font-semibold px-4 py-2.5 rounded-xl z-[120] shadow-xl border border-slate-700/70 pointer-events-none animate-fade-in max-w-[90vw] text-center"
         >
           {toast}
         </div>

@@ -9,7 +9,7 @@ export function CanvasDrawingBoard({ onSaveDrawing }: CanvasDrawingBoardProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [isDrawing, setIsDrawing] = useState(false);
   const [strokeColor, setStrokeColor] = useState('#4f46e5');
-  const [strokeWidth, setStrokeWidth] = useState(3);
+  const [strokeWidth, setStrokeWidth] = useState(4);
 
   useEffect(() => {
     const c = canvasRef.current;

@@ -79,7 +79,16 @@ export function validarSnapshotImportado(raw: unknown): SnapshotValidationResult
     if (!Array.isArray(raw.bloquesDia)) {
       return { ok: false, error: 'El campo "bloquesDia" debe ser una lista.' };
     }
-    out.bloquesDia = raw.bloquesDia.length > 0 ? (raw.bloquesDia as SopSnapshot['bloquesDia']) : DEFAULT_BLOQUES_DIA;
+    const validBlocks = raw.bloquesDia.filter(
+      (b): b is SopSnapshot['bloquesDia'][number] =>
+        isPlainObject(b) &&
+        typeof b.id === 'string' &&
+        b.id.length > 0 &&
+        typeof b.nombre === 'string' &&
+        Number.isFinite(Number(b.horaInicio)) &&
+        Number.isFinite(Number(b.horaFin))
+    );
+    out.bloquesDia = validBlocks.length > 0 ? validBlocks : DEFAULT_BLOQUES_DIA;
   }
 
   if (raw.historialBloques !== undefined && Array.isArray(raw.historialBloques)) {
@@ -87,7 +96,22 @@ export function validarSnapshotImportado(raw: unknown): SnapshotValidationResult
   }
 
   if (raw.enfoquesMatrix !== undefined && isPlainObject(raw.enfoquesMatrix)) {
-    out.enfoquesMatrix = raw.enfoquesMatrix as SopSnapshot['enfoquesMatrix'];
+    const m = raw.enfoquesMatrix as Record<string, unknown>;
+    const merged: SopSnapshot['enfoquesMatrix'] = {
+      periodo: {},
+      anio: {},
+      semestre: {},
+      trimestre: {},
+      mes: {},
+      semana: {},
+      dia: {},
+    };
+    Object.entries(m).forEach(([lvl, mapVal]) => {
+      if (isPlainObject(mapVal)) {
+        merged[lvl] = mapVal as Record<string, string>;
+      }
+    });
+    out.enfoquesMatrix = merged;
   }
 
   if (raw.catalogoCHR !== undefined) {
@@ -160,9 +184,19 @@ export function validarSnapshotImportado(raw: unknown): SnapshotValidationResult
     };
   }
   if (raw.diarioMatrix !== undefined && isPlainObject(raw.diarioMatrix)) {
+    const dm = raw.diarioMatrix as Record<string, unknown>;
     out.diarioMatrix = {
-      ...DIARIO_MATRIX_DEFAULT,
-      ...(raw.diarioMatrix as Partial<SopSnapshot['diarioMatrix']>),
+      catalogoDiarios:
+        Array.isArray(dm.catalogoDiarios) && dm.catalogoDiarios.length > 0
+          ? dm.catalogoDiarios.map(String)
+          : [...DIARIO_MATRIX_DEFAULT.catalogoDiarios],
+      catalogoProyectos:
+        Array.isArray(dm.catalogoProyectos) && dm.catalogoProyectos.length > 0
+          ? dm.catalogoProyectos.map(String)
+          : [...DIARIO_MATRIX_DEFAULT.catalogoProyectos],
+      porSemana: isPlainObject(dm.porSemana)
+        ? (dm.porSemana as SopSnapshot['diarioMatrix']['porSemana'])
+        : {},
     };
   }
   if (raw.diaryEntries !== undefined) {
@@ -171,8 +205,8 @@ export function validarSnapshotImportado(raw: unknown): SnapshotValidationResult
     }
     out.diaryEntries = raw.diaryEntries
       .filter(isPlainObject)
-      .map((entry) => ({
-        id: String(entry.id || `note_${Date.now()}`),
+      .map((entry, idx) => ({
+        id: String(entry.id || `note_${Date.now()}_${idx}`),
         fecha: String(entry.fecha || ''),
         semanaKey: String(entry.semanaKey || ''),
         diarioTipo: String(entry.diarioTipo || 'Diario Estratégico'),
