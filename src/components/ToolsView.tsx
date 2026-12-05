@@ -41,8 +41,11 @@ interface ToolsViewProps {
   cloudUser: CloudUser | null;
   cloudProfile: CloudProfile | null;
   cloudSyncStatus: string;
+  cloudAuthBusy?: boolean;
+  authError?: string | null;
   onCloudSignIn: () => void;
   onCloudSignOut: () => void;
+  onOpenAuthGate?: () => void;
   onCloudPull: () => void;
   onCloudPushNow: () => void;
   onUpdateProfileName: (name: string) => void;
@@ -677,14 +680,40 @@ export function ToolsView(props: ToolsViewProps) {
                 </form>
               </div>
             ) : (
-              <button
-                type="button"
-                onClick={props.onCloudSignIn}
-                className={`${BTN} flex items-center gap-1.5`}
-              >
-                <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Iniciar sesión con Google (Perfil en la Nube)</span>
-              </button>
+              <div className="space-y-2.5">
+                {props.authError && (
+                  <div
+                    role="alert"
+                    className="text-xs font-medium text-rose-800 bg-rose-50 border border-rose-200 rounded-xl p-2.5"
+                  >
+                    {props.authError}
+                  </div>
+                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={props.cloudAuthBusy}
+                    onClick={props.onCloudSignIn}
+                    className={`${BTN} flex items-center gap-1.5 disabled:opacity-60`}
+                  >
+                    <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>
+                      {props.cloudAuthBusy
+                        ? 'Esperando ventana de Google…'
+                        : 'Iniciar sesión con Google (Perfil en la Nube)'}
+                    </span>
+                  </button>
+                  {props.onOpenAuthGate && (
+                    <button
+                      type="button"
+                      onClick={props.onOpenAuthGate}
+                      className="text-xs font-semibold text-slate-600 hover:text-slate-900 underline px-2 py-1.5 cursor-pointer"
+                    >
+                      Volver a pantalla de acceso
+                    </button>
+                  )}
+                </div>
+              </div>
             )}
           </div>
 

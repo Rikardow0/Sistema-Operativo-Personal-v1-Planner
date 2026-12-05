@@ -102,17 +102,6 @@ async function idbDelete(key: string): Promise<void> {
   });
 }
 
-async function idbClear(): Promise<void> {
-  const db = await openDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    const store = tx.objectStore(STORE_NAME);
-    const req = store.clear();
-    req.onsuccess = () => resolve();
-    req.onerror = () => reject(req.error || new Error('Error al limpiar IndexedDB'));
-  });
-}
-
 function readLegacyLocalStorageSnapshot(): Partial<SopSnapshot> | null {
   try {
     if (typeof localStorage === 'undefined') return null;
@@ -297,11 +286,7 @@ export async function savePersistedUiState(uiState: UiState, uid?: string | null
 
 export async function clearAllLocalStorageAndIdb(uid?: string | null): Promise<void> {
   try {
-    if (uid) {
-      await Promise.all([idbDelete(snapshotKeyFor(uid)), idbDelete(uiKeyFor(uid))]);
-    } else {
-      await idbClear();
-    }
+    await Promise.all([idbDelete(snapshotKeyFor(uid)), idbDelete(uiKeyFor(uid))]);
   } catch {
     // ignore if unavailable
   }
@@ -309,7 +294,7 @@ export async function clearAllLocalStorageAndIdb(uid?: string | null): Promise<v
     try {
       if (typeof localStorage !== 'undefined') {
         Object.keys(localStorage)
-          .filter((k) => k.startsWith('sop_v6_'))
+          .filter((k) => k.startsWith('sop_v6_') && k !== 'sop_v6_auth_mode')
           .forEach((k) => localStorage.removeItem(k));
       }
     } catch {

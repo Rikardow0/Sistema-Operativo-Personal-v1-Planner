@@ -1,8 +1,11 @@
 import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
 import {
+  browserLocalPersistence,
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
+  setPersistence,
   signInWithPopup,
   signOut,
   type Auth,
@@ -64,6 +67,24 @@ export interface CloudProfile {
   anioBase: number;
 }
 
+export interface AuthErrorClassification {
+  code: string;
+  message: string;
+  suggestLocalMode: boolean;
+}
+
+export interface GoogleSignInResult {
+  ok: boolean;
+  user?: CloudUser;
+  code?: string;
+  error?: string;
+  suggestLocalMode?: boolean;
+}
+
+export type AuthPreference = 'local' | null;
+
+const AUTH_PREF_KEY = 'sop_v6_auth_mode';
+
 interface FirebaseRuntime {
   app: FirebaseApp;
   auth: Auth;
@@ -74,6 +95,38 @@ interface FirebaseRuntime {
 
 let cachedRuntime: FirebaseRuntime | null = null;
 let connectionTested = false;
+let persistenceConfigured = false;
+let inFlightSignIn: Promise<GoogleSignInResult> | null = null;
+
+// ============================================================================
+// 1. PREFERENCIA DE ACCESO LOCAL (NAVEGADOR) VS CUENTA DE GOOGLE
+// ============================================================================
+
+export function getSavedAuthPreference(): AuthPreference {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage.getItem(AUTH_PREF_KEY) === 'local' ? 'local' : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setSavedAuthPreference(pref: AuthPreference): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (pref === 'local') {
+      window.localStorage.setItem(AUTH_PREF_KEY, 'local');
+    } else {
+      window.localStorage.removeItem(AUTH_PREF_KEY);
+    }
+  } catch {
+    // Ignorar en navegadores con almacenamiento bloqueado
+  }
+}
+
+// ============================================================================
+// 2. CONFIGURACIÓN E INICIALIZACIÓN DE FIREBASE
+// ============================================================================
 
 function resolveFirebaseConfig(): {
   apiKey: string;
@@ -82,17 +135,17 @@ function resolveFirebaseConfig(): {
   appId?: string;
   firestoreDatabaseId?: string;
 } | null {
-  const envApiKey = import.meta.env.VITE_FIREBASE_API_KEY;
-  const envProjectId = import.meta.env.VITE_FIREBASE_PROJECT_ID;
-  const envAuthDomain = import.meta.env.VITE_FIREBASE_AUTH_DOMAIN;
+  const envApiKey = import.meta.env?.VITE_FIREBASE_API_KEY;
+  const envProjectId = import.meta.env?.VITE_FIREBASE_PROJECT_ID;
+  const envAuthDomain = import.meta.env?.VITE_FIREBASE_AUTH_DOMAIN;
 
   if (envApiKey && envProjectId && envAuthDomain && envApiKey !== 'TU_API_KEY') {
     return {
       apiKey: String(envApiKey),
       authDomain: String(envAuthDomain),
       projectId: String(envProjectId),
-      appId: import.meta.env.VITE_FIREBASE_APP_ID ? String(import.meta.env.VITE_FIREBASE_APP_ID) : undefined,
-      firestoreDatabaseId: import.meta.env.VITE_FIREBASE_DATABASE_ID
+      appId: import.meta.env?.VITE_FIREBASE_APP_ID ? String(import.meta.env.VITE_FIREBASE_APP_ID) : undefined,
+      firestoreDatabaseId: import.meta.env?.VITE_FIREBASE_DATABASE_ID
         ? String(import.meta.env.VITE_FIREBASE_DATABASE_ID)
         : undefined,
     };
@@ -120,6 +173,16 @@ export function isFirebaseConfigured(): boolean {
   return resolveFirebaseConfig() !== null;
 }
 
+function mapFirebaseUser(user: User): CloudUser {
+  return {
+    uid: user.uid,
+    email: user.email,
+    displayName: user.displayName,
+    photoURL: user.photoURL,
+    emailVerified: user.emailVerified,
+  };
+}
+
 function getFirebaseRuntime(): FirebaseRuntime | null {
   if (cachedRuntime) return cachedRuntime;
   const config = resolveFirebaseConfig();
@@ -139,6 +202,13 @@ function getFirebaseRuntime(): FirebaseRuntime | null {
       projectId: config.projectId,
       databaseId: config.firestoreDatabaseId || '(default)',
     };
+
+    if (!persistenceConfigured) {
+      persistenceConfigured = true;
+      void setPersistence(auth, browserLocalPersistence).catch(() => {
+        // Fallback silencioso a persistencia por defecto del navegador
+      });
+    }
 
     if (!connectionTested) {
       connectionTested = true;
@@ -160,6 +230,106 @@ async function testConnection(db: Firestore): Promise<void> {
       console.error('Please check your Firebase configuration (Firestore client is offline).');
     }
   }
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(timeoutMessage)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+// ============================================================================
+// 3. CLASIFICACIÓN DE ERRORES DE AUTH Y FIRESTORE (PUROS Y TESTEABLES)
+// ============================================================================
+
+export function classifyAuthError(err: unknown, currentHost?: string): AuthErrorClassification {
+  const errObj = err && typeof err === 'object' ? (err as { code?: unknown; message?: unknown }) : null;
+  const rawCode = typeof errObj?.code === 'string' ? errObj.code : '';
+  const rawMsg =
+    err instanceof Error
+      ? err.message
+      : typeof errObj?.message === 'string'
+        ? errObj.message
+        : String(err || '');
+  const combined = `${rawCode} ${rawMsg}`;
+  const host =
+    currentHost ||
+    (typeof window !== 'undefined' && window.location?.hostname ? window.location.hostname : 'este dominio');
+
+  if (combined.includes('auth/popup-blocked')) {
+    return {
+      code: 'auth/popup-blocked',
+      message:
+        'Tu navegador bloqueó la ventana emergente de Google. Permite las ventanas emergentes para este sitio y vuelve a intentar, o continúa sin cuenta.',
+      suggestLocalMode: true,
+    };
+  }
+  if (combined.includes('auth/popup-closed-by-user') || combined.includes('auth/cancelled-popup-request')) {
+    return {
+      code: 'auth/popup-closed-by-user',
+      message:
+        'Cerraste la ventana emergente de Google antes de terminar la verificación. Haz clic de nuevo para reintentar.',
+      suggestLocalMode: false,
+    };
+  }
+  if (combined.includes('auth/unauthorized-domain')) {
+    return {
+      code: 'auth/unauthorized-domain',
+      message: `El dominio "${host}" no está autorizado en Firebase Auth. Agrégalo en Firebase Console → Authentication → Settings → Authorized domains, o continúa sin cuenta mientras lo activas.`,
+      suggestLocalMode: true,
+    };
+  }
+  if (combined.includes('auth/network-request-failed')) {
+    return {
+      code: 'auth/network-request-failed',
+      message:
+        'No hubo conexión con los servidores de Google. Verifica tu internet e inténtalo de nuevo, o continúa en modo local.',
+      suggestLocalMode: true,
+    };
+  }
+  if (combined.includes('auth/operation-not-supported-in-this-environment')) {
+    return {
+      code: 'auth/operation-not-supported-in-this-environment',
+      message:
+        'Este navegador embebido no soporta ventanas emergentes de Google. Ábrelo en Chrome/Safari o continúa sin cuenta en este navegador.',
+      suggestLocalMode: true,
+    };
+  }
+  if (combined.includes('auth/account-exists-with-different-credential')) {
+    return {
+      code: 'auth/account-exists-with-different-credential',
+      message: 'Este correo ya existe con otro método de acceso. Intenta con otra cuenta de Google.',
+      suggestLocalMode: false,
+    };
+  }
+  return {
+    code: rawCode || 'auth/unknown',
+    message: rawMsg || 'No se pudo completar la verificación con Google. Inténtalo nuevamente.',
+    suggestLocalMode: true,
+  };
+}
+
+export function formatCloudErrorForUi(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  const lower = raw.toLowerCase();
+  if (lower.includes('quota exceeded')) {
+    return 'Cuota diaria de Firestore alcanzada (tus datos siguen guardados en este navegador).';
+  }
+  if (lower.includes('permission') || lower.includes('insufficient')) {
+    return 'Permiso denegado en la nube (verifica que tu correo de Google esté verificado).';
+  }
+  if (lower.includes('offline') || lower.includes('timeout') || lower.includes('tiempo de espera')) {
+    return 'Sin conexión rápida con la nube · trabajando con respaldo local.';
+  }
+  return 'Sincronización en pausa · respaldo local activo.';
 }
 
 export function handleFirestoreError(
@@ -188,6 +358,135 @@ export function handleFirestoreError(
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
 }
+
+// ============================================================================
+// 4. MÉTODOS DE AUTENTICACIÓN CON GOOGLE (SUSCRIPCIÓN, POPUP, VERIFICACIÓN, SALIDA)
+// ============================================================================
+
+/** Suscribe el estado de sesión de Google con verificación inicial y límite de espera seguro. */
+export function subscribeToCloudAuth(
+  cb: (user: CloudUser | null, authReady: boolean) => void
+): () => void {
+  const rt = getFirebaseRuntime();
+  if (!rt) {
+    cb(null, true);
+    return () => {};
+  }
+
+  let settled = false;
+  const fallbackTimer = setTimeout(() => {
+    if (!settled) {
+      settled = true;
+      const cur = rt.auth.currentUser;
+      cb(cur ? mapFirebaseUser(cur) : null, true);
+    }
+  }, 4000);
+
+  // Recoge cualquier resultado pendiente de redirección si existiera, sin bloquear onAuthStateChanged
+  void getRedirectResult(rt.auth).catch(() => {
+    // Sin redirección pendiente o entorno sin redirección
+  });
+
+  const unsub = onAuthStateChanged(
+    rt.auth,
+    (user: User | null) => {
+      settled = true;
+      clearTimeout(fallbackTimer);
+      cb(user ? mapFirebaseUser(user) : null, true);
+    },
+    (err) => {
+      console.error('Firebase Auth state fallback:', err);
+      settled = true;
+      clearTimeout(fallbackTimer);
+      cb(null, true);
+    }
+  );
+
+  return () => {
+    clearTimeout(fallbackTimer);
+    unsub();
+  };
+}
+
+/**
+ * Inicia sesión con Google mediante ventana emergente (`signInWithPopup`),
+ * evita aperturas duplicadas concurrentes, verifica los datos del usuario y
+ * clasifica cualquier error en español claro.
+ */
+export async function signInCloudWithGoogle(): Promise<GoogleSignInResult> {
+  const rt = getFirebaseRuntime();
+  if (!rt) {
+    return {
+      ok: false,
+      code: 'auth/not-configured',
+      error: 'Firebase no está configurado en este entorno. Puedes continuar en modo local.',
+      suggestLocalMode: true,
+    };
+  }
+
+  if (inFlightSignIn) {
+    return inFlightSignIn;
+  }
+
+  inFlightSignIn = (async (): Promise<GoogleSignInResult> => {
+    try {
+      await setPersistence(rt.auth, browserLocalPersistence).catch(() => {});
+      const provider = new GoogleAuthProvider();
+      provider.addScope('email');
+      provider.addScope('profile');
+      provider.setCustomParameters({ prompt: 'select_account' });
+
+      const cred = await signInWithPopup(rt.auth, provider);
+      const user = mapFirebaseUser(cred.user);
+
+      if (!user.uid || !user.email) {
+        return {
+          ok: false,
+          code: 'auth/missing-profile',
+          error: 'Google no devolvió un correo válido para tu cuenta. Intenta con otra cuenta de Google.',
+          suggestLocalMode: false,
+        };
+      }
+
+      if (!user.emailVerified) {
+        return {
+          ok: false,
+          code: 'auth/email-not-verified',
+          error:
+            'Tu cuenta de Google no tiene el correo verificado. Verifica tu correo en Google para sincronizar en la nube.',
+          suggestLocalMode: true,
+        };
+      }
+
+      // Al autenticarse con Google, desactivamos la preferencia de modo solo-navegador
+      setSavedAuthPreference(null);
+      return { ok: true, user };
+    } catch (err) {
+      const classified = classifyAuthError(err);
+      return {
+        ok: false,
+        code: classified.code,
+        error: classified.message,
+        suggestLocalMode: classified.suggestLocalMode,
+      };
+    } finally {
+      inFlightSignIn = null;
+    }
+  })();
+
+  return inFlightSignIn;
+}
+
+export async function signOutCloud(): Promise<void> {
+  setSavedAuthPreference(null);
+  const rt = getFirebaseRuntime();
+  if (!rt) return;
+  await signOut(rt.auth);
+}
+
+// ============================================================================
+// 5. NORMALIZACIÓN DE DATOS Y SINCRONIZACIÓN CON FIRESTORE
+// ============================================================================
 
 function clampAnioBase(val: number): number {
   const n = Math.trunc(Number(val) || new Date().getFullYear());
@@ -226,7 +525,7 @@ function stripUndefinedForFirestore(value: unknown): unknown {
 }
 
 /** Prepares a snapshot as a native Firestore map under Firestore's 1MB document limit. */
-function buildCloudStateMap(snapshot: SopSnapshot): {
+export function buildCloudStateMap(snapshot: SopSnapshot): {
   stateMap: Record<string, unknown>;
   trimmedDrawings: boolean;
 } {
@@ -267,116 +566,6 @@ function buildCloudStateMap(snapshot: SopSnapshot): {
   return { stateMap: clone, trimmedDrawings };
 }
 
-export function subscribeToCloudAuth(
-  cb: (user: CloudUser | null, authReady: boolean) => void
-): () => void {
-  const rt = getFirebaseRuntime();
-  if (!rt) {
-    cb(null, true);
-    return () => {};
-  }
-
-  let settled = false;
-  const fallbackTimer = setTimeout(() => {
-    if (!settled) {
-      settled = true;
-      const cur = rt.auth.currentUser;
-      cb(
-        cur
-          ? {
-              uid: cur.uid,
-              email: cur.email,
-              displayName: cur.displayName,
-              photoURL: cur.photoURL,
-              emailVerified: cur.emailVerified,
-            }
-          : null,
-        true
-      );
-    }
-  }, 4000);
-
-  const unsub = onAuthStateChanged(
-    rt.auth,
-    (user: User | null) => {
-      settled = true;
-      clearTimeout(fallbackTimer);
-      if (!user) {
-        cb(null, true);
-        return;
-      }
-      cb(
-        {
-          uid: user.uid,
-          email: user.email,
-          displayName: user.displayName,
-          photoURL: user.photoURL,
-          emailVerified: user.emailVerified,
-        },
-        true
-      );
-    },
-    (err) => {
-      console.error('Firebase Auth state fallback:', err);
-      settled = true;
-      clearTimeout(fallbackTimer);
-      cb(null, true);
-    }
-  );
-
-  return () => {
-    clearTimeout(fallbackTimer);
-    unsub();
-  };
-}
-
-export async function signInCloudWithGoogle(): Promise<{ ok: boolean; user?: CloudUser; error?: string }> {
-  const rt = getFirebaseRuntime();
-  if (!rt) {
-    return {
-      ok: false,
-      error: 'Firebase no está configurado en este entorno.',
-    };
-  }
-  try {
-    const provider = new GoogleAuthProvider();
-    provider.setCustomParameters({ prompt: 'select_account' });
-    const cred = await signInWithPopup(rt.auth, provider);
-    return {
-      ok: true,
-      user: {
-        uid: cred.user.uid,
-        email: cred.user.email,
-        displayName: cred.user.displayName,
-        photoURL: cred.user.photoURL,
-        emailVerified: cred.user.emailVerified,
-      },
-    };
-  } catch (err) {
-    const raw = err instanceof Error ? err.message : 'No se pudo iniciar sesión con Google';
-    let friendly = raw;
-    if (raw.includes('auth/popup-blocked')) {
-      friendly =
-        'Tu navegador bloqueó la ventana emergente de Google. Permite las ventanas emergentes para este sitio e inténtalo de nuevo.';
-    } else if (raw.includes('auth/popup-closed-by-user') || raw.includes('auth/cancelled-popup-request')) {
-      friendly = 'Se cerró la ventana de inicio de sesión antes de completar el ingreso.';
-    } else if (raw.includes('auth/unauthorized-domain')) {
-      const host = typeof window !== 'undefined' ? window.location.hostname : 'este dominio';
-      friendly = `El dominio "${host}" aún no está autorizado en Firebase Auth. Agrégalo en Firebase Console → Authentication → Settings → Authorized domains (o continúa sin cuenta mientras lo activas).`;
-    }
-    return {
-      ok: false,
-      error: friendly,
-    };
-  }
-}
-
-export async function signOutCloud(): Promise<void> {
-  const rt = getFirebaseRuntime();
-  if (!rt) return;
-  await signOut(rt.auth);
-}
-
 /** Ensures the parent profile doc `/users/{uid}` exists before reading/writing subcollections. */
 export async function ensureUserProfile(
   user: CloudUser,
@@ -393,7 +582,11 @@ export async function ensureUserProfile(
   const safePhoto = sanitizePhotoUrl(user.photoURL);
 
   try {
-    const existingSnap = await getDoc(ref);
+    const existingSnap = await withTimeout(
+      getDoc(ref),
+      10000,
+      'Tiempo de espera agotado verificando tu perfil en la nube'
+    );
     if (existingSnap.exists()) {
       const data = existingSnap.data();
       return {
@@ -405,15 +598,19 @@ export async function ensureUserProfile(
       };
     }
 
-    await setDoc(ref, {
-      ownerId: user.uid,
-      displayName: safeName,
-      email: safeEmail,
-      photoURL: safePhoto,
-      anioBase: safeAnio,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    await withTimeout(
+      setDoc(ref, {
+        ownerId: user.uid,
+        displayName: safeName,
+        email: safeEmail,
+        photoURL: safePhoto,
+        anioBase: safeAnio,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }),
+      10000,
+      'Tiempo de espera agotado creando tu perfil en la nube'
+    );
 
     return {
       ownerId: user.uid,
@@ -449,13 +646,17 @@ export async function updateUserProfile(
     const nextAnio =
       patch.anioBase !== undefined ? clampAnioBase(patch.anioBase) : current.anioBase;
 
-    await updateDoc(ref, {
-      displayName: nextDisplayName,
-      email: user.email.trim().slice(0, 254),
-      photoURL: sanitizePhotoUrl(user.photoURL),
-      anioBase: nextAnio,
-      updatedAt: serverTimestamp(),
-    });
+    await withTimeout(
+      updateDoc(ref, {
+        displayName: nextDisplayName,
+        email: user.email.trim().slice(0, 254),
+        photoURL: sanitizePhotoUrl(user.photoURL),
+        anioBase: nextAnio,
+        updatedAt: serverTimestamp(),
+      }),
+      10000,
+      'Tiempo de espera agotado actualizando el perfil'
+    );
 
     return {
       ok: true,
@@ -479,7 +680,10 @@ export async function saveSnapshotToFirestore(
   if (!rt || !user.uid) return { ok: false, error: 'Sin sesión autenticada en Firebase' };
 
   const anioBase = clampAnioBase(snapshot.cicloConfig?.anioBase || new Date().getFullYear());
-  await ensureUserProfile(user, anioBase);
+  const profile = await ensureUserProfile(user, anioBase);
+  if (!profile) {
+    return { ok: false, error: 'No se pudo verificar tu perfil en la nube (correo faltante).' };
+  }
 
   const path = `users/${user.uid}/sop/estado`;
   const ref = doc(rt.db, 'users', user.uid, 'sop', 'estado');
@@ -487,23 +691,35 @@ export async function saveSnapshotToFirestore(
   const version = sanitizeVersion('6.5.0');
 
   try {
-    const existingSnap = await getDoc(ref);
+    const existingSnap = await withTimeout(
+      getDoc(ref),
+      10000,
+      'Tiempo de espera agotado leyendo el estado remoto'
+    );
     if (existingSnap.exists()) {
-      await updateDoc(ref, {
-        version,
-        anioBase,
-        state: stateMap,
-        updatedAt: serverTimestamp(),
-      });
+      await withTimeout(
+        updateDoc(ref, {
+          version,
+          anioBase,
+          state: stateMap,
+          updatedAt: serverTimestamp(),
+        }),
+        12000,
+        'Tiempo de espera agotado guardando en la nube'
+      );
     } else {
-      await setDoc(ref, {
-        ownerId: user.uid,
-        version,
-        anioBase,
-        state: stateMap,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await withTimeout(
+        setDoc(ref, {
+          ownerId: user.uid,
+          version,
+          anioBase,
+          state: stateMap,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+        12000,
+        'Tiempo de espera agotado creando respaldo en la nube'
+      );
     }
     return { ok: true, trimmedDrawings };
   } catch (error) {
@@ -525,11 +741,23 @@ export async function loadSnapshotFromFirestore(
   if (!rt || !user.uid) return { ok: false, error: 'Sin sesión autenticada en Firebase' };
 
   const profile = await ensureUserProfile(user);
+  if (!profile) {
+    return {
+      ok: false,
+      profile: null,
+      error: 'No se pudo verificar el perfil de usuario en la nube.',
+    };
+  }
+
   const path = `users/${user.uid}/sop/estado`;
   const ref = doc(rt.db, 'users', user.uid, 'sop', 'estado');
 
   try {
-    const snap = await getDoc(ref);
+    const snap = await withTimeout(
+      getDoc(ref),
+      10000,
+      'Tiempo de espera agotado cargando tus datos desde la nube'
+    );
     if (!snap.exists()) return { ok: true, raw: null, profile };
     const data = snap.data();
     return { ok: true, raw: data?.state ?? null, profile };
@@ -544,11 +772,15 @@ export async function deleteSnapshotFromFirestore(uid: string): Promise<void> {
   const path = `users/${uid}/sop/estado`;
   try {
     const ref = doc(rt.db, 'users', uid, 'sop', 'estado');
-    await deleteDoc(ref);
+    await withTimeout(deleteDoc(ref), 10000, 'Tiempo de espera agotado eliminando datos en la nube');
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+// ============================================================================
+// 6. PUENTE OPCIONAL CON GOOGLE APPS SCRIPT (GOOGLE SHEETS)
+// ============================================================================
 
 /** Envía el respaldo al Web App de Google Apps Script con token secreto y validación de respuesta. */
 export async function syncSnapshotToDriveWebhook(

@@ -273,3 +273,69 @@ test('validarSnapshotImportado normalizes partial matrices, invalid blocks, and 
   }
 });
 
+test('classifyAuthError maps Google popup and domain errors to actionable Spanish guidance', async () => {
+  const { classifyAuthError, formatCloudErrorForUi, buildCloudStateMap } = await import('./cloudSync');
+
+  const blocked = classifyAuthError({ code: 'auth/popup-blocked', message: 'Popup blocked' });
+  assert.equal(blocked.code, 'auth/popup-blocked');
+  assert.equal(blocked.suggestLocalMode, true);
+  assert.match(blocked.message, /ventana emergente/i);
+
+  const closed = classifyAuthError({ code: 'auth/popup-closed-by-user', message: 'Closed' });
+  assert.equal(closed.code, 'auth/popup-closed-by-user');
+  assert.equal(closed.suggestLocalMode, false);
+
+  const domain = classifyAuthError({ code: 'auth/unauthorized-domain', message: 'Domain error' }, 'rikardow0.github.io');
+  assert.equal(domain.code, 'auth/unauthorized-domain');
+  assert.match(domain.message, /rikardow0\.github\.io/);
+  assert.equal(domain.suggestLocalMode, true);
+
+  const webview = classifyAuthError({ code: 'auth/operation-not-supported-in-this-environment' });
+  assert.equal(webview.suggestLocalMode, true);
+
+  assert.match(formatCloudErrorForUi(new Error('Quota exceeded for metric')), /Cuota diaria/i);
+  assert.match(formatCloudErrorForUi(new Error('{"error":"Missing or insufficient permissions"}')), /Permiso denegado/i);
+  assert.match(formatCloudErrorForUi(new Error('Tiempo de espera agotado')), /respaldo local/i);
+
+  const { stateMap, trimmedDrawings } = buildCloudStateMap({
+    version: 'V6.5-ISO',
+    exportado: '2026-05-01T00:00:00.000Z',
+    cicloConfig: { anioBase: 2026 },
+    categorias: CANONES_PRECONFIGURADOS,
+    bloquesDia: [],
+    historialBloques: [],
+    enfoquesMatrix: {},
+    catalogoCHR: [],
+    dailyObjectives: [],
+    dailyObjectiveMarks: {},
+    schedulesByDate: {},
+    minutesByDateHour: {},
+    tasks: [],
+    tasks10d: [],
+    tasks15d: [],
+    customRanges: [],
+    rangosCustomSpaces: [],
+    categoriasRangoLibre: [],
+    categorias10d: [],
+    categorias15d: [],
+    calendarMarkers: [],
+    newsConfig: NEWS_CONFIG_DEFAULT,
+    diarioMatrix: { catalogoDiarios: [], catalogoProyectos: [], porSemana: {} },
+    diaryEntries: [],
+    dailyClusters: {},
+    driveBridgeCfg: {
+      webhookUrl: 'https://script.google.com/macros/s/abc/exec',
+      token: 'super_secret_token_123',
+      autoSync: false,
+      lastSync: null,
+      lastStatus: 'idle',
+      lastError: null,
+    },
+    finanzas: { totalGanancia: 0, totalDeuda: 0, totalPagado: 0, llegadoEnElMes: 0 },
+    ingresos: [],
+  });
+  assert.equal(trimmedDrawings, false);
+  assert.equal((stateMap.driveBridgeCfg as { token: string }).token, '');
+});
+
+

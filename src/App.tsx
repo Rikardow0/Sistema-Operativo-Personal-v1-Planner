@@ -112,9 +112,12 @@ import {
 } from './utils/storage';
 import {
   deleteSnapshotFromFirestore,
+  formatCloudErrorForUi,
+  getSavedAuthPreference,
   isFirebaseConfigured,
   loadSnapshotFromFirestore,
   saveSnapshotToFirestore,
+  setSavedAuthPreference,
   signInCloudWithGoogle,
   signOutCloud,
   subscribeToCloudAuth,
@@ -241,12 +244,14 @@ export default function App() {
   const [cloudUser, setCloudUser] = useState<CloudUser | null>(null);
   const [cloudProfile, setCloudProfile] = useState<CloudProfile | null>(null);
   const [cloudHydrated, setCloudHydrated] = useState(false);
-  const [cloudSyncStatus, setCloudSyncStatus] = useState<string>('Modo local (IndexedDB)');
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<string>('Modo local (navegador)');
   const [cloudAuthBusy, setCloudAuthBusy] = useState(false);
+  const [authStepLabel, setAuthStepLabel] = useState<string>('');
   const [authError, setAuthError] = useState<string | null>(null);
   const [guestMode, setGuestMode] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
-    return new URLSearchParams(window.location.search).get('autostart') === '1';
+    const isAutostart = new URLSearchParams(window.location.search).get('autostart') === '1';
+    return isAutostart || getSavedAuthPreference() === 'local';
   });
 
   const updateUi = useCallback((patch: Partial<UiState>) => {
@@ -323,22 +328,73 @@ export default function App() {
   // 1. Suscripción a Firebase Auth (perfiles únicos por cuenta de Google)
   useEffect(() => {
     const unsub = subscribeToCloudAuth((user, ready) => {
-      setCloudUser(user);
+      setCloudUser((prev) => {
+        if (prev?.uid === user?.uid && prev?.email === user?.email) return prev;
+        return user;
+      });
       setAuthReady(ready);
       if (!user) {
         setCloudProfile(null);
         setCloudHydrated(false);
-        setCloudSyncStatus('Modo local (IndexedDB)');
+        setCloudSyncStatus('Modo local (navegador)');
       } else {
         setAuthError(null);
         setGuestMode(false);
-        setCloudSyncStatus('Cargando tu perfil en la nube…');
+        setSavedAuthPreference(null);
+        setCloudSyncStatus('Verificando cuenta y cargando datos…');
       }
     });
     return unsub;
   }, []);
 
-  // 2. Hidratación aislada por cuenta (UID de Google o modo local/invitado)
+  // Métodos centralizados de autenticación con Google y acceso en navegador
+  const handleGoogleSignIn = useCallback(async () => {
+    if (cloudAuthBusy) return;
+    setAuthError(null);
+    setCloudAuthBusy(true);
+    setAuthStepLabel('Esperando confirmación en la ventana emergente de Google…');
+    try {
+      const res = await signInCloudWithGoogle();
+      if (!res.ok || !res.user) {
+        const msg = res.error || 'No se pudo iniciar sesión con Google.';
+        setAuthError(msg);
+        if (guestMode || cicloConfig) showToast(msg);
+        return;
+      }
+      setAuthStepLabel(`Cuenta verificada (${res.user.email || 'Google'}). Cargando tus datos…`);
+      setGuestMode(false);
+      setCloudUser((prev) => (prev?.uid === res.user!.uid ? prev : res.user!));
+      showToast(`Sesión verificada: ${res.user.displayName || res.user.email || 'Google'}`);
+    } finally {
+      setCloudAuthBusy(false);
+      setAuthStepLabel('');
+    }
+  }, [cloudAuthBusy, guestMode, cicloConfig, showToast]);
+
+  const handleContinueLocal = useCallback(() => {
+    setAuthError(null);
+    setSavedAuthPreference('local');
+    setGuestMode(true);
+  }, []);
+
+  const handleSignOut = useCallback(async () => {
+    await signOutCloud();
+    setCloudUser(null);
+    setCloudProfile(null);
+    setCloudHydrated(false);
+    setGuestMode(false);
+    setAuthError(null);
+    resetEstadoEnMemoria();
+    showToast('Sesión cerrada. Elige una cuenta o continúa en el navegador.');
+  }, [resetEstadoEnMemoria, showToast]);
+
+  const handleOpenAuthGate = useCallback(() => {
+    setSavedAuthPreference(null);
+    setGuestMode(false);
+    setAuthError(null);
+  }, []);
+
+  // 2. Hidratación aislada por cuenta (UID de Google o modo local/navegador)
   useEffect(() => {
     if (!authReady) return;
     if (isFirebaseConfigured() && !cloudUser && !guestMode) {
@@ -353,60 +409,78 @@ export default function App() {
     resetEstadoEnMemoria();
 
     (async () => {
-      const [persisted, savedUi] = await Promise.all([
-        loadPersistedSnapshot(uidScope),
-        loadPersistedUiState(uidScope),
-      ]);
-      if (!active) return;
+      try {
+        const [persisted, savedUi] = await Promise.all([
+          loadPersistedSnapshot(uidScope),
+          loadPersistedUiState(uidScope),
+        ]);
+        if (!active) return;
 
-      if (persisted.error) setStorageError(persisted.error);
-      if (savedUi) setUiState((prev) => ({ ...prev, ...savedUi }));
+        if (persisted.error) setStorageError(persisted.error);
+        if (savedUi) setUiState((prev) => ({ ...prev, ...savedUi }));
 
-      let loadedAny = false;
-      if (persisted.data) {
-        aplicarSnapshot(persisted.data);
-        loadedAny = Boolean(persisted.data.cicloConfig);
-        if (persisted.migratedFromLocalStorage) {
-          showToast('Datos migrados de localStorage a IndexedDB (formato ISO)');
-        }
-      }
-
-      if (cloudUser) {
-        try {
-          const res = await loadSnapshotFromFirestore(cloudUser);
-          if (!active) return;
-          if (res.profile) setCloudProfile(res.profile);
-
-          if (res.ok && res.raw) {
-            const validated = validarSnapshotImportado(res.raw);
-            if (validated.ok) {
-              aplicarSnapshot(validated.data);
-              loadedAny = Boolean(validated.data.cicloConfig);
-              setCloudSyncStatus('Perfil sincronizado en la nube');
-              showToast(`Perfil cargado: ${res.profile?.displayName || cloudUser.email || 'Google'}`);
-            } else {
-              setCloudSyncStatus('Perfil conectado');
-            }
-          } else {
-            setCloudSyncStatus('Cuenta conectada · lista para guardar');
+        let loadedAny = false;
+        if (persisted.data) {
+          aplicarSnapshot(persisted.data);
+          loadedAny = Boolean(persisted.data.cicloConfig);
+          if (persisted.migratedFromLocalStorage) {
+            showToast('Datos migrados de localStorage a IndexedDB (formato ISO)');
           }
-        } catch (err) {
-          if (!active) return;
-          const msg = err instanceof Error ? err.message : 'Error conectando con la nube';
-          setCloudSyncStatus(`Error nube: ${msg.slice(0, 80)}`);
-        } finally {
-          if (active) setCloudHydrated(true);
         }
-      } else if (
-        !loadedAny &&
-        typeof window !== 'undefined' &&
-        new URLSearchParams(window.location.search).get('autostart') === '1'
-      ) {
-        const y = new Date().getFullYear();
-        setCicloConfig({ anioBase: y });
-      }
 
-      if (active) setHydrated(true);
+        if (cloudUser) {
+          setCloudSyncStatus('Verificando perfil y cargando datos desde la nube…');
+          try {
+            const res = await loadSnapshotFromFirestore(cloudUser);
+            if (!active) return;
+            if (res.profile) {
+              setCloudProfile(res.profile);
+              setSetupYearInput(res.profile.anioBase);
+            }
+
+            if (res.ok && res.raw) {
+              const validated = validarSnapshotImportado(res.raw);
+              if (validated.ok) {
+                aplicarSnapshot(validated.data);
+                loadedAny = Boolean(validated.data.cicloConfig);
+                void savePersistedSnapshot(validated.data as SopSnapshot, cloudUser.uid);
+                setCloudSyncStatus('Perfil sincronizado en la nube');
+                showToast(`Datos cargados: ${res.profile?.displayName || cloudUser.email || 'Google'}`);
+              } else {
+                setCloudSyncStatus('Perfil conectado · listo para guardar');
+              }
+            } else if (!loadedAny) {
+              // Si la cuenta Google es nueva pero hay datos guardados en modo local del navegador, los vinculamos sin perder nada
+              const localBrowser = await loadPersistedSnapshot(null);
+              if (!active) return;
+              if (localBrowser.data && localBrowser.data.cicloConfig) {
+                aplicarSnapshot(localBrowser.data);
+                loadedAny = true;
+                setCloudSyncStatus('Vinculando tus datos locales con la nube…');
+                showToast('Tus datos locales se vincularon a tu cuenta de Google');
+              } else {
+                setCloudSyncStatus('Cuenta verificada · crea tu ciclo para guardar en la nube');
+              }
+            } else {
+              setCloudSyncStatus('Cuenta verificada · sincronizando respaldo local');
+            }
+          } catch (err) {
+            if (!active) return;
+            setCloudSyncStatus(formatCloudErrorForUi(err));
+          } finally {
+            if (active) setCloudHydrated(true);
+          }
+        } else if (
+          !loadedAny &&
+          typeof window !== 'undefined' &&
+          new URLSearchParams(window.location.search).get('autostart') === '1'
+        ) {
+          const y = new Date().getFullYear();
+          setCicloConfig({ anioBase: y });
+        }
+      } finally {
+        if (active) setHydrated(true);
+      }
     })();
 
     return () => {
@@ -503,12 +577,10 @@ export default function App() {
               ? cloudRes.trimmedDrawings
                 ? 'Sincronizado (dibujos pesados solo en local)'
                 : 'Sincronizado en la nube'
-              : `Error nube: ${cloudRes.error}`
+              : cloudRes.error || 'Error sincronizando en la nube'
           );
         } catch (err) {
-          setCloudSyncStatus(
-            `Error nube: ${err instanceof Error ? err.message.slice(0, 80) : 'Sin permisos'}`
-          );
+          setCloudSyncStatus(formatCloudErrorForUi(err));
         }
       }
 
@@ -527,7 +599,7 @@ export default function App() {
       }
     }, 900);
     return () => clearTimeout(t);
-  }, [hydrated, cicloConfig, buildSnapshot, cloudUser, cloudHydrated, driveBridgeCfg.autoSync, driveBridgeCfg.webhookUrl, driveBridgeCfg.token]);
+  }, [hydrated, cicloConfig, guestMode, buildSnapshot, cloudUser, cloudHydrated, driveBridgeCfg.autoSync, driveBridgeCfg.webhookUrl, driveBridgeCfg.token]);
 
   // Periodos presidenciales (4 periodos × 4 años = 16 años)
   const mapaPeriodos = useMemo(() => {
@@ -1274,15 +1346,25 @@ export default function App() {
   // =========================================================================
   if (!authReady || !hydrated) {
     return (
-      <div className="min-h-screen bg-slate-950 text-slate-200 flex items-center justify-center p-6 text-sm font-semibold">
-        {cloudUser
-          ? `Cargando tu perfil en la nube (${cloudUser.email || 'Google'})…`
-          : 'Cargando S.O.P. V6…'}
-      </div>
+      <main className="min-h-screen bg-slate-950 text-slate-200 flex items-center justify-center p-6">
+        <div className="max-w-sm w-full text-center space-y-3">
+          <div className="w-10 h-10 rounded-xl bg-indigo-600/20 border border-indigo-500/40 text-indigo-300 flex items-center justify-center mx-auto">
+            <Compass className="w-5 h-5 animate-spin" aria-hidden="true" />
+          </div>
+          <p className="text-sm font-semibold text-white">
+            {cloudUser
+              ? `Cuenta verificada (${cloudUser.email || 'Google'})`
+              : 'Cargando S.O.P. V6…'}
+          </p>
+          <p className="text-xs text-slate-400">
+            {cloudUser ? cloudSyncStatus : 'Verificando sesión guardada…'}
+          </p>
+        </div>
+      </main>
     );
   }
 
-  // Gate de cuenta única con Google cuando Firebase está habilitado
+  // Gate de cuenta única con Google + opción clara de continuar sin cuenta en el navegador
   if (isFirebaseConfigured() && !cloudUser && !guestMode) {
     return (
       <main className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-4">
@@ -1293,13 +1375,23 @@ export default function App() {
             </div>
             <div>
               <h1 className="text-xl font-bold text-white">S.O.P. V6</h1>
-              <p className="text-xs text-slate-400">Tu perfil único guardado en la nube</p>
+              <p className="text-xs text-slate-400">Elige cómo guardar tu Sistema Operativo Personal</p>
             </div>
           </div>
 
           <p className="text-sm text-slate-300 leading-relaxed">
-            Inicia sesión con tu correo de <strong className="text-white">Google</strong> para crear o abrir tu cuenta única. Tu horario 24h, tablero doble, clúster de habilidad y diario se sincronizarán automáticamente en PC y móvil.
+            Inicia sesión con tu correo de <strong className="text-white">Google</strong> para sincronizar tu horario 24h, tablero doble, clúster de habilidad y diario entre PC y móvil, o continúa sin cuenta guardando todo en este navegador.
           </p>
+
+          {authStepLabel && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="bg-indigo-950/70 border border-indigo-500/40 text-indigo-200 text-xs rounded-xl p-3 leading-relaxed"
+            >
+              {authStepLabel}
+            </div>
+          )}
 
           {authError && (
             <div
@@ -1310,35 +1402,32 @@ export default function App() {
             </div>
           )}
 
-          <button
-            type="button"
-            disabled={cloudAuthBusy}
-            onClick={async () => {
-              setAuthError(null);
-              setCloudAuthBusy(true);
-              const res = await signInCloudWithGoogle();
-              setCloudAuthBusy(false);
-              if (!res.ok) {
-                setAuthError(res.error || 'No se pudo iniciar sesión con Google.');
-              }
-            }}
-            className="w-full bg-white hover:bg-slate-100 text-slate-950 font-bold text-sm py-3.5 px-4 rounded-xl transition-colors flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 shadow-lg"
-          >
-            <LogIn className="w-4 h-4" aria-hidden="true" />
-            <span>
-              {cloudAuthBusy ? 'Abriendo Google…' : 'Ingresar con mi cuenta de Google'}
-            </span>
-          </button>
-
-          <div className="pt-3 border-t border-slate-800 text-center">
+          <div className="space-y-2.5">
             <button
               type="button"
-              onClick={() => setGuestMode(true)}
-              className="text-xs text-slate-400 hover:text-slate-200 underline cursor-pointer"
+              disabled={cloudAuthBusy}
+              onClick={() => void handleGoogleSignIn()}
+              className="w-full bg-white hover:bg-slate-100 text-slate-950 font-bold text-sm py-3.5 px-4 rounded-xl transition-colors flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 shadow-lg"
             >
-              Continuar sin cuenta (solo guardar en este navegador)
+              <LogIn className="w-4 h-4" aria-hidden="true" />
+              <span>
+                {cloudAuthBusy ? 'Verificando en ventana de Google…' : 'Ingresar con mi cuenta de Google'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={cloudAuthBusy}
+              onClick={handleContinueLocal}
+              className="w-full bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-semibold text-sm py-3 px-4 rounded-xl transition-colors cursor-pointer disabled:opacity-60"
+            >
+              Continuar sin cuenta (guardar en este navegador)
             </button>
           </div>
+
+          <p className="text-[11px] text-slate-400 text-center leading-relaxed">
+            En modo sin cuenta tus datos quedan guardados localmente en IndexedDB y puedes enlazar tu cuenta de Google en cualquier momento sin perderlos.
+          </p>
         </div>
       </main>
     );
@@ -1354,7 +1443,9 @@ export default function App() {
             </div>
             <div>
               <h1 className="text-lg font-bold text-white">Inicialización S.O.P. V6</h1>
-              <p className="text-xs text-slate-400">Sistema Operativo Personal · Offline-First</p>
+              <p className="text-xs text-slate-400">
+                {cloudUser ? 'Perfil verificado en la nube' : 'Guardado local en este navegador'}
+              </p>
             </div>
           </div>
 
@@ -1367,7 +1458,7 @@ export default function App() {
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              const y = Math.max(1970, Math.min(2200, Number(setupYearInput) || new Date().getFullYear()));
+              const y = Math.max(2020, Math.min(2100, Math.trunc(Number(setupYearInput) || new Date().getFullYear())));
               setCicloConfig({ anioBase: y });
               updateUi({ selectedYear: String(y) });
             }}
@@ -1377,8 +1468,8 @@ export default function App() {
               Año base de inicio ({setupYearInput}–{Number(setupYearInput) + 15})
               <input
                 type="number"
-                min={1970}
-                max={2200}
+                min={2020}
+                max={2100}
                 value={setupYearInput}
                 onChange={(e) => setSetupYearInput(Number(e.target.value))}
                 className="mt-1.5 w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 text-base font-mono-num font-bold text-white focus:outline-none focus:border-indigo-500"
@@ -1388,7 +1479,7 @@ export default function App() {
               type="submit"
               className="w-full bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm py-3 rounded-xl transition-colors cursor-pointer"
             >
-              {cloudUser ? 'Crear mi perfil S.O.P. en la nube' : 'Iniciar S.O.P. en este dispositivo'}
+              {cloudUser ? 'Crear mi perfil S.O.P. en la nube' : 'Iniciar S.O.P. en este navegador'}
             </button>
           </form>
 
@@ -1404,7 +1495,7 @@ export default function App() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => void signOutCloud()}
+                    onClick={() => void handleSignOut()}
                     className="text-xs text-slate-300 hover:text-white underline shrink-0 cursor-pointer"
                   >
                     Cambiar
@@ -1418,16 +1509,11 @@ export default function App() {
                   <button
                     type="button"
                     disabled={cloudAuthBusy}
-                    onClick={async () => {
-                      setCloudAuthBusy(true);
-                      const res = await signInCloudWithGoogle();
-                      setCloudAuthBusy(false);
-                      if (!res.ok) showToast(res.error || 'No se pudo iniciar sesión con Google');
-                    }}
+                    onClick={() => void handleGoogleSignIn()}
                     className="w-full bg-white hover:bg-slate-100 text-slate-900 font-semibold text-sm py-2.5 rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
                   >
                     <LogIn className="w-4 h-4" aria-hidden="true" />
-                    <span>{cloudAuthBusy ? 'Conectando…' : 'Entrar con Google (Perfil en la Nube)'}</span>
+                    <span>{cloudAuthBusy ? 'Verificando en Google…' : 'Entrar con Google (Perfil en la Nube)'}</span>
                   </button>
                 </>
               )}
@@ -2237,30 +2323,21 @@ export default function App() {
           cloudUser={cloudUser}
           cloudProfile={cloudProfile}
           cloudSyncStatus={cloudSyncStatus}
-          onCloudSignIn={async () => {
-            setCloudAuthBusy(true);
-            const res = await signInCloudWithGoogle();
-            setCloudAuthBusy(false);
-            if (!res.ok) showToast(res.error || 'No se pudo iniciar sesión');
-            else showToast('Sesión iniciada con Google');
-          }}
-          onCloudSignOut={async () => {
-            await signOutCloud();
-            setGuestMode(false);
-            resetEstadoEnMemoria();
-            showToast('Sesión cerrada. Elige una cuenta para ingresar.');
-          }}
+          cloudAuthBusy={cloudAuthBusy}
+          authError={authError}
+          onCloudSignIn={() => void handleGoogleSignIn()}
+          onCloudSignOut={() => void handleSignOut()}
+          onOpenAuthGate={handleOpenAuthGate}
           onCloudPushNow={async () => {
             if (!cloudUser) return;
             setCloudSyncStatus('Guardando…');
             try {
               const res = await saveSnapshotToFirestore(cloudUser, buildSnapshot());
-              setCloudSyncStatus(res.ok ? 'Sincronizado en la nube' : `Error nube: ${res.error}`);
+              setCloudSyncStatus(res.ok ? 'Sincronizado en la nube' : res.error || 'Error guardando');
               showToast(res.ok ? 'Perfil guardado en la nube' : res.error || 'Error guardando en la nube');
             } catch (err) {
-              const msg = err instanceof Error ? err.message : 'Error guardando';
-              setCloudSyncStatus(`Error nube: ${msg.slice(0, 80)}`);
-              showToast('No se pudo guardar en la nube');
+              setCloudSyncStatus(formatCloudErrorForUi(err));
+              showToast(formatCloudErrorForUi(err));
             }
           }}
           onUpdateProfileName={async (newName) => {
@@ -2273,8 +2350,8 @@ export default function App() {
               } else {
                 showToast(res.error || 'No se pudo actualizar el nombre');
               }
-            } catch {
-              showToast('Error actualizando el perfil en la nube');
+            } catch (err) {
+              showToast(formatCloudErrorForUi(err));
             }
           }}
           onCloudPull={async () => {
@@ -2296,9 +2373,10 @@ export default function App() {
                 return;
               }
               aplicarSnapshot(validated.data);
+              void savePersistedSnapshot(validated.data as SopSnapshot, cloudUser.uid);
               showToast('Datos restaurados desde tu perfil en la nube');
-            } catch {
-              showToast('No se pudo leer el perfil desde la nube');
+            } catch (err) {
+              showToast(formatCloudErrorForUi(err));
             }
           }}
           onExportJSON={exportarJSON}
@@ -2431,16 +2509,11 @@ export default function App() {
                 <button
                   type="button"
                   disabled={cloudAuthBusy}
-                  onClick={async () => {
-                    setCloudAuthBusy(true);
-                    const res = await signInCloudWithGoogle();
-                    setCloudAuthBusy(false);
-                    if (!res.ok) showToast(res.error || 'No se pudo iniciar sesión');
-                  }}
-                  className="border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-semibold px-2.5 py-2 rounded-lg whitespace-nowrap flex items-center gap-1.5 cursor-pointer"
+                  onClick={() => void handleGoogleSignIn()}
+                  className="border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-semibold px-2.5 py-2 rounded-lg whitespace-nowrap flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
                   <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Perfil Google</span>
+                  <span>{cloudAuthBusy ? 'Conectando…' : 'Perfil Google'}</span>
                 </button>
               ))}
             <button
@@ -2797,14 +2870,11 @@ export default function App() {
                         <button
                           type="button"
                           disabled={cloudAuthBusy}
-                          onClick={async () => {
+                          onClick={() => {
                             if (cloudUser) {
                               updateUi({ mainTab: 'herramientas', toolsSubTab: 'respaldo' });
                             } else {
-                              setCloudAuthBusy(true);
-                              const res = await signInCloudWithGoogle();
-                              setCloudAuthBusy(false);
-                              if (!res.ok) showToast(res.error || 'No se pudo iniciar sesión');
+                              void handleGoogleSignIn();
                             }
                           }}
                           className={`text-xs font-semibold px-2 py-1 rounded-md inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
