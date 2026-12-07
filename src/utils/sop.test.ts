@@ -596,4 +596,51 @@ test('aiPermissions normalizes allowlist keys and enforces verified admin identi
   );
 });
 
+test('whatsappDiary sanitizes phones, validates community/webhook URLs, and builds safe WhatsApp links', async () => {
+  const {
+    buildWhatsAppShareUrl,
+    formatDiaryEntryForWhatsApp,
+    getDefaultWhatsAppDiaryConfig,
+    isValidWhatsAppPhone,
+    sanitizeWhatsAppPhone,
+    validateWhatsAppCommunityUrl,
+    validateWhatsAppWebhookUrl,
+  } = await import('./whatsappDiary');
+
+  assert.equal(sanitizeWhatsAppPhone('+57 (300) 123-4567'), '573001234567');
+  assert.equal(isValidWhatsAppPhone('+57 300 123 4567'), true);
+  assert.equal(isValidWhatsAppPhone('1234'), false);
+
+  assert.equal(validateWhatsAppCommunityUrl('https://chat.whatsapp.com/AbCdEfGhIjKl').ok, true);
+  assert.equal(validateWhatsAppCommunityUrl('https://evil.example.com/chat').ok, false);
+  assert.equal(validateWhatsAppCommunityUrl('javascript:alert(1)').ok, false);
+
+  assert.equal(validateWhatsAppWebhookUrl('https://mi-bot.example.com/wa').ok, true);
+  assert.equal(validateWhatsAppWebhookUrl('http://insecure.example.com/wa').ok, false);
+
+  const entry = {
+    fecha: 'Lunes 7 · Dic',
+    diarioTipo: 'Diario Estratégico',
+    proyecto: 'S.O.P. V6',
+    canon: '⚡ Productividad',
+    texto: 'Avancé con la comunidad hoy.',
+  };
+
+  const numCfg = { ...getDefaultWhatsAppDiaryConfig(), mode: 'numero' as const, phone: '573001234567' };
+  const waDirectUrl = buildWhatsAppShareUrl(entry, numCfg);
+  assert.ok(waDirectUrl.startsWith('https://wa.me/573001234567?text='));
+  assert.match(decodeURIComponent(waDirectUrl), /Avancé con la comunidad hoy/);
+
+  const commCfg = {
+    ...getDefaultWhatsAppDiaryConfig(),
+    mode: 'comunidad' as const,
+    communityName: 'Comunidad S.O.P.',
+    communityUrl: 'https://chat.whatsapp.com/AbCdEfGhIjKl',
+  };
+  const waCommUrl = buildWhatsAppShareUrl(entry, commCfg);
+  assert.ok(waCommUrl.startsWith('https://api.whatsapp.com/send?text='));
+  assert.match(formatDiaryEntryForWhatsApp(entry, commCfg), /Comunidad S\.O\.P\./);
+});
+
+
 
