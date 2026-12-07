@@ -86,6 +86,55 @@
         }
       },
       "required": ["ownerId", "version", "anioBase", "state", "createdAt", "updatedAt"]
+    },
+    "AiAllowlistEntry": {
+      "title": "AiAllowlistEntry",
+      "description": "Admin-managed allowlist entry authorizing a verified Google account to use the Gemini AI assistant.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$",
+          "description": "Lowercase normalized Google email address authorized for AI access."
+        },
+        "emailKey": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-z0-9_]+$",
+          "description": "Deterministic document key matching email.lower().replace('[^a-z0-9]', '_')."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether AI assistant access is currently active for this account."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional short label or note added by the admin."
+        },
+        "addedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Immutable Firebase Auth UID of the admin who created this permission."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set when the account was added (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated when the entry is modified."
+        }
+      },
+      "required": ["email", "emailKey", "active", "note", "addedBy", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -96,6 +145,10 @@
     "/users/{userId}/sop/{docId}": {
       "schema": { "$ref": "#/entities/SopStateDocument" },
       "description": "Private S.O.P. state document (docId == 'estado') scoped to parent user profile."
+    },
+    "/ai_allowlist/{emailKey}": {
+      "schema": { "$ref": "#/entities/AiAllowlistEntry" },
+      "description": "Admin-managed allowlist of verified Google accounts permitted to use the Gemini AI assistant."
     }
   }
 }

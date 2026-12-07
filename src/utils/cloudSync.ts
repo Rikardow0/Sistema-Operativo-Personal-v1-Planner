@@ -269,6 +269,11 @@ export function isFirebaseConfigured(): boolean {
   return resolveFirebaseConfig() !== null;
 }
 
+/** Devuelve la instancia activa de Firestore (reutilizando la inicialización oficial con databaseId). */
+export function getFirestoreDb(): Firestore | null {
+  return getFirebaseRuntime()?.db ?? null;
+}
+
 function mapFirebaseUser(user: User): CloudUser {
   return {
     uid: user.uid,

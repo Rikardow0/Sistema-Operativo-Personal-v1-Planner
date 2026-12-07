@@ -514,3 +514,86 @@ test('agendaAi builds multi-turn payloads with rich SOP context, protects occupi
   assert.equal(merged[fechas.Lunes.isoDate]?.[10]?.estado, 'Pendiente');
 });
 
+test('geminiClient validates proxy URLs, defaults to gemini-2.5-flash, and formats user/model history', async () => {
+  const {
+    buildGeminiContents,
+    DEFAULT_GEMINI_MODEL,
+    getDefaultGeminiSessionConfig,
+    isGeminiConfigReady,
+    validateProxyUrl,
+  } = await import('./geminiClient');
+
+  assert.equal(DEFAULT_GEMINI_MODEL, 'gemini-2.5-flash');
+  const def = getDefaultGeminiSessionConfig();
+  assert.equal(def.model, 'gemini-2.5-flash');
+  assert.equal(def.apiKey, '');
+  assert.equal(isGeminiConfigReady(def), false);
+
+  // Proxy URL validation blocks unsafe schemes and insecure remote http
+  assert.equal(validateProxyUrl('https://my-worker.workers.dev/gemini').ok, true);
+  assert.equal(validateProxyUrl('http://localhost:8787/gemini').ok, true);
+  assert.equal(validateProxyUrl('javascript:alert(1)').ok, false);
+  assert.equal(validateProxyUrl('http://evil.example.com/proxy').ok, false);
+
+  // History normalization drops leading assistant greeting and enforces user/model alternation
+  const contents = buildGeminiContents(
+    [
+      { role: 'assistant', content: 'Hola inicial' },
+      { role: 'user', content: 'Trabajo en mi app de 9 a 17' },
+      { role: 'assistant', content: '¿A qué hora entrenas?' },
+      { role: 'user', content: 'A las 7am' },
+    ],
+    true
+  );
+  assert.equal(contents.length, 3);
+  assert.equal(contents[0].role, 'user');
+  assert.equal(contents[1].role, 'model');
+  assert.equal(contents[2].role, 'user');
+  assert.match(contents[2].parts[0].text, /propuesta concreta/i);
+});
+
+test('aiPermissions normalizes allowlist keys and enforces verified admin identity', async () => {
+  const {
+    AI_ADMIN_EMAIL,
+    emailToAllowlistKey,
+    isAiAdminUser,
+    isValidAllowlistEmail,
+  } = await import('./aiPermissions');
+
+  assert.equal(emailToAllowlistKey('Usuario.Test+1@Gmail.COM'), 'usuario_test_1_gmail_com');
+  assert.equal(isValidAllowlistEmail('amigo@gmail.com'), true);
+  assert.equal(isValidAllowlistEmail('not-an-email'), false);
+
+  assert.equal(
+    isAiAdminUser({
+      uid: 'u1',
+      email: AI_ADMIN_EMAIL,
+      displayName: 'Admin',
+      photoURL: null,
+      emailVerified: true,
+    }),
+    true
+  );
+  assert.equal(
+    isAiAdminUser({
+      uid: 'u1',
+      email: AI_ADMIN_EMAIL,
+      displayName: 'Spoof',
+      photoURL: null,
+      emailVerified: false,
+    }),
+    false
+  );
+  assert.equal(
+    isAiAdminUser({
+      uid: 'u2',
+      email: 'otro@gmail.com',
+      displayName: 'Otro',
+      photoURL: null,
+      emailVerified: true,
+    }),
+    false
+  );
+});
+
+

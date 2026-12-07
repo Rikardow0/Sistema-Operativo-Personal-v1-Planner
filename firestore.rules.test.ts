@@ -10,6 +10,9 @@ const blueprint = JSON.parse(
 const ID_RE = /^[a-zA-Z0-9_-]+$/;
 const VERSION_RE = /^[0-9]+\.[0-9]+\.[0-9]+$/;
 const HTTPS_RE = /^https:\/\/.*/;
+const EMAIL_RE = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
+const EMAIL_KEY_RE = /^[a-z0-9_]+$/;
+const ADMIN_EMAIL = 'ricardo.lab0n0@gmail.com';
 
 type AuthCtx = { uid: string; token: { email: string; email_verified: boolean } } | null;
 
@@ -34,14 +37,41 @@ interface SopPayload {
   [k: string]: unknown;
 }
 
+interface AllowlistPayload {
+  email: unknown;
+  emailKey: unknown;
+  active: unknown;
+  note: unknown;
+  addedBy: unknown;
+  createdAt: unknown;
+  updatedAt: unknown;
+  [k: string]: unknown;
+}
+
 const REQUEST_TIME = 'SERVER_TIMESTAMP';
+
+function emailToKey(email: string): string {
+  return email.toLowerCase().replace(/[^a-z0-9]/g, '_');
+}
 
 function isValidId(id: unknown): boolean {
   return typeof id === 'string' && id.length >= 1 && id.length <= 128 && ID_RE.test(id);
 }
 
+function isVerifiedUser(auth: AuthCtx): boolean {
+  return Boolean(auth && auth.token.email_verified === true);
+}
+
+function isAdmin(auth: AuthCtx): boolean {
+  return Boolean(isVerifiedUser(auth) && auth!.token.email.toLowerCase() === ADMIN_EMAIL);
+}
+
 function isOwner(auth: AuthCtx, userId: string): boolean {
-  return Boolean(auth && auth.token.email_verified === true && auth.uid === userId);
+  return Boolean(isVerifiedUser(auth) && auth!.uid === userId);
+}
+
+function isOwnAllowlistKey(auth: AuthCtx, emailKey: string): boolean {
+  return Boolean(isVerifiedUser(auth) && emailKey === emailToKey(auth!.token.email));
 }
 
 function isValidUserProfile(auth: AuthCtx, data: ProfilePayload): boolean {
@@ -96,18 +126,47 @@ function isValidSopState(auth: AuthCtx, data: SopPayload): boolean {
   );
 }
 
-test('firestore.rules enforces default-deny, verified ownership, Master Gate, and blueprint match blocks', () => {
+function isValidAiAllowlistEntry(auth: AuthCtx, data: AllowlistPayload): boolean {
+  if (!auth) return false;
+  const required = ['email', 'emailKey', 'active', 'note', 'addedBy', 'createdAt', 'updatedAt'];
+  const keys = Object.keys(data);
+  if (!required.every((k) => keys.includes(k)) || !keys.every((k) => required.includes(k))) return false;
+  return (
+    typeof data.email === 'string' &&
+    data.email.length >= 3 &&
+    data.email.length <= 128 &&
+    EMAIL_RE.test(data.email) &&
+    typeof data.emailKey === 'string' &&
+    data.emailKey.length >= 3 &&
+    data.emailKey.length <= 128 &&
+    EMAIL_KEY_RE.test(data.emailKey) &&
+    data.emailKey === emailToKey(data.email) &&
+    typeof data.active === 'boolean' &&
+    typeof data.note === 'string' &&
+    data.note.length <= 120 &&
+    isValidId(data.addedBy) &&
+    data.addedBy === auth.uid &&
+    typeof data.createdAt === 'string' &&
+    typeof data.updatedAt === 'string'
+  );
+}
+
+test('firestore.rules enforces default-deny, verified ownership, Master Gate, AI allowlist, and blueprint match blocks', () => {
   assert.match(rulesSource, /rules_version = '2';/);
   assert.match(rulesSource, /match \/\{document=\*\*\}\s*\{\s*allow read, write: if false;/);
   assert.match(rulesSource, /request\.auth\.token\.email_verified == true/);
   assert.match(rulesSource, /match \/users\/\{userId\}/);
   assert.match(rulesSource, /match \/sop\/\{docId\}/);
+  assert.match(rulesSource, /match \/ai_allowlist\/\{emailKey\}/);
   assert.match(rulesSource, /allow list: if false;/);
+  assert.match(rulesSource, /allow list: if isAdmin\(\);/);
   assert.match(rulesSource, /hasValidParentProfile\(userId\)/);
-  assert.equal(Object.keys(blueprint.firestore).length, 2);
+  assert.equal(Object.keys(blueprint.firestore).length, 3);
 });
 
-test('Dirty Dozen adversarial payloads are rejected (PERMISSION_DENIED)', () => {
+test('Dirty Dozen + AI Allowlist adversarial payloads are rejected (PERMISSION_DENIED)', () => {
+  const adminUser: AuthCtx = { uid: 'uidAdmin', token: { email: ADMIN_EMAIL, email_verified: true } };
+  const spoofAdmin: AuthCtx = { uid: 'uidSpoof', token: { email: ADMIN_EMAIL, email_verified: false } };
   const userA: AuthCtx = { uid: 'uidA', token: { email: 'a@example.com', email_verified: true } };
   const userB: AuthCtx = { uid: 'uidB', token: { email: 'b@example.com', email_verified: true } };
   const unverifiedA: AuthCtx = { uid: 'uidA', token: { email: 'a@example.com', email_verified: false } };
@@ -169,9 +228,43 @@ test('Dirty Dozen adversarial payloads are rejected (PERMISSION_DENIED)', () => 
     }),
     false
   );
+  // 13. Non-admin self-grant on /ai_allowlist rejected
+  assert.equal(isAdmin(userA), false);
+  // 14. Unverified spoofed admin email rejected
+  assert.equal(isAdmin(spoofAdmin), false);
+  // 15. Cross-user email probing on /ai_allowlist rejected
+  assert.equal(isOwnAllowlistKey(userB, emailToKey('a@example.com')), false);
+  assert.equal(isOwnAllowlistKey(userA, emailToKey('a@example.com')), true);
+  // 16. Admin allowlist key mismatch / shadow field rejected
+  assert.equal(
+    isValidAiAllowlistEntry(adminUser, {
+      email: 'amigo@gmail.com',
+      emailKey: 'wrong_key',
+      active: true,
+      note: 'Prueba',
+      addedBy: 'uidAdmin',
+      createdAt: REQUEST_TIME,
+      updatedAt: REQUEST_TIME,
+    }),
+    false
+  );
+  assert.equal(
+    isValidAiAllowlistEntry(adminUser, {
+      email: 'amigo@gmail.com',
+      emailKey: emailToKey('amigo@gmail.com'),
+      active: true,
+      note: 'Prueba',
+      addedBy: 'uidAdmin',
+      createdAt: REQUEST_TIME,
+      updatedAt: REQUEST_TIME,
+      role: 'superadmin',
+    }),
+    false
+  );
 });
 
-test('Valid owner profile and native-map SOP state payloads pass validation', () => {
+test('Valid owner profile, native-map SOP state, and admin AI allowlist payloads pass validation', () => {
+  const adminUser: AuthCtx = { uid: 'uidAdmin', token: { email: ADMIN_EMAIL, email_verified: true } };
   const userA: AuthCtx = { uid: 'uidA', token: { email: 'a@example.com', email_verified: true } };
   assert.equal(
     isValidUserProfile(userA, {
@@ -191,6 +284,19 @@ test('Valid owner profile and native-map SOP state payloads pass validation', ()
       version: '6.5.0',
       anioBase: 2026,
       state: { schedulesByDate: {}, dailyObjectives: [] },
+      createdAt: REQUEST_TIME,
+      updatedAt: REQUEST_TIME,
+    }),
+    true
+  );
+  assert.equal(isAdmin(adminUser), true);
+  assert.equal(
+    isValidAiAllowlistEntry(adminUser, {
+      email: 'amigo@gmail.com',
+      emailKey: emailToKey('amigo@gmail.com'),
+      active: true,
+      note: 'Acceso invitado',
+      addedBy: 'uidAdmin',
       createdAt: REQUEST_TIME,
       updatedAt: REQUEST_TIME,
     }),

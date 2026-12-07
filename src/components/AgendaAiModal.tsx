@@ -5,8 +5,11 @@ import {
   ChevronDown,
   ChevronUp,
   Loader2,
+  Lock,
+  LogIn,
   RotateCcw,
   Send,
+  Settings,
   Sparkles,
   Wand2,
   X,
@@ -15,12 +18,23 @@ import { DIAS } from '../constants/catalogs';
 import type { Categoria, DiaNombre, FechaDiaInfo, SchedulesByDate } from '../types/sop';
 import {
   buildAgendaAiPayload,
-  requestAgendaAiSuggestions,
   type AgendaAiChatMessage,
   type AgendaAiScope,
   type AgendaAiSlot,
   type AgendaAiSopContext,
 } from '../utils/agendaAi';
+import {
+  AI_ADMIN_EMAIL,
+  checkAiAccountPermission,
+  type AiPermissionResult,
+} from '../utils/aiPermissions';
+import type { CloudUser } from '../utils/cloudSync';
+import {
+  isGeminiConfigReady,
+  sendGeminiChatRequest,
+  type GeminiSessionConfig,
+} from '../utils/geminiClient';
+import type { AiSettingsInitialTab } from './AiSettingsModal';
 
 interface AgendaAiModalProps {
   selectedDia: DiaNombre;
@@ -30,6 +44,12 @@ interface AgendaAiModalProps {
   currentHoursByCat: Record<string, number>;
   schedulesByDate: SchedulesByDate;
   contextoSop: AgendaAiSopContext;
+  cloudUser: CloudUser | null;
+  permission: AiPermissionResult;
+  permissionLoading: boolean;
+  geminiConfig: GeminiSessionConfig;
+  onOpenAiSettings: (tab?: AiSettingsInitialTab) => void;
+  onOpenAuthGate: () => void;
   onApplySlots: (slots: AgendaAiSlot[]) => void;
   onClose: () => void;
 }
@@ -40,31 +60,26 @@ function buildInitialGreeting(params: {
   freeHoursDay: number;
   contextoSop: AgendaAiSopContext;
 }): AgendaAiChatMessage {
-  const details: string[] = [];
-  if (params.contextoSop.proyecto) {
-    details.push(`proyecto activo "${params.contextoSop.proyecto}"`);
+  const { selectedDia, dayShortLabel, freeHoursDay, contextoSop } = params;
+  const highlights: string[] = [];
+  if (contextoSop.proyecto) highlights.push(`tu proyecto activo "${contextoSop.proyecto}"`);
+  if (contextoSop.objetivoSemana) highlights.push(`tu objetivo semanal ("${contextoSop.objetivoSemana}")`);
+  if (contextoSop.tareasPendientes && contextoSop.tareasPendientes.length > 0) {
+    highlights.push(`${contextoSop.tareasPendientes.length} tareas pendientes`);
   }
-  if (params.contextoSop.objetivoSemana) {
-    details.push(`foco semanal "${params.contextoSop.objetivoSemana}"`);
-  }
-  const pendingCount = params.contextoSop.tareasPendientes?.length ?? 0;
-  if (pendingCount > 0) {
-    details.push(`${pendingCount} ${pendingCount === 1 ? 'tarea pendiente' : 'tareas pendientes'}`);
-  }
-  const rangeCount = params.contextoSop.rangosActivos?.length ?? 0;
-  if (rangeCount > 0) {
-    details.push(`${rangeCount} ${rangeCount === 1 ? 'sprint activo' : 'sprints activos'}`);
+  if (contextoSop.rangosActivos && contextoSop.rangosActivos.length > 0) {
+    highlights.push(`${contextoSop.rangosActivos.length} rangos/sprints activos`);
   }
 
   const contextLine =
-    details.length > 0
-      ? `Ya tengo en cuenta tu ${details.join(', ')} y veo ${params.freeHoursDay}h libres en ${params.selectedDia} (${params.dayShortLabel}).`
-      : `Veo ${params.freeHoursDay}h libres en ${params.selectedDia} (${params.dayShortLabel}).`;
+    highlights.length > 0
+      ? `Ya tengo en cuenta ${highlights.join(', ')} y veo ${freeHoursDay}h libres en ${selectedDia} (${dayShortLabel}).`
+      : `Veo ${freeHoursDay}h libres en ${selectedDia} (${dayShortLabel}).`;
 
   return {
-    id: 'welcome',
+    id: 'greeting',
     role: 'assistant',
-    content: `Hola, soy tu copiloto de planificación de S.O.P. V6.\n\n${contextLine}\n\nCuéntame en qué estás trabajando o qué necesitas sacar adelante hoy (tus horarios fijos, nivel de energía o metas) y armamos juntos tu agenda paso a paso.`,
+    content: `Hola, soy tu copiloto conversacional de S.O.P. V6.\n\n${contextLine}\n\nCuéntame en qué estás trabajando hoy (tus horarios fijos, nivel de energía o prioridades) y armamos tu agenda juntos paso a paso.`,
     preguntasRapidas: [
       'Te cuento en qué proyecto estoy trabajando hoy',
       'Quiero organizar mi jornada laboral, estudio y descanso',
@@ -81,6 +96,12 @@ export function AgendaAiModal({
   currentHoursByCat,
   schedulesByDate,
   contextoSop,
+  cloudUser,
+  permission,
+  permissionLoading,
+  geminiConfig,
+  onOpenAiSettings,
+  onOpenAuthGate,
   onApplySlots,
   onClose,
 }: AgendaAiModalProps) {
@@ -89,38 +110,36 @@ export function AgendaAiModal({
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [lastForceProposal, setLastForceProposal] = useState(false);
 
   const activeDayInfo = fechasSemanaActiva[selectedDia];
 
-  const occupiedCount = useMemo(() => {
+  const freeHoursInScope = useMemo(() => {
     const days: DiaNombre[] = scope === 'day' ? [selectedDia] : [...DIAS];
     let count = 0;
     for (const d of days) {
       const iso = fechasSemanaActiva[d].isoDate;
-      const dayMap = schedulesByDate[iso];
-      if (!dayMap) continue;
+      const sched = schedulesByDate[iso];
       for (let h = 0; h < 24; h++) {
-        const cell = dayMap[h];
-        if (cell?.categoria && cell.categoria !== 'Sin Asignar') count++;
+        const cell = sched?.[h];
+        if (!cell || !cell.categoria || cell.categoria === 'Sin Asignar') count++;
       }
     }
     return count;
   }, [scope, selectedDia, fechasSemanaActiva, schedulesByDate]);
 
-  const totalHoursInScope = scope === 'day' ? 24 : 168;
-  const freeHoursInScope = Math.max(0, totalHoursInScope - occupiedCount);
-
   const initialFreeDay = useMemo(() => {
-    const iso = fechasSemanaActiva[selectedDia].isoDate;
-    const dayMap = schedulesByDate[iso];
-    if (!dayMap) return 24;
-    let occ = 0;
+    const iso = activeDayInfo.isoDate;
+    const sched = schedulesByDate[iso];
+    let c = 0;
     for (let h = 0; h < 24; h++) {
-      if (dayMap[h]?.categoria && dayMap[h]?.categoria !== 'Sin Asignar') occ++;
+      const cell = sched?.[h];
+      if (!cell || !cell.categoria || cell.categoria === 'Sin Asignar') c++;
     }
-    return Math.max(0, 24 - occ);
-  }, [fechasSemanaActiva, selectedDia, schedulesByDate]);
+    return c;
+  }, [activeDayInfo.isoDate, schedulesByDate]);
 
+  // Arreglo en memoria con el historial de mensajes (se mapea a roles "user" y "model" para Gemini)
   const [messages, setMessages] = useState<AgendaAiChatMessage[]>(() => [
     buildInitialGreeting({
       selectedDia,
@@ -130,13 +149,15 @@ export function AgendaAiModal({
     }),
   ]);
 
-  // Selección de bloques por mensaje de propuesta (`messageId -> Set<'Dia|hora'>`)
   const [selectedByMsg, setSelectedByMsg] = useState<Record<string, Set<string>>>({});
   const [collapsedByMsg, setCollapsedByMsg] = useState<Record<string, boolean>>({});
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const configReady = isGeminiConfigReady(geminiConfig);
+  const canChat = !permissionLoading && permission.allowed && configReady;
 
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -164,12 +185,28 @@ export function AgendaAiModal({
     return null;
   }, [messages]);
 
-  const [lastForceProposal, setLastForceProposal] = useState(false);
-
   const runHistoryRequest = async (history: AgendaAiChatMessage[], forceProposal: boolean) => {
     setError(null);
     setBusy(true);
     setLastForceProposal(forceProposal);
+
+    // Revalidación en tiempo real de permiso antes de llamar a Gemini
+    const freshPermission = await checkAiAccountPermission(cloudUser);
+    if (!freshPermission.allowed) {
+      setBusy(false);
+      setError(
+        freshPermission.reason === 'not_signed_in'
+          ? 'Debes iniciar sesión con una cuenta de Google autorizada para usar la IA.'
+          : 'Tu cuenta no cuenta con permiso activo para usar el asistente de IA.'
+      );
+      return;
+    }
+
+    if (!isGeminiConfigReady(geminiConfig)) {
+      setBusy(false);
+      setError('Configura tu API Key (Modo Directo) o URL de Proxy en Configuración IA.');
+      return;
+    }
 
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -189,12 +226,16 @@ export function AgendaAiModal({
       contextoSop,
     });
 
-    const res = await requestAgendaAiSuggestions(payload, controller.signal);
+    const res = await sendGeminiChatRequest({
+      config: geminiConfig,
+      payload,
+      signal: controller.signal,
+    });
     if (controller.signal.aborted) return;
 
     setBusy(false);
     if (!res.ok) {
-      setError(res.error || 'No se pudo conectar con el asistente de IA.');
+      setError(res.error || 'No se pudo obtener respuesta de Google Gemini.');
       return;
     }
 
@@ -220,7 +261,7 @@ export function AgendaAiModal({
   };
 
   const sendMessage = async (textOverride?: string, forceProposal = false) => {
-    if (busy) return;
+    if (busy || !canChat) return;
     const trimmed = (textOverride ?? input).trim();
     if (!forceProposal && trimmed.length < 2) return;
 
@@ -425,19 +466,30 @@ export function AgendaAiModal({
                 Copiloto IA de Agenda · S.O.P. V6
               </h2>
               <p className="text-[11px] text-slate-400 truncate">
-                Conversa sobre lo que estás haciendo para diseñar tu horario a medida
+                {configReady
+                  ? `${geminiConfig.model} · ${geminiConfig.mode === 'proxy' ? 'Modo Proxy' : 'Modo Directo (sesión)'}`
+                  : 'Conversa sobre lo que estás haciendo para diseñar tu horario'}
               </p>
             </div>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
+              onClick={() => onOpenAiSettings('conexion')}
+              title="Configuración IA (Modo Proxy / Directo, modelo y permisos)"
+              className="text-xs font-semibold text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Settings className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Configuración IA</span>
+            </button>
+            <button
+              type="button"
               onClick={handleResetChat}
-              title="Reiniciar conversación"
+              title="Limpiar historial del chat"
               className="text-xs font-semibold text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="hidden sm:inline">Nueva charla</span>
+              <span className="hidden sm:inline">Limpiar</span>
             </button>
             <button
               type="button"
@@ -499,88 +551,165 @@ export function AgendaAiModal({
           </div>
         </div>
 
-        {/* Hilo de conversación multi-turno */}
+        {/* Área principal: Control de permisos -> Configuración -> Hilo conversacional */}
         <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-4 space-y-3.5 bg-white">
-          {messages.map((msg, idx) => {
-            const isUser = msg.role === 'user';
-            const isLatestAssistant = !isUser && idx === messages.length - 1;
-            return (
-              <div
-                key={msg.id}
-                className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
-              >
-                <div
-                  className={`max-w-[92%] sm:max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
-                    isUser
-                      ? 'bg-indigo-600 text-white rounded-br-sm'
-                      : 'bg-slate-50 border border-slate-200 text-slate-800 rounded-bl-sm w-full'
-                  }`}
-                >
-                  <p className="whitespace-pre-line">{msg.content}</p>
-                  {!isUser && renderProposalBlock(msg)}
-                </div>
-
-                {/* Respuestas rápidas contextuales del último mensaje del asistente */}
-                {isLatestAssistant &&
-                  !busy &&
-                  msg.preguntasRapidas &&
-                  msg.preguntasRapidas.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5 mt-2 max-w-[95%]">
-                      {msg.preguntasRapidas.map((chip, cIdx) => (
-                        <button
-                          key={cIdx}
-                          type="button"
-                          onClick={() => void sendMessage(chip)}
-                          className="text-xs font-medium text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-xl px-3 py-1.5 text-left transition-colors cursor-pointer"
-                        >
-                          {chip}
-                        </button>
-                      ))}
-                    </div>
-                  )}
+          {permissionLoading ? (
+            <div className="py-12 flex flex-col items-center justify-center gap-2 text-xs text-slate-500">
+              <Loader2 className="w-5 h-5 animate-spin text-indigo-600" aria-hidden="true" />
+              <span>Verificando permiso de tu cuenta…</span>
+            </div>
+          ) : !permission.allowed ? (
+            <div className="my-6 bg-slate-50 border border-slate-200 rounded-2xl p-5 space-y-3.5 text-center max-w-md mx-auto">
+              <div className="w-11 h-11 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center mx-auto">
+                <Lock className="w-5 h-5" aria-hidden="true" />
               </div>
-            );
-          })}
-
-          {busy && (
-            <div className="flex items-start">
-              <div
-                role="status"
-                aria-live="polite"
-                className="bg-slate-50 border border-slate-200 rounded-2xl rounded-bl-sm px-4 py-3 text-xs text-slate-600 flex items-center gap-2.5"
-              >
-                <Loader2 className="w-4 h-4 animate-spin text-indigo-600 shrink-0" aria-hidden="true" />
-                <span>Analizando tu contexto y preparando respuesta…</span>
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold text-slate-900">
+                  {permission.reason === 'not_signed_in'
+                    ? 'Acceso exclusivo para cuentas autorizadas'
+                    : 'Tu cuenta aún no tiene permiso de IA'}
+                </h3>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  {permission.reason === 'not_signed_in'
+                    ? 'El asistente de IA solo funciona con cuentas de Google aprobadas por el administrador. Inicia sesión con una cuenta con permiso para continuar.'
+                    : permission.reason === 'unverified_email'
+                      ? `Tu correo (${permission.email}) necesita estar verificado en Google para validar tu permiso.`
+                      : `La cuenta "${permission.email}" no está activa en la lista autorizada. Solicita permiso al administrador (${AI_ADMIN_EMAIL}).`}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => {
-                    abortRef.current?.abort();
-                    setBusy(false);
+                    onClose();
+                    onOpenAuthGate();
                   }}
-                  className="ml-2 text-rose-600 hover:underline font-semibold cursor-pointer"
+                  className="bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs px-4 py-2 rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
                 >
-                  Cancelar
+                  <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>
+                    {permission.reason === 'not_signed_in'
+                      ? 'Iniciar sesión con Google'
+                      : 'Cambiar de cuenta'}
+                  </span>
                 </button>
               </div>
             </div>
-          )}
-
-          {error && !busy && (
-            <div
-              role="alert"
-              className="bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-xl p-3 leading-relaxed flex flex-wrap items-center justify-between gap-2"
-            >
-              <span className="flex-1 min-w-[200px]">{error}</span>
-              {hasUserMessages && (
-                <button
-                  type="button"
-                  onClick={() => void runHistoryRequest(messages, lastForceProposal)}
-                  className="bg-rose-700 hover:bg-rose-600 text-white font-semibold text-[11px] px-2.5 py-1 rounded-lg cursor-pointer shrink-0"
-                >
-                  Reintentar
-                </button>
+          ) : (
+            <>
+              {/* Aviso si falta configurar API Key o Proxy en sessionStorage */}
+              {!configReady && (
+                <div className="bg-indigo-50 border border-indigo-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-0.5 flex-1 min-w-[200px]">
+                    <div className="text-xs font-bold text-indigo-950">
+                      Configura tu conexión con Google Gemini
+                    </div>
+                    <p className="text-[11px] text-indigo-800 leading-relaxed">
+                      Elige <strong>Modo Proxy</strong> (URL externa) o <strong>Modo Directo</strong> (tu API Key en <code>sessionStorage</code>) para comenzar a chatear.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onOpenAiSettings('conexion')}
+                    className="bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs px-3.5 py-2 rounded-xl inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                  >
+                    <Settings className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Configuración IA</span>
+                  </button>
+                </div>
               )}
-            </div>
+
+              {messages.map((msg, idx) => {
+                const isUser = msg.role === 'user';
+                const isLatestAssistant = !isUser && idx === messages.length - 1;
+                return (
+                  <div
+                    key={msg.id}
+                    className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
+                  >
+                    <div
+                      className={`max-w-[92%] sm:max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
+                        isUser
+                          ? 'bg-indigo-600 text-white rounded-br-sm'
+                          : 'bg-slate-50 border border-slate-200 text-slate-800 rounded-bl-sm w-full'
+                      }`}
+                    >
+                      <p className="whitespace-pre-line">{msg.content}</p>
+                      {!isUser && renderProposalBlock(msg)}
+                    </div>
+
+                    {isLatestAssistant &&
+                      !busy &&
+                      canChat &&
+                      msg.preguntasRapidas &&
+                      msg.preguntasRapidas.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 mt-2 max-w-[95%]">
+                          {msg.preguntasRapidas.map((chip, cIdx) => (
+                            <button
+                              key={cIdx}
+                              type="button"
+                              onClick={() => void sendMessage(chip)}
+                              className="text-xs font-medium text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-xl px-3 py-1.5 text-left transition-colors cursor-pointer"
+                            >
+                              {chip}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                  </div>
+                );
+              })}
+
+              {busy && (
+                <div className="flex items-start">
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="bg-slate-50 border border-slate-200 rounded-2xl rounded-bl-sm px-4 py-3 text-xs text-slate-600 flex items-center gap-2.5"
+                  >
+                    <Loader2 className="w-4 h-4 animate-spin text-indigo-600 shrink-0" aria-hidden="true" />
+                    <span>Pensando...</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        abortRef.current?.abort();
+                        setBusy(false);
+                      }}
+                      className="ml-2 text-rose-600 hover:underline font-semibold cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {error && !busy && (
+                <div
+                  role="alert"
+                  className="bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-xl p-3 leading-relaxed flex flex-wrap items-center justify-between gap-2"
+                >
+                  <span className="flex-1 min-w-[200px]">{error}</span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onOpenAiSettings('conexion')}
+                      className="bg-white border border-rose-200 hover:bg-rose-100 text-rose-800 font-semibold text-[11px] px-2.5 py-1 rounded-lg cursor-pointer"
+                    >
+                      Configuración IA
+                    </button>
+                    {hasUserMessages && (
+                      <button
+                        type="button"
+                        onClick={() => void runHistoryRequest(messages, lastForceProposal)}
+                        className="bg-rose-700 hover:bg-rose-600 text-white font-semibold text-[11px] px-2.5 py-1 rounded-lg cursor-pointer"
+                      >
+                        Reintentar
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </>
           )}
 
           <div ref={scrollEndRef} />
@@ -588,7 +717,7 @@ export function AgendaAiModal({
 
         {/* Compositor inferior */}
         <div className="bg-slate-50 border-t border-slate-200 px-4 sm:px-5 py-3 space-y-2 shrink-0">
-          {hasUserMessages && !latestProposalMsg && !busy && (
+          {canChat && hasUserMessages && !latestProposalMsg && !busy && (
             <div className="flex items-center justify-between gap-2 bg-indigo-50/80 border border-indigo-200/80 rounded-xl px-3 py-1.5">
               <span className="text-[11px] text-indigo-900">
                 ¿Ya compartiste lo necesario? Puedo armar el borrador de horarios ahora.
@@ -615,7 +744,7 @@ export function AgendaAiModal({
               ref={inputRef}
               rows={2}
               maxLength={1500}
-              disabled={busy}
+              disabled={busy || !canChat}
               aria-label="Escribe a tu copiloto de agenda"
               value={input}
               onChange={(e) => setInput(e.target.value)}
@@ -625,12 +754,18 @@ export function AgendaAiModal({
                   void sendMessage();
                 }
               }}
-              placeholder="Cuéntame qué estás haciendo, qué compromisos fijos tienes o pide ajustes a la propuesta…"
+              placeholder={
+                !permission.allowed
+                  ? 'Inicia sesión con una cuenta autorizada para chatear con la IA…'
+                  : !configReady
+                    ? 'Abre Configuración IA (engranaje arriba) para conectar Gemini…'
+                    : 'Cuéntame qué estás haciendo, qué compromisos fijos tienes o pide ajustes…'
+              }
               className="flex-1 resize-none rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-indigo-500 disabled:bg-slate-100"
             />
             <button
               type="submit"
-              disabled={busy || input.trim().length < 2}
+              disabled={busy || !canChat || input.trim().length < 2}
               aria-label="Enviar mensaje"
               className="bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs px-4 py-3 rounded-xl inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0 shadow-xs"
             >

@@ -10,6 +10,7 @@ import {
   LogIn,
   Monitor,
   Radar,
+  Settings,
   SlidersHorizontal,
   Smartphone,
   Sparkles,
@@ -135,8 +136,11 @@ import {
 } from './utils/cloudSync';
 import { exportarExcelCompleto } from './utils/excelExport';
 import { applyAgendaAiSlotsToSchedules, buildAgendaSopContext } from './utils/agendaAi';
+import { checkAiAccountPermission, type AiPermissionResult } from './utils/aiPermissions';
+import { loadGeminiSessionConfig, type GeminiSessionConfig } from './utils/geminiClient';
 
 import { AgendaAiModal } from './components/AgendaAiModal';
+import { AiSettingsModal, type AiSettingsInitialTab } from './components/AiSettingsModal';
 import { AuthGate, AuthLoadingScreen } from './components/AuthGate';
 import { BotMatrixView } from './components/BotMatrixView';
 import { DiaryView } from './components/DiaryView';
@@ -241,6 +245,16 @@ export default function App() {
   const [tomorrowPopupExpanded, setTomorrowPopupExpanded] = useState(false);
   const [showRadarPanel, setShowRadarPanel] = useState(false);
   const [showAgendaAiModal, setShowAgendaAiModal] = useState(false);
+  const [showAiSettingsModal, setShowAiSettingsModal] = useState(false);
+  const [aiSettingsInitialTab, setAiSettingsInitialTab] = useState<AiSettingsInitialTab>('conexion');
+  const [geminiConfig, setGeminiConfig] = useState<GeminiSessionConfig>(() => loadGeminiSessionConfig());
+  const [aiPermission, setAiPermission] = useState<AiPermissionResult>({
+    allowed: false,
+    isAdmin: false,
+    reason: 'not_signed_in',
+  });
+  const [aiPermissionLoading, setAiPermissionLoading] = useState(false);
+  const [aiPermissionRev, setAiPermissionRev] = useState(0);
   const [showSundayWizard, setShowSundayWizard] = useState(false);
   const [sundayStep, setSundayStep] = useState(1);
   const [showCierre, setShowCierre] = useState(false);
@@ -272,6 +286,20 @@ export default function App() {
   const updateUi = useCallback((patch: Partial<UiState>) => {
     setUiState((prev) => ({ ...prev, ...patch }));
   }, []);
+
+  // Verifica en Firestore si la cuenta autenticada tiene permiso para usar la IA
+  useEffect(() => {
+    let active = true;
+    setAiPermissionLoading(true);
+    void checkAiAccountPermission(cloudUser).then((result) => {
+      if (!active) return;
+      setAiPermission(result);
+      setAiPermissionLoading(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [cloudUser, aiPermissionRev]);
 
   const aplicarSnapshot = useCallback((d: Partial<SopSnapshot>) => {
     if (d.cicloConfig !== undefined) setCicloConfig(d.cicloConfig);
@@ -1689,6 +1717,18 @@ export default function App() {
       >
         <Sparkles className="w-3.5 h-3.5 text-cyan-200" aria-hidden="true" />
         <span>Rellenar con IA</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          setAiSettingsInitialTab('conexion');
+          setShowAiSettingsModal(true);
+        }}
+        title="Configuración IA (Modo Proxy / Directo, modelo y cuentas con permiso)"
+        aria-label="Configuración IA"
+        className="bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 font-semibold text-xs p-1.5 rounded-lg inline-flex items-center justify-center cursor-pointer"
+      >
+        <Settings className="w-3.5 h-3.5" aria-hidden="true" />
       </button>
     </div>
   );
@@ -3431,6 +3471,15 @@ export default function App() {
             rangosSemanaActiva,
             clusterDiaActivo: dailyClusters[fechaDiaActivo.isoDate] || null,
           })}
+          cloudUser={cloudUser}
+          permission={aiPermission}
+          permissionLoading={aiPermissionLoading}
+          geminiConfig={geminiConfig}
+          onOpenAiSettings={(tab = 'conexion') => {
+            setAiSettingsInitialTab(tab);
+            setShowAiSettingsModal(true);
+          }}
+          onOpenAuthGate={handleOpenAuthGate}
           onApplySlots={(slots) => {
             const nextSchedules = applyAgendaAiSlotsToSchedules(
               schedulesByDate,
@@ -3446,6 +3495,21 @@ export default function App() {
             showToast(`IA aplicó ${slots.length} ${slots.length === 1 ? 'bloque' : 'bloques'} en tu agenda`);
           }}
           onClose={() => setShowAgendaAiModal(false)}
+        />
+      )}
+
+      {showAiSettingsModal && (
+        <AiSettingsModal
+          cloudUser={cloudUser}
+          permission={aiPermission}
+          initialTab={aiSettingsInitialTab}
+          onConfigSaved={(nextCfg) => {
+            setGeminiConfig(nextCfg);
+            showToast('Configuración IA guardada en sessionStorage');
+          }}
+          onPermissionChanged={() => setAiPermissionRev((r) => r + 1)}
+          onOpenAuthGate={handleOpenAuthGate}
+          onClose={() => setShowAiSettingsModal(false)}
         />
       )}
     </div>
