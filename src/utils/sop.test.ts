@@ -398,3 +398,119 @@ test('selectHydrationSource deterministically prioritizes cloud, then uid local,
     { source: 'empty_new_cloud', shouldCacheUidLocal: false, shouldSyncToCloud: false }
   );
 });
+
+test('agendaAi builds multi-turn payloads with rich SOP context, protects occupied slots, and applies cleanly', async () => {
+  const {
+    buildAgendaAiPayload,
+    buildAgendaSopContext,
+    sanitizeAgendaAiSlots,
+    applyAgendaAiSlotsToSchedules,
+  } = await import('./agendaAi');
+
+  const fechas = getFechasDeSemana(2026, 4, 1);
+  const existing: SchedulesByDate = {
+    [fechas.Lunes.isoDate]: {
+      8: {
+        ...crearCeldaHoraDefault(),
+        categoria: '⚡ Productividad',
+        actividad: 'Reunión fija',
+        estado: 'Cumplido',
+      },
+    },
+  };
+
+  const ctx = buildAgendaSopContext({
+    selectedDia: 'Lunes',
+    selectedYear: '2026',
+    selectedMonthIdx: 4,
+    currentIsoWeekKey: '2026-W18',
+    fechasSemanaActiva: fechas,
+    configSemana: {
+      diario: 'Diario Estratégico',
+      proyecto: 'Lanzamiento App',
+      tipoSemana: 'Trabajo Duro',
+      modoSemana: 'Enfoque',
+      objetivo: 'Terminar módulo de pagos',
+    },
+    enfoquesMatrix: {
+      semana: { '2026-W18': 'Cerrar sprint clave' },
+      dia: { [fechas.Lunes.isoDate]: 'Arquitectura backend' },
+    },
+    tasks: [
+      {
+        id: 't1',
+        titulo: 'Revisar webhooks',
+        categoria: '⚡ Productividad',
+        prioridad: 'Alta',
+        asignada: null,
+      },
+      {
+        id: 't2',
+        titulo: 'Tarea ya asignada',
+        categoria: '⚡ Productividad',
+        prioridad: 'Baja',
+        asignada: 'Lunes 09:00',
+      },
+    ],
+  });
+
+  assert.equal(ctx.proyecto, 'Lanzamiento App');
+  assert.equal(ctx.objetivoSemana, 'Terminar módulo de pagos');
+  assert.equal(ctx.tareasPendientes?.length, 1);
+  assert.match(ctx.tareasPendientes?.[0] ?? '', /Revisar webhooks/);
+  assert.equal(ctx.enfoques?.length, 2);
+
+  const payload = buildAgendaAiPayload({
+    messages: [
+      { role: 'user', content: 'Hoy trabajo en el backend de pagos.' },
+      { role: 'assistant', content: '¿A qué hora prefieres concentrarte?' },
+      { role: 'user', content: 'Entre 9 y 12h.' },
+    ],
+    scope: 'day',
+    onlyEmpty: true,
+    selectedDia: 'Lunes',
+    weekLabel: 'Semana 1',
+    fechasSemanaActiva: fechas,
+    categorias: CANONES_PRECONFIGURADOS,
+    currentHoursByCat: { '⚡ Productividad': 4 },
+    schedulesByDate: existing,
+    contextoSop: ctx,
+  });
+
+  assert.equal(payload.messages.length, 3);
+  assert.equal(payload.targetDays.length, 1);
+  assert.equal(payload.targetDays[0].dia, 'Lunes');
+  assert.equal(payload.existingOccupied.length, 1);
+  assert.equal(payload.existingOccupied[0].hora, 8);
+  assert.equal(payload.contextoSop.proyecto, 'Lanzamiento App');
+  assert.ok(!payload.categorias.some((c) => c.key === 'Sin Asignar'));
+
+  const sanitized = sanitizeAgendaAiSlots(
+    [
+      { dia: 'Lunes', hora: 8, categoria: '⚡ Productividad', actividad: 'Intento sobrescribir' },
+      { dia: 'Lunes', hora: 10, categoria: '⚡ Productividad', actividad: 'Bloque Deep Work' },
+      { dia: 'Lunes', hora: 9, categoria: 'Categoría Inexistente', actividad: 'Debe filtrarse' },
+      { dia: 'Martes', hora: 9, categoria: '⚡ Productividad', actividad: 'Día fuera de alcance' },
+      { dia: 'Lunes', hora: 25, categoria: '⚡ Productividad', actividad: 'Hora inválida' },
+    ],
+    {
+      allowedDays: ['Lunes'],
+      allowedCategories: Object.keys(CANONES_PRECONFIGURADOS),
+      occupiedKeys: new Set(['Lunes|8']),
+      onlyEmpty: true,
+    }
+  );
+
+  assert.equal(sanitized.length, 1);
+  assert.equal(sanitized[0].hora, 10);
+  assert.equal(sanitized[0].actividad, 'Bloque Deep Work');
+
+  const merged = applyAgendaAiSlotsToSchedules(existing, fechas, sanitized);
+  // Existing hour 8 preserved untouched
+  assert.equal(merged[fechas.Lunes.isoDate]?.[8]?.actividad, 'Reunión fija');
+  assert.equal(merged[fechas.Lunes.isoDate]?.[8]?.estado, 'Cumplido');
+  // New hour 10 applied cleanly as Pendiente
+  assert.equal(merged[fechas.Lunes.isoDate]?.[10]?.actividad, 'Bloque Deep Work');
+  assert.equal(merged[fechas.Lunes.isoDate]?.[10]?.estado, 'Pendiente');
+});
+

@@ -12,6 +12,7 @@ import {
   Radar,
   SlidersHorizontal,
   Smartphone,
+  Sparkles,
   Sun,
   X,
   Zap,
@@ -133,7 +134,9 @@ import {
   type GoogleAuthMethod,
 } from './utils/cloudSync';
 import { exportarExcelCompleto } from './utils/excelExport';
+import { applyAgendaAiSlotsToSchedules, buildAgendaSopContext } from './utils/agendaAi';
 
+import { AgendaAiModal } from './components/AgendaAiModal';
 import { AuthGate, AuthLoadingScreen } from './components/AuthGate';
 import { BotMatrixView } from './components/BotMatrixView';
 import { DiaryView } from './components/DiaryView';
@@ -237,6 +240,7 @@ export default function App() {
   const [showTomorrowPopup, setShowTomorrowPopup] = useState(false);
   const [tomorrowPopupExpanded, setTomorrowPopupExpanded] = useState(false);
   const [showRadarPanel, setShowRadarPanel] = useState(false);
+  const [showAgendaAiModal, setShowAgendaAiModal] = useState(false);
   const [showSundayWizard, setShowSundayWizard] = useState(false);
   const [sundayStep, setSundayStep] = useState(1);
   const [showCierre, setShowCierre] = useState(false);
@@ -1677,6 +1681,14 @@ export default function App() {
       >
         <Zap className="w-3.5 h-3.5" aria-hidden="true" />
         <span>Plantilla S.O.P.</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => setShowAgendaAiModal(true)}
+        className="bg-indigo-600 hover:bg-indigo-500 text-white border border-indigo-500 font-semibold text-xs px-3 py-1.5 rounded-lg flex items-center gap-1.5 whitespace-nowrap cursor-pointer shadow-xs"
+      >
+        <Sparkles className="w-3.5 h-3.5 text-cyan-200" aria-hidden="true" />
+        <span>Rellenar con IA</span>
       </button>
     </div>
   );
@@ -3396,6 +3408,44 @@ export default function App() {
           }}
           onAssignTaskToDay={(t, d) => asignarTareaConBot(t, d)}
           onClose={() => setMiniInformeDia(null)}
+        />
+      )}
+
+      {showAgendaAiModal && (
+        <AgendaAiModal
+          selectedDia={uiState.selectedDia}
+          weekLabel={`Semana ${uiState.selectedWeekNum} (${currentIsoWeekKey})`}
+          fechasSemanaActiva={fechasSemanaActiva}
+          categorias={categorias}
+          currentHoursByCat={matrixAnalysis.currentByCat}
+          schedulesByDate={schedulesByDate}
+          contextoSop={buildAgendaSopContext({
+            selectedDia: uiState.selectedDia,
+            selectedYear: uiState.selectedYear,
+            selectedMonthIdx: uiState.selectedMonthIdx,
+            currentIsoWeekKey,
+            fechasSemanaActiva,
+            configSemana: configDiarioSemanaActiva,
+            enfoquesMatrix,
+            tasks,
+            rangosSemanaActiva,
+            clusterDiaActivo: dailyClusters[fechaDiaActivo.isoDate] || null,
+          })}
+          onApplySlots={(slots) => {
+            const nextSchedules = applyAgendaAiSlotsToSchedules(
+              schedulesByDate,
+              fechasSemanaActiva,
+              slots
+            );
+            setSchedulesByDate(nextSchedules);
+            void savePersistedSnapshot(
+              { ...buildSnapshot(), schedulesByDate: nextSchedules },
+              cloudUser?.uid || null
+            );
+            setShowAgendaAiModal(false);
+            showToast(`IA aplicó ${slots.length} ${slots.length === 1 ? 'bloque' : 'bloques'} en tu agenda`);
+          }}
+          onClose={() => setShowAgendaAiModal(false)}
         />
       )}
     </div>

@@ -1,0 +1,645 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Calendar,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Loader2,
+  RotateCcw,
+  Send,
+  Sparkles,
+  Wand2,
+  X,
+} from 'lucide-react';
+import { DIAS } from '../constants/catalogs';
+import type { Categoria, DiaNombre, FechaDiaInfo, SchedulesByDate } from '../types/sop';
+import {
+  buildAgendaAiPayload,
+  requestAgendaAiSuggestions,
+  type AgendaAiChatMessage,
+  type AgendaAiScope,
+  type AgendaAiSlot,
+  type AgendaAiSopContext,
+} from '../utils/agendaAi';
+
+interface AgendaAiModalProps {
+  selectedDia: DiaNombre;
+  weekLabel: string;
+  fechasSemanaActiva: Record<DiaNombre, FechaDiaInfo>;
+  categorias: Record<string, Categoria>;
+  currentHoursByCat: Record<string, number>;
+  schedulesByDate: SchedulesByDate;
+  contextoSop: AgendaAiSopContext;
+  onApplySlots: (slots: AgendaAiSlot[]) => void;
+  onClose: () => void;
+}
+
+function buildInitialGreeting(params: {
+  selectedDia: DiaNombre;
+  dayShortLabel: string;
+  freeHoursDay: number;
+  contextoSop: AgendaAiSopContext;
+}): AgendaAiChatMessage {
+  const details: string[] = [];
+  if (params.contextoSop.proyecto) {
+    details.push(`proyecto activo "${params.contextoSop.proyecto}"`);
+  }
+  if (params.contextoSop.objetivoSemana) {
+    details.push(`foco semanal "${params.contextoSop.objetivoSemana}"`);
+  }
+  const pendingCount = params.contextoSop.tareasPendientes?.length ?? 0;
+  if (pendingCount > 0) {
+    details.push(`${pendingCount} ${pendingCount === 1 ? 'tarea pendiente' : 'tareas pendientes'}`);
+  }
+  const rangeCount = params.contextoSop.rangosActivos?.length ?? 0;
+  if (rangeCount > 0) {
+    details.push(`${rangeCount} ${rangeCount === 1 ? 'sprint activo' : 'sprints activos'}`);
+  }
+
+  const contextLine =
+    details.length > 0
+      ? `Ya tengo en cuenta tu ${details.join(', ')} y veo ${params.freeHoursDay}h libres en ${params.selectedDia} (${params.dayShortLabel}).`
+      : `Veo ${params.freeHoursDay}h libres en ${params.selectedDia} (${params.dayShortLabel}).`;
+
+  return {
+    id: 'welcome',
+    role: 'assistant',
+    content: `Hola, soy tu copiloto de planificación de S.O.P. V6.\n\n${contextLine}\n\nCuéntame en qué estás trabajando o qué necesitas sacar adelante hoy (tus horarios fijos, nivel de energía o metas) y armamos juntos tu agenda paso a paso.`,
+    preguntasRapidas: [
+      'Te cuento en qué proyecto estoy trabajando hoy',
+      'Quiero organizar mi jornada laboral, estudio y descanso',
+      'Propón ya un borrador equilibrado para mis horas libres',
+    ],
+  };
+}
+
+export function AgendaAiModal({
+  selectedDia,
+  weekLabel,
+  fechasSemanaActiva,
+  categorias,
+  currentHoursByCat,
+  schedulesByDate,
+  contextoSop,
+  onApplySlots,
+  onClose,
+}: AgendaAiModalProps) {
+  const [scope, setScope] = useState<AgendaAiScope>('day');
+  const [onlyEmpty, setOnlyEmpty] = useState(true);
+  const [input, setInput] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const activeDayInfo = fechasSemanaActiva[selectedDia];
+
+  const occupiedCount = useMemo(() => {
+    const days: DiaNombre[] = scope === 'day' ? [selectedDia] : [...DIAS];
+    let count = 0;
+    for (const d of days) {
+      const iso = fechasSemanaActiva[d].isoDate;
+      const dayMap = schedulesByDate[iso];
+      if (!dayMap) continue;
+      for (let h = 0; h < 24; h++) {
+        const cell = dayMap[h];
+        if (cell?.categoria && cell.categoria !== 'Sin Asignar') count++;
+      }
+    }
+    return count;
+  }, [scope, selectedDia, fechasSemanaActiva, schedulesByDate]);
+
+  const totalHoursInScope = scope === 'day' ? 24 : 168;
+  const freeHoursInScope = Math.max(0, totalHoursInScope - occupiedCount);
+
+  const initialFreeDay = useMemo(() => {
+    const iso = fechasSemanaActiva[selectedDia].isoDate;
+    const dayMap = schedulesByDate[iso];
+    if (!dayMap) return 24;
+    let occ = 0;
+    for (let h = 0; h < 24; h++) {
+      if (dayMap[h]?.categoria && dayMap[h]?.categoria !== 'Sin Asignar') occ++;
+    }
+    return Math.max(0, 24 - occ);
+  }, [fechasSemanaActiva, selectedDia, schedulesByDate]);
+
+  const [messages, setMessages] = useState<AgendaAiChatMessage[]>(() => [
+    buildInitialGreeting({
+      selectedDia,
+      dayShortLabel: activeDayInfo.etiquetaCorta,
+      freeHoursDay: initialFreeDay,
+      contextoSop,
+    }),
+  ]);
+
+  // Selección de bloques por mensaje de propuesta (`messageId -> Set<'Dia|hora'>`)
+  const [selectedByMsg, setSelectedByMsg] = useState<Record<string, Set<string>>>({});
+  const [collapsedByMsg, setCollapsedByMsg] = useState<Record<string, boolean>>({});
+
+  const abortRef = useRef<AbortController | null>(null);
+  const scrollEndRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages, busy]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        abortRef.current?.abort();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      abortRef.current?.abort();
+    };
+  }, [onClose]);
+
+  const hasUserMessages = messages.some((m) => m.role === 'user');
+  const latestProposalMsg = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].bloques && messages[i].bloques!.length > 0) return messages[i];
+    }
+    return null;
+  }, [messages]);
+
+  const [lastForceProposal, setLastForceProposal] = useState(false);
+
+  const runHistoryRequest = async (history: AgendaAiChatMessage[], forceProposal: boolean) => {
+    setError(null);
+    setBusy(true);
+    setLastForceProposal(forceProposal);
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    const payload = buildAgendaAiPayload({
+      messages: history.map((m) => ({ role: m.role, content: m.content })),
+      scope,
+      onlyEmpty,
+      forceProposal,
+      selectedDia,
+      weekLabel,
+      fechasSemanaActiva,
+      categorias,
+      currentHoursByCat,
+      schedulesByDate,
+      contextoSop,
+    });
+
+    const res = await requestAgendaAiSuggestions(payload, controller.signal);
+    if (controller.signal.aborted) return;
+
+    setBusy(false);
+    if (!res.ok) {
+      setError(res.error || 'No se pudo conectar con el asistente de IA.');
+      return;
+    }
+
+    const bloques = res.bloques ?? [];
+    const assistantId = `a_${Date.now()}`;
+    const assistantMsg: AgendaAiChatMessage = {
+      id: assistantId,
+      role: 'assistant',
+      content: res.mensaje || res.resumen || 'Listo, revisa la propuesta.',
+      preguntasRapidas: res.preguntasRapidas,
+      bloques,
+      listoParaAplicar: res.listoParaAplicar,
+    };
+
+    setMessages((prev) => [...prev, assistantMsg]);
+    if (bloques.length > 0) {
+      setSelectedByMsg((prev) => ({
+        ...prev,
+        [assistantId]: new Set(bloques.map((b) => `${b.dia}|${b.hora}`)),
+      }));
+    }
+    setTimeout(() => inputRef.current?.focus(), 60);
+  };
+
+  const sendMessage = async (textOverride?: string, forceProposal = false) => {
+    if (busy) return;
+    const trimmed = (textOverride ?? input).trim();
+    if (!forceProposal && trimmed.length < 2) return;
+
+    const userText =
+      trimmed ||
+      `Con todo lo que hemos conversado, propón ya los bloques concretos para ${scope === 'day' ? selectedDia : 'toda la semana'}.`;
+
+    const userMsg: AgendaAiChatMessage = {
+      id: `u_${Date.now()}`,
+      role: 'user',
+      content: userText,
+    };
+
+    const nextHistory = [...messages, userMsg];
+    setMessages(nextHistory);
+    if (!textOverride) setInput('');
+    await runHistoryRequest(nextHistory, forceProposal);
+  };
+
+  const handleResetChat = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setBusy(false);
+    setError(null);
+    setInput('');
+    setSelectedByMsg({});
+    setCollapsedByMsg({});
+    setMessages([
+      buildInitialGreeting({
+        selectedDia,
+        dayShortLabel: activeDayInfo.etiquetaCorta,
+        freeHoursDay: initialFreeDay,
+        contextoSop,
+      }),
+    ]);
+  };
+
+  const toggleSlotSelection = (msgId: string, slotKey: string) => {
+    setSelectedByMsg((prev) => {
+      const current = new Set(prev[msgId] ?? []);
+      if (current.has(slotKey)) current.delete(slotKey);
+      else current.add(slotKey);
+      return { ...prev, [msgId]: current };
+    });
+  };
+
+  const setAllSlotsSelection = (msgId: string, slots: AgendaAiSlot[], selectAll: boolean) => {
+    setSelectedByMsg((prev) => ({
+      ...prev,
+      [msgId]: selectAll ? new Set(slots.map((s) => `${s.dia}|${s.hora}`)) : new Set(),
+    }));
+  };
+
+  const renderProposalBlock = (msg: AgendaAiChatMessage) => {
+    const slots = msg.bloques ?? [];
+    if (slots.length === 0) return null;
+
+    const selectedSet = selectedByMsg[msg.id] ?? new Set<string>();
+    const collapsed = Boolean(collapsedByMsg[msg.id]);
+
+    const byDay = new Map<DiaNombre, AgendaAiSlot[]>();
+    for (const s of slots) {
+      const list = byDay.get(s.dia) ?? [];
+      list.push(s);
+      byDay.set(s.dia, list);
+    }
+    const groups = DIAS.filter((d) => byDay.has(d)).map((d) => ({
+      dia: d,
+      info: fechasSemanaActiva[d],
+      slots: byDay.get(d)!,
+    }));
+
+    return (
+      <div className="mt-3 bg-white border border-indigo-200 rounded-xl overflow-hidden shadow-xs">
+        <div className="bg-indigo-50/90 px-3 py-2 flex flex-wrap items-center justify-between gap-2 border-b border-indigo-100">
+          <button
+            type="button"
+            onClick={() => setCollapsedByMsg((prev) => ({ ...prev, [msg.id]: !collapsed }))}
+            className="text-xs font-bold text-indigo-950 inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Calendar className="w-3.5 h-3.5 text-indigo-600" aria-hidden="true" />
+            <span>
+              Propuesta de agenda ({selectedSet.size}/{slots.length} bloques)
+            </span>
+            {collapsed ? (
+              <ChevronDown className="w-3.5 h-3.5 text-indigo-600" aria-hidden="true" />
+            ) : (
+              <ChevronUp className="w-3.5 h-3.5 text-indigo-600" aria-hidden="true" />
+            )}
+          </button>
+          <div className="flex items-center gap-2 text-[11px]">
+            <button
+              type="button"
+              onClick={() => setAllSlotsSelection(msg.id, slots, true)}
+              className="text-indigo-700 hover:underline font-semibold cursor-pointer"
+            >
+              Todos
+            </button>
+            <span className="text-indigo-200">|</span>
+            <button
+              type="button"
+              onClick={() => setAllSlotsSelection(msg.id, slots, false)}
+              className="text-slate-600 hover:underline font-semibold cursor-pointer"
+            >
+              Ninguno
+            </button>
+          </div>
+        </div>
+
+        {!collapsed && (
+          <div className="max-h-60 overflow-y-auto divide-y divide-slate-100">
+            {groups.map((group) => (
+              <div key={group.dia}>
+                <div className="bg-slate-50 px-3 py-1.5 text-[11px] font-bold text-slate-700 flex items-center justify-between">
+                  <span>
+                    {group.dia} · {group.info.etiquetaCorta}
+                  </span>
+                  <span className="font-mono-num text-slate-500">{group.slots.length}h</span>
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {group.slots.map((slot) => {
+                    const key = `${slot.dia}|${slot.hora}`;
+                    const checked = selectedSet.has(key);
+                    const catCfg = categorias[slot.categoria];
+                    return (
+                      <label
+                        key={key}
+                        className={`flex items-center gap-2.5 px-3 py-1.5 text-xs cursor-pointer transition-colors ${
+                          checked ? 'bg-white hover:bg-slate-50' : 'bg-slate-50/70 opacity-55'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleSlotSelection(msg.id, key)}
+                          className="rounded border-slate-300 shrink-0"
+                        />
+                        <span className="font-mono-num font-bold text-slate-700 w-11 shrink-0">
+                          {String(slot.hora).padStart(2, '0')}:00
+                        </span>
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: catCfg?.color || '#4f46e5' }}
+                          aria-hidden="true"
+                        />
+                        <span className="font-semibold text-slate-800 shrink-0 max-w-[125px] truncate">
+                          {slot.categoria}
+                        </span>
+                        <span className="text-slate-600 truncate flex-1">{slot.actividad}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="bg-slate-50 px-3 py-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[11px] text-slate-500">
+            ¿Quieres mover algo? Escríbelo abajo antes de aplicar.
+          </span>
+          <button
+            type="button"
+            disabled={selectedSet.size === 0}
+            onClick={() => {
+              const chosen = slots.filter((s) => selectedSet.has(`${s.dia}|${s.hora}`));
+              if (chosen.length > 0) onApplySlots(chosen);
+            }}
+            className="bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs px-3.5 py-1.5 rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shadow-xs"
+          >
+            <Check className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Aplicar {selectedSet.size} bloques a mi agenda</span>
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-2.5 sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="agenda-ai-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          abortRef.current?.abort();
+          onClose();
+        }
+      }}
+    >
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl h-[88vh] max-h-[760px] flex flex-col overflow-hidden">
+        {/* Encabezado oscuro coherente con S.O.P. V6 */}
+        <div className="bg-slate-900 text-white px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-indigo-600 flex items-center justify-center shrink-0">
+              <Sparkles className="w-4 h-4 text-white" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <h2 id="agenda-ai-title" className="text-sm font-bold text-white truncate">
+                Copiloto IA de Agenda · S.O.P. V6
+              </h2>
+              <p className="text-[11px] text-slate-400 truncate">
+                Conversa sobre lo que estás haciendo para diseñar tu horario a medida
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleResetChat}
+              title="Reiniciar conversación"
+              className="text-xs font-semibold text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Nueva charla</span>
+            </button>
+            <button
+              type="button"
+              aria-label="Cerrar asistente de IA"
+              onClick={() => {
+                abortRef.current?.abort();
+                onClose();
+              }}
+              className="text-slate-400 hover:text-white p-1.5 rounded-lg hover:bg-slate-800 cursor-pointer"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+
+        {/* Barra compacta de alcance y contexto S.O.P. */}
+        <div className="bg-slate-50 border-b border-slate-200 px-4 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setScope('day')}
+              className={`px-2.5 py-1 rounded-lg font-semibold transition-colors cursor-pointer disabled:opacity-60 ${
+                scope === 'day'
+                  ? 'bg-indigo-600 text-white'
+                  : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              Solo {selectedDia}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setScope('week')}
+              className={`px-2.5 py-1 rounded-lg font-semibold transition-colors cursor-pointer disabled:opacity-60 ${
+                scope === 'week'
+                  ? 'bg-indigo-600 text-white'
+                  : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              Semana (7 días)
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="inline-flex items-center gap-1.5 font-semibold text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={onlyEmpty}
+                disabled={busy}
+                onChange={(e) => setOnlyEmpty(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              <span>Solo huecos vacíos</span>
+            </label>
+            <span className="text-[11px] font-mono-num text-slate-500">
+              {freeHoursInScope}h libres
+            </span>
+          </div>
+        </div>
+
+        {/* Hilo de conversación multi-turno */}
+        <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-4 space-y-3.5 bg-white">
+          {messages.map((msg, idx) => {
+            const isUser = msg.role === 'user';
+            const isLatestAssistant = !isUser && idx === messages.length - 1;
+            return (
+              <div
+                key={msg.id}
+                className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
+              >
+                <div
+                  className={`max-w-[92%] sm:max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
+                    isUser
+                      ? 'bg-indigo-600 text-white rounded-br-sm'
+                      : 'bg-slate-50 border border-slate-200 text-slate-800 rounded-bl-sm w-full'
+                  }`}
+                >
+                  <p className="whitespace-pre-line">{msg.content}</p>
+                  {!isUser && renderProposalBlock(msg)}
+                </div>
+
+                {/* Respuestas rápidas contextuales del último mensaje del asistente */}
+                {isLatestAssistant &&
+                  !busy &&
+                  msg.preguntasRapidas &&
+                  msg.preguntasRapidas.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 mt-2 max-w-[95%]">
+                      {msg.preguntasRapidas.map((chip, cIdx) => (
+                        <button
+                          key={cIdx}
+                          type="button"
+                          onClick={() => void sendMessage(chip)}
+                          className="text-xs font-medium text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-xl px-3 py-1.5 text-left transition-colors cursor-pointer"
+                        >
+                          {chip}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+              </div>
+            );
+          })}
+
+          {busy && (
+            <div className="flex items-start">
+              <div
+                role="status"
+                aria-live="polite"
+                className="bg-slate-50 border border-slate-200 rounded-2xl rounded-bl-sm px-4 py-3 text-xs text-slate-600 flex items-center gap-2.5"
+              >
+                <Loader2 className="w-4 h-4 animate-spin text-indigo-600 shrink-0" aria-hidden="true" />
+                <span>Analizando tu contexto y preparando respuesta…</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    abortRef.current?.abort();
+                    setBusy(false);
+                  }}
+                  className="ml-2 text-rose-600 hover:underline font-semibold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          )}
+
+          {error && !busy && (
+            <div
+              role="alert"
+              className="bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-xl p-3 leading-relaxed flex flex-wrap items-center justify-between gap-2"
+            >
+              <span className="flex-1 min-w-[200px]">{error}</span>
+              {hasUserMessages && (
+                <button
+                  type="button"
+                  onClick={() => void runHistoryRequest(messages, lastForceProposal)}
+                  className="bg-rose-700 hover:bg-rose-600 text-white font-semibold text-[11px] px-2.5 py-1 rounded-lg cursor-pointer shrink-0"
+                >
+                  Reintentar
+                </button>
+              )}
+            </div>
+          )}
+
+          <div ref={scrollEndRef} />
+        </div>
+
+        {/* Compositor inferior */}
+        <div className="bg-slate-50 border-t border-slate-200 px-4 sm:px-5 py-3 space-y-2 shrink-0">
+          {hasUserMessages && !latestProposalMsg && !busy && (
+            <div className="flex items-center justify-between gap-2 bg-indigo-50/80 border border-indigo-200/80 rounded-xl px-3 py-1.5">
+              <span className="text-[11px] text-indigo-900">
+                ¿Ya compartiste lo necesario? Puedo armar el borrador de horarios ahora.
+              </span>
+              <button
+                type="button"
+                onClick={() => void sendMessage(undefined, true)}
+                className="text-[11px] font-bold bg-indigo-600 hover:bg-indigo-500 text-white px-2.5 py-1 rounded-lg inline-flex items-center gap-1 whitespace-nowrap cursor-pointer shrink-0"
+              >
+                <Wand2 className="w-3 h-3" aria-hidden="true" />
+                <span>Proponer horarios ya</span>
+              </button>
+            </div>
+          )}
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void sendMessage();
+            }}
+            className="flex items-end gap-2"
+          >
+            <textarea
+              ref={inputRef}
+              rows={2}
+              maxLength={1500}
+              disabled={busy}
+              aria-label="Escribe a tu copiloto de agenda"
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  void sendMessage();
+                }
+              }}
+              placeholder="Cuéntame qué estás haciendo, qué compromisos fijos tienes o pide ajustes a la propuesta…"
+              className="flex-1 resize-none rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-indigo-500 disabled:bg-slate-100"
+            />
+            <button
+              type="submit"
+              disabled={busy || input.trim().length < 2}
+              aria-label="Enviar mensaje"
+              className="bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs px-4 py-3 rounded-xl inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0 shadow-xs"
+            >
+              <Send className="w-4 h-4" aria-hidden="true" />
+              <span className="hidden sm:inline">Enviar</span>
+            </button>
+          </form>
+        </div>
+      </div>
+    </div>
+  );
+}

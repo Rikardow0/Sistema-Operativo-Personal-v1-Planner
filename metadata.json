@@ -2,5 +2,5 @@
   "name": "S.O.P. V6 — Sistema Operativo Personal",
   "description": "Sistema Operativo Personal con agenda 24h por fechas ISO, tablero doble de cumplimiento, clúster de 9 espacios, rangos de tiempo, diario con pizarra, finanzas y respaldo en IndexedDB, Excel y nube.",
   "requestFramePermissions": [],
-  "majorCapabilities": []
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
