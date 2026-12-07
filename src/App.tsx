@@ -111,12 +111,17 @@ import {
   savePersistedUiState,
 } from './utils/storage';
 import {
+  cancelInFlightGoogleSignIn,
   deleteSnapshotFromFirestore,
   formatCloudErrorForUi,
+  getRecommendedGoogleAuthMethod,
   getSavedAuthPreference,
+  hasPendingRedirectAuth,
   isFirebaseConfigured,
   loadSnapshotFromFirestore,
+  resolvePendingRedirectAuth,
   saveSnapshotToFirestore,
+  selectHydrationSource,
   setSavedAuthPreference,
   signInCloudWithGoogle,
   signOutCloud,
@@ -125,9 +130,11 @@ import {
   updateUserProfile,
   type CloudProfile,
   type CloudUser,
+  type GoogleAuthMethod,
 } from './utils/cloudSync';
 import { exportarExcelCompleto } from './utils/excelExport';
 
+import { AuthGate, AuthLoadingScreen } from './components/AuthGate';
 import { BotMatrixView } from './components/BotMatrixView';
 import { DiaryView } from './components/DiaryView';
 import { DualBoardView } from './components/DualBoardView';
@@ -241,13 +248,17 @@ export default function App() {
 
   // Firebase Auth + Perfil único en la nube por cuenta de Google
   const [authReady, setAuthReady] = useState(false);
+  const [resolvingRedirect, setResolvingRedirect] = useState<boolean>(() => hasPendingRedirectAuth());
   const [cloudUser, setCloudUser] = useState<CloudUser | null>(null);
+  const cloudUserRef = useRef<CloudUser | null>(null);
   const [cloudProfile, setCloudProfile] = useState<CloudProfile | null>(null);
   const [cloudHydrated, setCloudHydrated] = useState(false);
   const [cloudSyncStatus, setCloudSyncStatus] = useState<string>('Modo local (navegador)');
   const [cloudAuthBusy, setCloudAuthBusy] = useState(false);
   const [authStepLabel, setAuthStepLabel] = useState<string>('');
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authSuggestRedirect, setAuthSuggestRedirect] = useState(false);
+  const [hasLocalBrowserData, setHasLocalBrowserData] = useState(false);
   const [guestMode, setGuestMode] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const isAutostart = new URLSearchParams(window.location.search).get('autostart') === '1';
@@ -325,9 +336,30 @@ export default function App() {
     setIngresos([]);
   }, []);
 
-  // 1. Suscripción a Firebase Auth (perfiles únicos por cuenta de Google)
+  // 1. Suscripción a Firebase Auth + resolución de regreso tras redirect en la misma pestaña
   useEffect(() => {
+    let active = true;
+    resolvePendingRedirectAuth()
+      .then((res) => {
+        if (!active || !res) return;
+        if (res.ok && res.user) {
+          setAuthError(null);
+          setAuthSuggestRedirect(false);
+          setGuestMode(false);
+          setCloudUser((prev) => (prev?.uid === res.user!.uid ? prev : res.user!));
+          showToast(`Sesión verificada: ${res.user.displayName || res.user.email || 'Google'}`);
+        } else if (!res.ok && res.error) {
+          setAuthError(res.error);
+          setAuthSuggestRedirect(Boolean(res.suggestRedirect));
+        }
+      })
+      .finally(() => {
+        if (active) setResolvingRedirect(false);
+      });
+
     const unsub = subscribeToCloudAuth((user, ready) => {
+      if (!active) return;
+      cloudUserRef.current = user;
       setCloudUser((prev) => {
         if (prev?.uid === user?.uid && prev?.email === user?.email) return prev;
         return user;
@@ -338,41 +370,94 @@ export default function App() {
         setCloudHydrated(false);
         setCloudSyncStatus('Modo local (navegador)');
       } else {
+        setCloudAuthBusy(false);
+        setAuthStepLabel('');
         setAuthError(null);
+        setAuthSuggestRedirect(false);
         setGuestMode(false);
         setSavedAuthPreference(null);
         setCloudSyncStatus('Verificando cuenta y cargando datos…');
       }
     });
-    return unsub;
+
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [showToast]);
+
+  // Detectar si existen datos guardados localmente en este navegador para avisar en la pantalla de acceso
+  useEffect(() => {
+    if (cloudUser) return;
+    let active = true;
+    loadPersistedSnapshot(null).then((res) => {
+      if (!active) return;
+      setHasLocalBrowserData(Boolean(res.data?.cicloConfig));
+    });
+    return () => {
+      active = false;
+    };
+  }, [cloudUser, guestMode, cicloConfig]);
+
+  // Métodos centralizados de autenticación con Google (SÍNCRONO antes de cualquier await) y acceso local
+  const handleGoogleSignIn = useCallback(
+    (method?: GoogleAuthMethod) => {
+      if (cloudAuthBusy) return;
+      const resolvedMethod = method ?? getRecommendedGoogleAuthMethod();
+
+      // CRÍTICO: llamar a signInCloudWithGoogle en la primera línea síncrona del clic
+      // para preservar la activación de usuario del navegador y evitar bloqueos de ventana emergente.
+      const signInRequest = signInCloudWithGoogle(resolvedMethod);
+
+      setAuthError(null);
+      setAuthSuggestRedirect(false);
+      setCloudAuthBusy(true);
+      setAuthStepLabel(
+        resolvedMethod === 'redirect'
+          ? 'Redirigiendo a Google en esta misma pestaña…'
+          : 'Esperando confirmación en la ventana de Google…'
+      );
+
+      void signInRequest.then((res) => {
+        if (res.redirecting) {
+          return;
+        }
+        setCloudAuthBusy(false);
+        setAuthStepLabel('');
+        // Si onAuthStateChanged ya confirmó la sesión antes de que cerrara la ventana, no mostramos error tardío
+        if (cloudUserRef.current && (!res.ok || !res.user)) {
+          return;
+        }
+        if (!res.ok || !res.user) {
+          const msg = res.error || 'No se pudo iniciar sesión con Google.';
+          setAuthError(msg);
+          setAuthSuggestRedirect(Boolean(res.suggestRedirect));
+          if (guestMode || cicloConfig) showToast(msg);
+          return;
+        }
+        cloudUserRef.current = res.user;
+        setGuestMode(false);
+        setCloudUser((prev) => (prev?.uid === res.user!.uid ? prev : res.user!));
+        showToast(`Sesión verificada: ${res.user.displayName || res.user.email || 'Google'}`);
+      });
+    },
+    [cloudAuthBusy, guestMode, cicloConfig, showToast]
+  );
+
+  const handleCancelAuth = useCallback(() => {
+    cancelInFlightGoogleSignIn();
+    setCloudAuthBusy(false);
+    setAuthStepLabel('');
+    setAuthError(null);
+    setAuthSuggestRedirect(false);
   }, []);
 
-  // Métodos centralizados de autenticación con Google y acceso en navegador
-  const handleGoogleSignIn = useCallback(async () => {
-    if (cloudAuthBusy) return;
-    setAuthError(null);
-    setCloudAuthBusy(true);
-    setAuthStepLabel('Esperando confirmación en la ventana emergente de Google…');
-    try {
-      const res = await signInCloudWithGoogle();
-      if (!res.ok || !res.user) {
-        const msg = res.error || 'No se pudo iniciar sesión con Google.';
-        setAuthError(msg);
-        if (guestMode || cicloConfig) showToast(msg);
-        return;
-      }
-      setAuthStepLabel(`Cuenta verificada (${res.user.email || 'Google'}). Cargando tus datos…`);
-      setGuestMode(false);
-      setCloudUser((prev) => (prev?.uid === res.user!.uid ? prev : res.user!));
-      showToast(`Sesión verificada: ${res.user.displayName || res.user.email || 'Google'}`);
-    } finally {
-      setCloudAuthBusy(false);
-      setAuthStepLabel('');
-    }
-  }, [cloudAuthBusy, guestMode, cicloConfig, showToast]);
-
   const handleContinueLocal = useCallback(() => {
+    cancelInFlightGoogleSignIn();
+    setCloudAuthBusy(false);
+    setAuthStepLabel('');
     setAuthError(null);
+    setAuthSuggestRedirect(false);
     setSavedAuthPreference('local');
     setGuestMode(true);
   }, []);
@@ -382,21 +467,18 @@ export default function App() {
     setCloudUser(null);
     setCloudProfile(null);
     setCloudHydrated(false);
+    setCloudAuthBusy(false);
+    setAuthStepLabel('');
     setGuestMode(false);
     setAuthError(null);
+    setAuthSuggestRedirect(false);
     resetEstadoEnMemoria();
     showToast('Sesión cerrada. Elige una cuenta o continúa en el navegador.');
   }, [resetEstadoEnMemoria, showToast]);
 
-  const handleOpenAuthGate = useCallback(() => {
-    setSavedAuthPreference(null);
-    setGuestMode(false);
-    setAuthError(null);
-  }, []);
-
   // 2. Hidratación aislada por cuenta (UID de Google o modo local/navegador)
   useEffect(() => {
-    if (!authReady) return;
+    if (!authReady || resolvingRedirect) return;
     if (isFirebaseConfigured() && !cloudUser && !guestMode) {
       setHydrated(true);
       return;
@@ -419,10 +501,9 @@ export default function App() {
         if (persisted.error) setStorageError(persisted.error);
         if (savedUi) setUiState((prev) => ({ ...prev, ...savedUi }));
 
-        let loadedAny = false;
+        const hasUidLocalCiclo = Boolean(persisted.data?.cicloConfig);
         if (persisted.data) {
           aplicarSnapshot(persisted.data);
-          loadedAny = Boolean(persisted.data.cicloConfig);
           if (persisted.migratedFromLocalStorage) {
             showToast('Datos migrados de localStorage a IndexedDB (formato ISO)');
           }
@@ -431,38 +512,41 @@ export default function App() {
         if (cloudUser) {
           setCloudSyncStatus('Verificando perfil y cargando datos desde la nube…');
           try {
-            const res = await loadSnapshotFromFirestore(cloudUser);
+            const [res, guestBrowser] = await Promise.all([
+              loadSnapshotFromFirestore(cloudUser),
+              hasUidLocalCiclo ? Promise.resolve(null) : loadPersistedSnapshot(null),
+            ]);
             if (!active) return;
             if (res.profile) {
               setCloudProfile(res.profile);
               setSetupYearInput(res.profile.anioBase);
             }
 
-            if (res.ok && res.raw) {
-              const validated = validarSnapshotImportado(res.raw);
-              if (validated.ok) {
-                aplicarSnapshot(validated.data);
-                loadedAny = Boolean(validated.data.cicloConfig);
-                void savePersistedSnapshot(validated.data as SopSnapshot, cloudUser.uid);
-                setCloudSyncStatus('Perfil sincronizado en la nube');
-                showToast(`Datos cargados: ${res.profile?.displayName || cloudUser.email || 'Google'}`);
-              } else {
-                setCloudSyncStatus('Perfil conectado · listo para guardar');
-              }
-            } else if (!loadedAny) {
-              // Si la cuenta Google es nueva pero hay datos guardados en modo local del navegador, los vinculamos sin perder nada
-              const localBrowser = await loadPersistedSnapshot(null);
-              if (!active) return;
-              if (localBrowser.data && localBrowser.data.cicloConfig) {
-                aplicarSnapshot(localBrowser.data);
-                loadedAny = true;
-                setCloudSyncStatus('Vinculando tus datos locales con la nube…');
-                showToast('Tus datos locales se vincularon a tu cuenta de Google');
-              } else {
-                setCloudSyncStatus('Cuenta verificada · crea tu ciclo para guardar en la nube');
-              }
-            } else {
+            const validatedCloud =
+              res.ok && res.raw ? validarSnapshotImportado(res.raw) : { ok: false as const, error: '' };
+            const hasValidCloudSnapshot = Boolean(validatedCloud.ok && validatedCloud.data.cicloConfig);
+            const hasGuestLocalCiclo = Boolean(guestBrowser?.data?.cicloConfig);
+
+            const decision = selectHydrationSource({
+              hasValidCloudSnapshot,
+              hasUidLocalCiclo,
+              hasGuestLocalCiclo,
+            });
+
+            if (decision.source === 'cloud' && validatedCloud.ok) {
+              aplicarSnapshot(validatedCloud.data);
+              void savePersistedSnapshot(validatedCloud.data as SopSnapshot, cloudUser.uid);
+              setCloudSyncStatus('Perfil sincronizado en la nube');
+              showToast(`Datos cargados: ${res.profile?.displayName || cloudUser.email || 'Google'}`);
+            } else if (decision.source === 'uid_local') {
               setCloudSyncStatus('Cuenta verificada · sincronizando respaldo local');
+            } else if (decision.source === 'migrate_guest_local' && guestBrowser?.data) {
+              aplicarSnapshot(guestBrowser.data);
+              void savePersistedSnapshot(guestBrowser.data as SopSnapshot, cloudUser.uid);
+              setCloudSyncStatus('Vinculando tus datos locales con la nube…');
+              showToast('Tus datos locales se vincularon automáticamente a tu cuenta de Google');
+            } else {
+              setCloudSyncStatus('Cuenta verificada · crea tu ciclo para guardar en la nube');
             }
           } catch (err) {
             if (!active) return;
@@ -471,7 +555,7 @@ export default function App() {
             if (active) setCloudHydrated(true);
           }
         } else if (
-          !loadedAny &&
+          !hasUidLocalCiclo &&
           typeof window !== 'undefined' &&
           new URLSearchParams(window.location.search).get('autostart') === '1'
         ) {
@@ -486,7 +570,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [authReady, cloudUser, guestMode, aplicarSnapshot, resetEstadoEnMemoria, showToast]);
+  }, [authReady, resolvingRedirect, cloudUser, guestMode, aplicarSnapshot, resetEstadoEnMemoria, showToast]);
 
   const buildSnapshot = useCallback((): SopSnapshot => {
     return {
@@ -547,6 +631,20 @@ export default function App() {
     finanzas,
     ingresos,
   ]);
+
+  const handleOpenAuthGate = useCallback(() => {
+    cancelInFlightGoogleSignIn();
+    if (cicloConfig && !cloudUser) {
+      void savePersistedSnapshot(buildSnapshot(), null);
+      setHasLocalBrowserData(true);
+    }
+    setCloudAuthBusy(false);
+    setAuthStepLabel('');
+    setSavedAuthPreference(null);
+    setGuestMode(false);
+    setAuthError(null);
+    setAuthSuggestRedirect(false);
+  }, [cicloConfig, cloudUser, buildSnapshot]);
 
   // Persistencia debounced en IndexedDB (aislada por UID) + Firestore autenticado + Drive Bridge opcional
   useEffect(() => {
@@ -1344,92 +1442,35 @@ export default function App() {
   // =========================================================================
   // PANTALLA DE CARGA, INICIO DE SESIÓN ÚNICO (GOOGLE) E INICIALIZACIÓN DE CICLO
   // =========================================================================
-  if (!authReady || !hydrated) {
+  if (!authReady || resolvingRedirect || !hydrated) {
     return (
-      <main className="min-h-screen bg-slate-950 text-slate-200 flex items-center justify-center p-6">
-        <div className="max-w-sm w-full text-center space-y-3">
-          <div className="w-10 h-10 rounded-xl bg-indigo-600/20 border border-indigo-500/40 text-indigo-300 flex items-center justify-center mx-auto">
-            <Compass className="w-5 h-5 animate-spin" aria-hidden="true" />
-          </div>
-          <p className="text-sm font-semibold text-white">
-            {cloudUser
-              ? `Cuenta verificada (${cloudUser.email || 'Google'})`
-              : 'Cargando S.O.P. V6…'}
-          </p>
-          <p className="text-xs text-slate-400">
-            {cloudUser ? cloudSyncStatus : 'Verificando sesión guardada…'}
-          </p>
-        </div>
-      </main>
+      <AuthLoadingScreen
+        cloudUser={cloudUser}
+        statusLabel={
+          resolvingRedirect
+            ? 'Completando verificación de tu cuenta de Google…'
+            : cloudUser
+              ? cloudSyncStatus
+              : 'Verificando sesión guardada…'
+        }
+        onFallbackLocal={!cloudUser ? handleContinueLocal : undefined}
+      />
     );
   }
 
-  // Gate de cuenta única con Google + opción clara de continuar sin cuenta en el navegador
+  // Gate de cuenta única con Google (misma pestaña sin popup en navegador directo + popup síncrono en iframe)
   if (isFirebaseConfigured() && !cloudUser && !guestMode) {
     return (
-      <main className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-4">
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-7 shadow-2xl animate-zoom-in space-y-5">
-          <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-xl bg-indigo-600 flex items-center justify-center shrink-0">
-              <Compass className="w-6 h-6 text-white" aria-hidden="true" />
-            </div>
-            <div>
-              <h1 className="text-xl font-bold text-white">S.O.P. V6</h1>
-              <p className="text-xs text-slate-400">Elige cómo guardar tu Sistema Operativo Personal</p>
-            </div>
-          </div>
-
-          <p className="text-sm text-slate-300 leading-relaxed">
-            Inicia sesión con tu correo de <strong className="text-white">Google</strong> para sincronizar tu horario 24h, tablero doble, clúster de habilidad y diario entre PC y móvil, o continúa sin cuenta guardando todo en este navegador.
-          </p>
-
-          {authStepLabel && (
-            <div
-              role="status"
-              aria-live="polite"
-              className="bg-indigo-950/70 border border-indigo-500/40 text-indigo-200 text-xs rounded-xl p-3 leading-relaxed"
-            >
-              {authStepLabel}
-            </div>
-          )}
-
-          {authError && (
-            <div
-              role="alert"
-              className="bg-rose-950/70 border border-rose-500/40 text-rose-200 text-xs rounded-xl p-3 leading-relaxed"
-            >
-              {authError}
-            </div>
-          )}
-
-          <div className="space-y-2.5">
-            <button
-              type="button"
-              disabled={cloudAuthBusy}
-              onClick={() => void handleGoogleSignIn()}
-              className="w-full bg-white hover:bg-slate-100 text-slate-950 font-bold text-sm py-3.5 px-4 rounded-xl transition-colors flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 shadow-lg"
-            >
-              <LogIn className="w-4 h-4" aria-hidden="true" />
-              <span>
-                {cloudAuthBusy ? 'Verificando en ventana de Google…' : 'Ingresar con mi cuenta de Google'}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              disabled={cloudAuthBusy}
-              onClick={handleContinueLocal}
-              className="w-full bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-semibold text-sm py-3 px-4 rounded-xl transition-colors cursor-pointer disabled:opacity-60"
-            >
-              Continuar sin cuenta (guardar en este navegador)
-            </button>
-          </div>
-
-          <p className="text-[11px] text-slate-400 text-center leading-relaxed">
-            En modo sin cuenta tus datos quedan guardados localmente en IndexedDB y puedes enlazar tu cuenta de Google en cualquier momento sin perderlos.
-          </p>
-        </div>
-      </main>
+      <AuthGate
+        cloudAuthBusy={cloudAuthBusy}
+        authStepLabel={authStepLabel}
+        authError={authError}
+        authSuggestRedirect={authSuggestRedirect}
+        hasLocalBrowserData={hasLocalBrowserData}
+        onSignInGoogle={handleGoogleSignIn}
+        onCancelAuth={handleCancelAuth}
+        onContinueLocal={handleContinueLocal}
+      />
     );
   }
 
@@ -1459,8 +1500,13 @@ export default function App() {
             onSubmit={(e) => {
               e.preventDefault();
               const y = Math.max(2020, Math.min(2100, Math.trunc(Number(setupYearInput) || new Date().getFullYear())));
-              setCicloConfig({ anioBase: y });
+              const nextCiclo = { anioBase: y };
+              setCicloConfig(nextCiclo);
               updateUi({ selectedYear: String(y) });
+              // Guardar de inmediato en IndexedDB para evitar pérdida si se recarga antes del debounce
+              const immediateSnap: SopSnapshot = { ...buildSnapshot(), cicloConfig: nextCiclo };
+              void savePersistedSnapshot(immediateSnap, cloudUser?.uid || null);
+              if (!cloudUser) setHasLocalBrowserData(true);
             }}
             className="space-y-4"
           >
@@ -1506,15 +1552,34 @@ export default function App() {
                   <p className="text-[11px] text-slate-400 text-center">
                     ¿Ya tienes un perfil o quieres guardar tus datos en la nube?
                   </p>
-                  <button
-                    type="button"
-                    disabled={cloudAuthBusy}
-                    onClick={() => void handleGoogleSignIn()}
-                    className="w-full bg-white hover:bg-slate-100 text-slate-900 font-semibold text-sm py-2.5 rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-                  >
-                    <LogIn className="w-4 h-4" aria-hidden="true" />
-                    <span>{cloudAuthBusy ? 'Verificando en Google…' : 'Entrar con Google (Perfil en la Nube)'}</span>
-                  </button>
+                  {authError && !cloudAuthBusy && (
+                    <div
+                      role="alert"
+                      className="bg-rose-950/70 border border-rose-500/40 text-rose-200 text-xs rounded-xl p-2.5 leading-relaxed"
+                    >
+                      {authError}
+                    </div>
+                  )}
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={cloudAuthBusy}
+                      onClick={() => handleGoogleSignIn()}
+                      className="flex-1 bg-white hover:bg-slate-100 text-slate-900 font-semibold text-sm py-2.5 rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                    >
+                      <LogIn className="w-4 h-4" aria-hidden="true" />
+                      <span>{cloudAuthBusy ? 'Verificando en Google…' : 'Entrar con Google (Perfil en la Nube)'}</span>
+                    </button>
+                    {cloudAuthBusy && (
+                      <button
+                        type="button"
+                        onClick={handleCancelAuth}
+                        className="bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold px-3 py-2.5 rounded-xl cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                    )}
+                  </div>
                 </>
               )}
             </div>
@@ -2325,7 +2390,9 @@ export default function App() {
           cloudSyncStatus={cloudSyncStatus}
           cloudAuthBusy={cloudAuthBusy}
           authError={authError}
-          onCloudSignIn={() => void handleGoogleSignIn()}
+          authSuggestRedirect={authSuggestRedirect}
+          onCloudSignIn={handleGoogleSignIn}
+          onCancelAuth={handleCancelAuth}
           onCloudSignOut={() => void handleSignOut()}
           onOpenAuthGate={handleOpenAuthGate}
           onCloudPushNow={async () => {
@@ -2509,7 +2576,7 @@ export default function App() {
                 <button
                   type="button"
                   disabled={cloudAuthBusy}
-                  onClick={() => void handleGoogleSignIn()}
+                  onClick={() => handleGoogleSignIn()}
                   className="border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-semibold px-2.5 py-2 rounded-lg whitespace-nowrap flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
                   <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
@@ -2874,7 +2941,7 @@ export default function App() {
                             if (cloudUser) {
                               updateUi({ mainTab: 'herramientas', toolsSubTab: 'respaldo' });
                             } else {
-                              void handleGoogleSignIn();
+                              handleGoogleSignIn();
                             }
                           }}
                           className={`text-xs font-semibold px-2 py-1 rounded-md inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 ${

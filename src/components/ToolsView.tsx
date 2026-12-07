@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Cloud, Coins, Newspaper, Paintbrush, ShieldCheck, LogOut, LogIn } from 'lucide-react';
+import { Cloud, Coins, Newspaper, Paintbrush, ShieldCheck, LogOut, LogIn, X } from 'lucide-react';
 import { BTN, CARD, INP, MESES } from '../constants/catalogs';
 import type {
   Categoria,
@@ -11,8 +11,8 @@ import type {
   NewsConfig,
   ToolsSubTab,
 } from '../types/sop';
-import type { CloudProfile, CloudUser } from '../utils/cloudSync';
-import { isFirebaseConfigured } from '../utils/cloudSync';
+import type { CloudProfile, CloudUser, GoogleAuthMethod } from '../utils/cloudSync';
+import { getRecommendedGoogleAuthMethod, isEmbeddedIframe, isFirebaseConfigured } from '../utils/cloudSync';
 
 interface ToolsViewProps {
   activeTab: ToolsSubTab;
@@ -43,7 +43,9 @@ interface ToolsViewProps {
   cloudSyncStatus: string;
   cloudAuthBusy?: boolean;
   authError?: string | null;
-  onCloudSignIn: () => void;
+  authSuggestRedirect?: boolean;
+  onCloudSignIn: (method?: GoogleAuthMethod) => void;
+  onCancelAuth?: () => void;
   onCloudSignOut: () => void;
   onOpenAuthGate?: () => void;
   onCloudPull: () => void;
@@ -684,25 +686,57 @@ export function ToolsView(props: ToolsViewProps) {
                 {props.authError && (
                   <div
                     role="alert"
-                    className="text-xs font-medium text-rose-800 bg-rose-50 border border-rose-200 rounded-xl p-2.5"
+                    className="text-xs font-medium text-rose-800 bg-rose-50 border border-rose-200 rounded-xl p-2.5 space-y-2"
                   >
-                    {props.authError}
+                    <p>{props.authError}</p>
+                    {props.authSuggestRedirect && !isEmbeddedIframe() && (
+                      <button
+                        type="button"
+                        onClick={() => props.onCloudSignIn('redirect')}
+                        className="bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg cursor-pointer"
+                      >
+                        Ingresar en esta pestaña (sin ventana emergente)
+                      </button>
+                    )}
                   </div>
                 )}
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     disabled={props.cloudAuthBusy}
-                    onClick={props.onCloudSignIn}
+                    onClick={() => props.onCloudSignIn(getRecommendedGoogleAuthMethod())}
                     className={`${BTN} flex items-center gap-1.5 disabled:opacity-60`}
                   >
                     <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>
                       {props.cloudAuthBusy
-                        ? 'Esperando ventana de Google…'
-                        : 'Iniciar sesión con Google (Perfil en la Nube)'}
+                        ? 'Verificando con Google…'
+                        : 'Vincular cuenta de Google (Nube)'}
                     </span>
                   </button>
+                  {!isEmbeddedIframe() && !props.cloudAuthBusy && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        props.onCloudSignIn(getRecommendedGoogleAuthMethod() === 'popup' ? 'redirect' : 'popup')
+                      }
+                      className="text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 px-3 py-2 rounded-lg cursor-pointer"
+                    >
+                      {getRecommendedGoogleAuthMethod() === 'popup'
+                        ? 'En esta pestaña (sin ventana)'
+                        : 'Usar ventana rápida'}
+                    </button>
+                  )}
+                  {props.cloudAuthBusy && props.onCancelAuth && (
+                    <button
+                      type="button"
+                      onClick={props.onCancelAuth}
+                      className="text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Cancelar</span>
+                    </button>
+                  )}
                   {props.onOpenAuthGate && (
                     <button
                       type="button"

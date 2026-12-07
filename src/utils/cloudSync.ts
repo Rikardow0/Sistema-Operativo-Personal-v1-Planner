@@ -1,12 +1,15 @@
 import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
 import {
   browserLocalPersistence,
+  browserPopupRedirectResolver,
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
+  indexedDBLocalPersistence,
+  initializeAuth,
   onAuthStateChanged,
-  setPersistence,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type Auth,
   type User,
@@ -71,19 +74,30 @@ export interface AuthErrorClassification {
   code: string;
   message: string;
   suggestLocalMode: boolean;
+  suggestRedirect: boolean;
 }
 
 export interface GoogleSignInResult {
   ok: boolean;
   user?: CloudUser;
+  redirecting?: boolean;
   code?: string;
   error?: string;
   suggestLocalMode?: boolean;
+  suggestRedirect?: boolean;
 }
 
+export type GoogleAuthMethod = 'popup' | 'redirect';
 export type AuthPreference = 'local' | null;
 
+export type HydrationDecision =
+  | { source: 'cloud'; shouldCacheUidLocal: true; shouldSyncToCloud: false }
+  | { source: 'uid_local'; shouldCacheUidLocal: false; shouldSyncToCloud: true }
+  | { source: 'migrate_guest_local'; shouldCacheUidLocal: true; shouldSyncToCloud: true }
+  | { source: 'empty_new_cloud'; shouldCacheUidLocal: false; shouldSyncToCloud: false };
+
 const AUTH_PREF_KEY = 'sop_v6_auth_mode';
+const REDIRECT_PENDING_KEY = 'sop_v6_google_redirect_pending';
 
 interface FirebaseRuntime {
   app: FirebaseApp;
@@ -95,12 +109,46 @@ interface FirebaseRuntime {
 
 let cachedRuntime: FirebaseRuntime | null = null;
 let connectionTested = false;
-let persistenceConfigured = false;
 let inFlightSignIn: Promise<GoogleSignInResult> | null = null;
+let inFlightGeneration = 0;
 
 // ============================================================================
-// 1. PREFERENCIA DE ACCESO LOCAL (NAVEGADOR) VS CUENTA DE GOOGLE
+// 1. DETECCIÓN DE ENTORNO Y PREFERENCIA LOCAL (NAVEGADOR)
 // ============================================================================
+
+/** Detecta si la app corre embebida en un iframe (donde redirect de Google está bloqueado por X-Frame-Options). */
+export function isEmbeddedIframe(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+/** Verifica si el host actual coincide con `authDomain` (requisito para que `signInWithRedirect` no falle por particionamiento de almacenamiento de terceros). */
+export function isSameOriginAuthDomain(currentHost?: string): boolean {
+  const cfg = resolveFirebaseConfig();
+  if (!cfg?.authDomain) return false;
+  const host =
+    currentHost ??
+    (typeof window !== 'undefined' && window.location?.hostname ? window.location.hostname : '');
+  if (!host) return false;
+  return host.toLowerCase() === cfg.authDomain.toLowerCase();
+}
+
+/**
+ * Determina el método recomendado de Google Auth:
+ * - Si corre en el mismo dominio que `authDomain` y NO está embebido en iframe: `redirect` (misma pestaña, sin ventanas).
+ * - En iframe embebido o dominios externos (AI Studio, GitHub Pages, localhost): `popup` síncrono
+ *   (evita bloqueos de cookies/almacenamiento de terceros de Chrome/Safari y usa el origen JS autorizado).
+ */
+export function getRecommendedGoogleAuthMethod(
+  embedded = isEmbeddedIframe(),
+  sameOriginAuthDomain = isSameOriginAuthDomain()
+): GoogleAuthMethod {
+  return !embedded && sameOriginAuthDomain ? 'redirect' : 'popup';
+}
 
 export function getSavedAuthPreference(): AuthPreference {
   if (typeof window === 'undefined') return null;
@@ -124,8 +172,56 @@ export function setSavedAuthPreference(pref: AuthPreference): void {
   }
 }
 
+function markRedirectPending(active: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (active) {
+      window.sessionStorage.setItem(REDIRECT_PENDING_KEY, String(Date.now()));
+    } else {
+      window.sessionStorage.removeItem(REDIRECT_PENDING_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function hasPendingRedirectAuth(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const raw = window.sessionStorage.getItem(REDIRECT_PENDING_KEY);
+    if (!raw) return false;
+    const ts = Number(raw);
+    // Válido por 5 minutos para no dejar indicadores atascados
+    if (!Number.isFinite(ts) || Date.now() - ts > 5 * 60 * 1000) {
+      window.sessionStorage.removeItem(REDIRECT_PENDING_KEY);
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Decide de forma pura y determinista qué fuente de datos hidratar tras autenticar una cuenta de Google. */
+export function selectHydrationSource(params: {
+  hasValidCloudSnapshot: boolean;
+  hasUidLocalCiclo: boolean;
+  hasGuestLocalCiclo: boolean;
+}): HydrationDecision {
+  if (params.hasValidCloudSnapshot) {
+    return { source: 'cloud', shouldCacheUidLocal: true, shouldSyncToCloud: false };
+  }
+  if (params.hasUidLocalCiclo) {
+    return { source: 'uid_local', shouldCacheUidLocal: false, shouldSyncToCloud: true };
+  }
+  if (params.hasGuestLocalCiclo) {
+    return { source: 'migrate_guest_local', shouldCacheUidLocal: true, shouldSyncToCloud: true };
+  }
+  return { source: 'empty_new_cloud', shouldCacheUidLocal: false, shouldSyncToCloud: false };
+}
+
 // ============================================================================
-// 2. CONFIGURACIÓN E INICIALIZACIÓN DE FIREBASE
+// 2. CONFIGURACIÓN E INICIALIZACIÓN DE FIREBASE (PERSISTENCIA + RESOLVER LISTOS)
 // ============================================================================
 
 function resolveFirebaseConfig(): {
@@ -183,6 +279,18 @@ function mapFirebaseUser(user: User): CloudUser {
   };
 }
 
+function initAuthWithPersistence(app: FirebaseApp): Auth {
+  try {
+    return initializeAuth(app, {
+      persistence: [indexedDBLocalPersistence, browserLocalPersistence],
+      popupRedirectResolver: browserPopupRedirectResolver,
+    });
+  } catch {
+    // Si Auth ya fue inicializado previamente (p. ej. hot-reload), reutilizamos la instancia
+    return getAuth(app);
+  }
+}
+
 function getFirebaseRuntime(): FirebaseRuntime | null {
   if (cachedRuntime) return cachedRuntime;
   const config = resolveFirebaseConfig();
@@ -190,7 +298,7 @@ function getFirebaseRuntime(): FirebaseRuntime | null {
 
   try {
     const app = getApps().length > 0 ? getApps()[0] : initializeApp(config);
-    const auth = getAuth(app);
+    const auth = initAuthWithPersistence(app);
     const db = config.firestoreDatabaseId
       ? getFirestore(app, config.firestoreDatabaseId)
       : getFirestore(app);
@@ -202,13 +310,6 @@ function getFirebaseRuntime(): FirebaseRuntime | null {
       projectId: config.projectId,
       databaseId: config.firestoreDatabaseId || '(default)',
     };
-
-    if (!persistenceConfigured) {
-      persistenceConfigured = true;
-      void setPersistence(auth, browserLocalPersistence).catch(() => {
-        // Fallback silencioso a persistencia por defecto del navegador
-      });
-    }
 
     if (!connectionTested) {
       connectionTested = true;
@@ -263,28 +364,42 @@ export function classifyAuthError(err: unknown, currentHost?: string): AuthError
   const host =
     currentHost ||
     (typeof window !== 'undefined' && window.location?.hostname ? window.location.hostname : 'este dominio');
+  const embedded = isEmbeddedIframe();
 
   if (combined.includes('auth/popup-blocked')) {
     return {
       code: 'auth/popup-blocked',
-      message:
-        'Tu navegador bloqueó la ventana emergente de Google. Permite las ventanas emergentes para este sitio y vuelve a intentar, o continúa sin cuenta.',
+      message: embedded
+        ? 'Tu navegador bloqueó la ventana de Google. Permite las ventanas emergentes para este sitio o abre la app en una pestaña nueva para iniciar sesión en la misma pestaña.'
+        : 'Tu navegador bloqueó la ventana emergente. Usa "Ingresar en esta misma pestaña (sin ventana emergente)" o continúa sin cuenta.',
       suggestLocalMode: true,
+      suggestRedirect: !embedded,
     };
   }
   if (combined.includes('auth/popup-closed-by-user') || combined.includes('auth/cancelled-popup-request')) {
     return {
       code: 'auth/popup-closed-by-user',
       message:
-        'Cerraste la ventana emergente de Google antes de terminar la verificación. Haz clic de nuevo para reintentar.',
+        'Se cerró la ventana de Google antes de terminar la verificación. Puedes reintentar o continuar en modo local.',
       suggestLocalMode: false,
+      suggestRedirect: !embedded,
     };
   }
   if (combined.includes('auth/unauthorized-domain')) {
     return {
       code: 'auth/unauthorized-domain',
-      message: `El dominio "${host}" no está autorizado en Firebase Auth. Agrégalo en Firebase Console → Authentication → Settings → Authorized domains, o continúa sin cuenta mientras lo activas.`,
+      message: `El dominio "${host}" aún no está autorizado en Firebase Auth. Agrégalo en Firebase Console → Authentication → Settings → Authorized domains, o continúa sin cuenta mientras lo activas.`,
       suggestLocalMode: true,
+      suggestRedirect: false,
+    };
+  }
+  if (combined.includes('auth/missing-initial-state')) {
+    return {
+      code: 'auth/missing-initial-state',
+      message:
+        'Tu navegador bloqueó el almacenamiento de redirección (modo privado o cookies de terceros bloqueadas). Intenta con el acceso rápido por ventana o continúa en modo local.',
+      suggestLocalMode: true,
+      suggestRedirect: false,
     };
   }
   if (combined.includes('auth/network-request-failed')) {
@@ -293,14 +408,16 @@ export function classifyAuthError(err: unknown, currentHost?: string): AuthError
       message:
         'No hubo conexión con los servidores de Google. Verifica tu internet e inténtalo de nuevo, o continúa en modo local.',
       suggestLocalMode: true,
+      suggestRedirect: false,
     };
   }
   if (combined.includes('auth/operation-not-supported-in-this-environment')) {
     return {
       code: 'auth/operation-not-supported-in-this-environment',
       message:
-        'Este navegador embebido no soporta ventanas emergentes de Google. Ábrelo en Chrome/Safari o continúa sin cuenta en este navegador.',
+        'Este navegador embebido restringe el inicio de sesión externo. Ábrelo en Chrome o Safari, o continúa sin cuenta en este navegador.',
       suggestLocalMode: true,
+      suggestRedirect: false,
     };
   }
   if (combined.includes('auth/account-exists-with-different-credential')) {
@@ -308,12 +425,23 @@ export function classifyAuthError(err: unknown, currentHost?: string): AuthError
       code: 'auth/account-exists-with-different-credential',
       message: 'Este correo ya existe con otro método de acceso. Intenta con otra cuenta de Google.',
       suggestLocalMode: false,
+      suggestRedirect: false,
+    };
+  }
+  if (combined.includes('auth/timeout')) {
+    return {
+      code: 'auth/timeout',
+      message:
+        'La verificación con Google tardó demasiado en responder. Reintenta el ingreso o continúa sin cuenta en este navegador.',
+      suggestLocalMode: true,
+      suggestRedirect: !embedded,
     };
   }
   return {
     code: rawCode || 'auth/unknown',
     message: rawMsg || 'No se pudo completar la verificación con Google. Inténtalo nuevamente.',
     suggestLocalMode: true,
+    suggestRedirect: !embedded,
   };
 }
 
@@ -360,8 +488,62 @@ export function handleFirestoreError(
 }
 
 // ============================================================================
-// 4. MÉTODOS DE AUTENTICACIÓN CON GOOGLE (SUSCRIPCIÓN, POPUP, VERIFICACIÓN, SALIDA)
+// 4. MÉTODOS DE AUTENTICACIÓN CON GOOGLE (SÍNCRONO POPUP + MISMA PESTAÑA REDIRECT)
 // ============================================================================
+
+function createGoogleProvider(): GoogleAuthProvider {
+  const provider = new GoogleAuthProvider();
+  provider.addScope('email');
+  provider.addScope('profile');
+  provider.setCustomParameters({ prompt: 'select_account' });
+  return provider;
+}
+
+/**
+ * Resuelve el resultado si el usuario acaba de regresar de un inicio de sesión en la misma pestaña (`signInWithRedirect`).
+ * Devuelve el usuario verificado o el error clasificado para mostrarlo claramente en la interfaz.
+ */
+export async function resolvePendingRedirectAuth(): Promise<GoogleSignInResult | null> {
+  const rt = getFirebaseRuntime();
+  if (!rt) {
+    markRedirectPending(false);
+    return null;
+  }
+
+  try {
+    const cred = await withTimeout(
+      getRedirectResult(rt.auth, browserPopupRedirectResolver),
+      6000,
+      'auth/timeout'
+    );
+    markRedirectPending(false);
+    if (!cred?.user) return null;
+
+    const user = mapFirebaseUser(cred.user);
+    if (!user.uid || !user.email) {
+      return {
+        ok: false,
+        code: 'auth/missing-profile',
+        error: 'Google no devolvió un correo válido. Intenta con otra cuenta.',
+        suggestLocalMode: true,
+      };
+    }
+    setSavedAuthPreference(null);
+    return { ok: true, user };
+  } catch (err) {
+    const wasPending = hasPendingRedirectAuth();
+    markRedirectPending(false);
+    if (!wasPending) return null;
+    const classified = classifyAuthError(err);
+    return {
+      ok: false,
+      code: classified.code,
+      error: classified.message,
+      suggestLocalMode: classified.suggestLocalMode,
+      suggestRedirect: classified.suggestRedirect,
+    };
+  }
+}
 
 /** Suscribe el estado de sesión de Google con verificación inicial y límite de espera seguro. */
 export function subscribeToCloudAuth(
@@ -382,16 +564,17 @@ export function subscribeToCloudAuth(
     }
   }, 4000);
 
-  // Recoge cualquier resultado pendiente de redirección si existiera, sin bloquear onAuthStateChanged
-  void getRedirectResult(rt.auth).catch(() => {
-    // Sin redirección pendiente o entorno sin redirección
-  });
-
   const unsub = onAuthStateChanged(
     rt.auth,
     (user: User | null) => {
       settled = true;
       clearTimeout(fallbackTimer);
+      if (user) {
+        // Si la sesión ya quedó confirmada en Firebase Auth, liberamos cualquier promesa de popup pendiente
+        inFlightGeneration++;
+        inFlightSignIn = null;
+        markRedirectPending(false);
+      }
       cb(user ? mapFirebaseUser(user) : null, true);
     },
     (err) => {
@@ -408,37 +591,77 @@ export function subscribeToCloudAuth(
   };
 }
 
+/** Libera cualquier intento bloqueado de autenticación para permitir reintentar de inmediato. */
+export function cancelInFlightGoogleSignIn(): void {
+  inFlightGeneration++;
+  inFlightSignIn = null;
+  markRedirectPending(false);
+}
+
 /**
- * Inicia sesión con Google mediante ventana emergente (`signInWithPopup`),
- * evita aperturas duplicadas concurrentes, verifica los datos del usuario y
- * clasifica cualquier error en español claro.
+ * Inicia sesión con Google en la MISMA PESTAÑA (sin ventana emergente) mediante `signInWithRedirect`.
+ * Solo funciona en pestaña principal (no embebida en iframe); en iframe redirige automáticamente al popup síncrono.
  */
-export async function signInCloudWithGoogle(): Promise<GoogleSignInResult> {
+export function signInCloudWithGoogleRedirect(): Promise<GoogleSignInResult> {
   const rt = getFirebaseRuntime();
   if (!rt) {
-    return {
+    return Promise.resolve({
       ok: false,
       code: 'auth/not-configured',
       error: 'Firebase no está configurado en este entorno. Puedes continuar en modo local.',
       suggestLocalMode: true,
-    };
+    });
+  }
+
+  if (isEmbeddedIframe()) {
+    return signInCloudWithGooglePopup();
+  }
+
+  markRedirectPending(true);
+  const provider = createGoogleProvider();
+  return signInWithRedirect(rt.auth, provider, browserPopupRedirectResolver)
+    .then((): GoogleSignInResult => ({ ok: true, redirecting: true }))
+    .catch((err): GoogleSignInResult => {
+      markRedirectPending(false);
+      const classified = classifyAuthError(err);
+      return {
+        ok: false,
+        code: classified.code,
+        error: classified.message,
+        suggestLocalMode: classified.suggestLocalMode,
+        suggestRedirect: false,
+      };
+    });
+}
+
+/**
+ * Inicia sesión con Google mediante `signInWithPopup` invocado **SÍNCRONAMENTE** dentro del gesto de clic
+ * (CERO `await` antes de `signInWithPopup` para que Chrome, Safari y móviles NO bloqueen la ventana).
+ */
+export function signInCloudWithGooglePopup(): Promise<GoogleSignInResult> {
+  const rt = getFirebaseRuntime();
+  if (!rt) {
+    return Promise.resolve({
+      ok: false,
+      code: 'auth/not-configured',
+      error: 'Firebase no está configurado en este entorno. Puedes continuar en modo local.',
+      suggestLocalMode: true,
+    });
   }
 
   if (inFlightSignIn) {
     return inFlightSignIn;
   }
 
-  inFlightSignIn = (async (): Promise<GoogleSignInResult> => {
-    try {
-      await setPersistence(rt.auth, browserLocalPersistence).catch(() => {});
-      const provider = new GoogleAuthProvider();
-      provider.addScope('email');
-      provider.addScope('profile');
-      provider.setCustomParameters({ prompt: 'select_account' });
+  const gen = ++inFlightGeneration;
+  const provider = createGoogleProvider();
 
-      const cred = await signInWithPopup(rt.auth, provider);
+  // CRÍTICO: signInWithPopup se ejecuta de forma SÍNCRONA antes de cualquier await
+  const popupPromise = signInWithPopup(rt.auth, provider, browserPopupRedirectResolver);
+
+  inFlightSignIn = withTimeout(popupPromise, 60000, 'auth/timeout')
+    .then((cred): GoogleSignInResult => {
       const user = mapFirebaseUser(cred.user);
-
       if (!user.uid || !user.email) {
         return {
           ok: false,
@@ -447,7 +670,6 @@ export async function signInCloudWithGoogle(): Promise<GoogleSignInResult> {
           suggestLocalMode: false,
         };
       }
-
       if (!user.emailVerified) {
         return {
           ok: false,
@@ -457,27 +679,38 @@ export async function signInCloudWithGoogle(): Promise<GoogleSignInResult> {
           suggestLocalMode: true,
         };
       }
-
-      // Al autenticarse con Google, desactivamos la preferencia de modo solo-navegador
       setSavedAuthPreference(null);
       return { ok: true, user };
-    } catch (err) {
+    })
+    .catch((err): GoogleSignInResult => {
       const classified = classifyAuthError(err);
       return {
         ok: false,
         code: classified.code,
         error: classified.message,
         suggestLocalMode: classified.suggestLocalMode,
+        suggestRedirect: classified.suggestRedirect,
       };
-    } finally {
-      inFlightSignIn = null;
-    }
-  })();
+    })
+    .finally(() => {
+      if (inFlightGeneration === gen) {
+        inFlightSignIn = null;
+      }
+    });
 
   return inFlightSignIn;
 }
 
+/** Punto de entrada unificado que elige el método indicado preservando el gesto síncrono de usuario. */
+export function signInCloudWithGoogle(method: GoogleAuthMethod = 'popup'): Promise<GoogleSignInResult> {
+  if (method === 'redirect' && !isEmbeddedIframe()) {
+    return signInCloudWithGoogleRedirect();
+  }
+  return signInCloudWithGooglePopup();
+}
+
 export async function signOutCloud(): Promise<void> {
+  cancelInFlightGoogleSignIn();
   setSavedAuthPreference(null);
   const rt = getFirebaseRuntime();
   if (!rt) return;
@@ -531,7 +764,6 @@ export function buildCloudStateMap(snapshot: SopSnapshot): {
 } {
   let trimmedDrawings = false;
   const clone = stripUndefinedForFirestore(snapshot) as Record<string, unknown>;
-  // Never store webhook secret token in Firestore cloud snapshot
   if (clone.driveBridgeCfg && typeof clone.driveBridgeCfg === 'object') {
     clone.driveBridgeCfg = {
       ...(clone.driveBridgeCfg as Record<string, unknown>),

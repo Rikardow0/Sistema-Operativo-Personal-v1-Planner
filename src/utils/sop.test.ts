@@ -338,4 +338,63 @@ test('classifyAuthError maps Google popup and domain errors to actionable Spanis
   assert.equal((stateMap.driveBridgeCfg as { token: string }).token, '');
 });
 
+test('getRecommendedGoogleAuthMethod avoids cross-origin redirect partitioning and honors iframe rules', async () => {
+  const { getRecommendedGoogleAuthMethod, isSameOriginAuthDomain, cancelInFlightGoogleSignIn } =
+    await import('./cloudSync');
 
+  // Same-origin authDomain in direct tab -> zero-popup redirect
+  assert.equal(getRecommendedGoogleAuthMethod(false, true), 'redirect');
+  // Cross-origin host (AI Studio, GitHub Pages, localhost) -> synchronous popup (avoids 3rd-party storage partitioning)
+  assert.equal(getRecommendedGoogleAuthMethod(false, false), 'popup');
+  // Embedded iframe -> always synchronous popup
+  assert.equal(getRecommendedGoogleAuthMethod(true, true), 'popup');
+  assert.equal(getRecommendedGoogleAuthMethod(true, false), 'popup');
+
+  assert.equal(isSameOriginAuthDomain('gen-lang-client-0773383871.firebaseapp.com'), true);
+  assert.equal(isSameOriginAuthDomain('rikardow0.github.io'), false);
+  assert.equal(isSameOriginAuthDomain('localhost'), false);
+
+  // Cancelling when idle must be a safe no-op
+  assert.doesNotThrow(() => cancelInFlightGoogleSignIn());
+});
+
+test('classifyAuthError flags suggestRedirect for popup-blocked, timeout, and missing-initial-state', async () => {
+  const { classifyAuthError } = await import('./cloudSync');
+
+  const blocked = classifyAuthError({ code: 'auth/popup-blocked' });
+  assert.equal(blocked.suggestRedirect, true);
+  assert.equal(blocked.suggestLocalMode, true);
+
+  const timeout = classifyAuthError({ code: 'auth/timeout' });
+  assert.equal(timeout.code, 'auth/timeout');
+  assert.equal(timeout.suggestRedirect, true);
+  assert.equal(timeout.suggestLocalMode, true);
+
+  const missingState = classifyAuthError({ code: 'auth/missing-initial-state' });
+  assert.equal(missingState.code, 'auth/missing-initial-state');
+  assert.equal(missingState.suggestLocalMode, true);
+});
+
+test('selectHydrationSource deterministically prioritizes cloud, then uid local, then guest migration', async () => {
+  const { selectHydrationSource } = await import('./cloudSync');
+
+  assert.deepEqual(
+    selectHydrationSource({ hasValidCloudSnapshot: true, hasUidLocalCiclo: true, hasGuestLocalCiclo: true }),
+    { source: 'cloud', shouldCacheUidLocal: true, shouldSyncToCloud: false }
+  );
+
+  assert.deepEqual(
+    selectHydrationSource({ hasValidCloudSnapshot: false, hasUidLocalCiclo: true, hasGuestLocalCiclo: true }),
+    { source: 'uid_local', shouldCacheUidLocal: false, shouldSyncToCloud: true }
+  );
+
+  assert.deepEqual(
+    selectHydrationSource({ hasValidCloudSnapshot: false, hasUidLocalCiclo: false, hasGuestLocalCiclo: true }),
+    { source: 'migrate_guest_local', shouldCacheUidLocal: true, shouldSyncToCloud: true }
+  );
+
+  assert.deepEqual(
+    selectHydrationSource({ hasValidCloudSnapshot: false, hasUidLocalCiclo: false, hasGuestLocalCiclo: false }),
+    { source: 'empty_new_cloud', shouldCacheUidLocal: false, shouldSyncToCloud: false }
+  );
+});
