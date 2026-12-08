@@ -1841,8 +1841,9 @@ export default function App() {
   );
 
   const renderBannerDiarioSemana = () => {
-    const dpHoy = getDiarioProyectoDeDia(uiState.selectedDia);
     const stHoy = contarCamposCluster(dailyClusters[fechaDiaActivo.isoDate]);
+    if (stHoy.completo) return null;
+    const dpHoy = getDiarioProyectoDeDia(uiState.selectedDia);
     return (
       <div className="bg-slate-900 text-white rounded-2xl p-4 border border-slate-800 flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1">
@@ -1868,18 +1869,16 @@ export default function App() {
           >
             Escribir en Diario
           </button>
-          {!stHoy.completo && (
-            <button
-              type="button"
-              onClick={() => {
-                setClusterTargetIso(fechaDiaActivo.isoDate);
-                updateUi({ mainTab: 'botmatrix', botMatrixTab: 'diarioCfg' });
-              }}
-              className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 font-semibold text-xs px-3 py-1.5 rounded-lg whitespace-nowrap cursor-pointer"
-            >
-              Clúster Hoy ({stHoy.llenos}/9)
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => {
+              setClusterTargetIso(fechaDiaActivo.isoDate);
+              updateUi({ mainTab: 'botmatrix', botMatrixTab: 'diarioCfg' });
+            }}
+            className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 font-semibold text-xs px-3 py-1.5 rounded-lg whitespace-nowrap cursor-pointer"
+          >
+            Clúster Hoy ({stHoy.llenos}/9)
+          </button>
         </div>
       </div>
     );
