@@ -961,10 +961,18 @@ export async function saveSnapshotToFirestore(
     return { ok: true, trimmedDrawings };
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
-    if (msg.toLowerCase().includes('quota exceeded')) {
+    const low = msg.toLowerCase();
+    if (low.includes('quota exceeded')) {
       return {
         ok: false,
         error: 'Cuota diaria de Firestore alcanzada (se reinicia mañana; tus cambios locales siguen guardados).',
+      };
+    }
+    if (low.includes('exceeds the maximum allowed size') || low.includes('longer than 1048487')) {
+      return {
+        ok: false,
+        error:
+          'Tu agenda multi-año supera el límite de 1 MB de Firestore; todos los días quedaron guardados localmente en este navegador.',
       };
     }
     handleFirestoreError(error, OperationType.WRITE, path);

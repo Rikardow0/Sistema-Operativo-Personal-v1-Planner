@@ -642,5 +642,117 @@ test('whatsappDiary sanitizes phones, validates community/webhook URLs, and buil
   assert.match(formatDiaryEntryForWhatsApp(entry, commCfg), /Comunidad S\.O\.P\./);
 });
 
+test('agendaAi resolves days, weeks, months, years, and full Presidential Period horizons and replicates slots safely', async () => {
+  const { applyAgendaAiSlotsToHorizon, resolveAgendaHorizon } = await import('./agendaAi');
+
+  const h1Day = resolveAgendaHorizon({
+    horizon: { unit: 'days', amount: 1 },
+    startIso: '2026-05-04', // Lunes
+  });
+  assert.equal(h1Day.totalDays, 1);
+  assert.equal(h1Day.startIso, '2026-05-04');
+  assert.equal(h1Day.endIso, '2026-05-04');
+  assert.equal(h1Day.templateDays.length, 1);
+  assert.equal(h1Day.isMultiWeekReplication, false);
+
+  const h5Days = resolveAgendaHorizon({
+    horizon: { unit: 'days', amount: 5 },
+    startIso: '2026-05-04',
+  });
+  assert.equal(h5Days.totalDays, 5);
+  assert.equal(h5Days.endIso, '2026-05-08');
+  assert.equal(h5Days.templateDays.length, 5);
+
+  const h2Weeks = resolveAgendaHorizon({
+    horizon: { unit: 'weeks', amount: 2 },
+    startIso: '2026-05-04',
+  });
+  assert.equal(h2Weeks.totalDays, 14);
+  assert.equal(h2Weeks.endIso, '2026-05-17');
+  assert.equal(h2Weeks.templateDays.length, 7);
+  assert.equal(h2Weeks.isMultiWeekReplication, true);
+
+  const h3Months = resolveAgendaHorizon({
+    horizon: { unit: 'months', amount: 3 },
+    startIso: '2026-05-04',
+  });
+  assert.equal(h3Months.startIso, '2026-05-04');
+  assert.equal(h3Months.endIso, '2026-08-03');
+  assert.equal(h3Months.totalDays, 92);
+
+  const h1Year = resolveAgendaHorizon({
+    horizon: { unit: 'years', amount: 1 },
+    startIso: '2026-05-04',
+  });
+  assert.equal(h1Year.startIso, '2026-05-04');
+  assert.equal(h1Year.endIso, '2027-05-03');
+  assert.equal(h1Year.totalDays, 365);
+
+  // Full Presidential Period P1 (2026–2029 includes leap year 2028 = 1461 days)
+  const hPeriod = resolveAgendaHorizon({
+    horizon: { unit: 'period', amount: 1 },
+    startIso: '2026-05-04',
+    selectedPeriodo: 'P1',
+    aniosDelPeriodoActivo: ['2026', '2027', '2028', '2029'],
+  });
+  assert.equal(hPeriod.startIso, '2026-01-01');
+  assert.equal(hPeriod.endIso, '2029-12-31');
+  assert.equal(hPeriod.totalDays, 1461);
+  assert.equal(hPeriod.templateDays.length, 7);
+  assert.equal(hPeriod.isMultiWeekReplication, true);
+
+  // Replicate a Monday 09:00 block across full P1 while preserving an existing occupied Monday
+  const existing = {
+    '2026-01-05': {
+      9: {
+        ...crearCeldaHoraDefault(),
+        categoria: '💼 Trabajo',
+        actividad: 'Junta anual',
+        estado: 'Cumplido' as const,
+      },
+    },
+  };
+  const applied = applyAgendaAiSlotsToHorizon({
+    schedulesByDate: existing,
+    horizon: hPeriod,
+    slots: [{ dia: 'Lunes', hora: 9, categoria: '⚡ Productividad', actividad: 'Deep Work semanal' }],
+    onlyEmpty: true,
+  });
+
+  // 2026-01-05 (Monday) must remain untouched because onlyEmpty is true
+  assert.equal(applied.nextSchedules['2026-01-05']?.[9]?.actividad, 'Junta anual');
+  assert.equal(applied.nextSchedules['2026-01-05']?.[9]?.estado, 'Cumplido');
+  // Next Monday 2026-01-12 and last Monday 2029-12-31 must receive the replicated slot
+  assert.equal(applied.nextSchedules['2026-01-12']?.[9]?.actividad, 'Deep Work semanal');
+  assert.equal(applied.nextSchedules['2029-12-31']?.[9]?.actividad, 'Deep Work semanal');
+  assert.ok(applied.touchedDays >= 207);
+  assert.equal(applied.appliedCells, applied.touchedDays);
+});
+
+test('sopTemplate builds customizable 24h weekday and Sunday schedules accurately', async () => {
+  const { buildDayFromSopTemplate, getDefaultSopTemplateRules } = await import('./sopTemplate');
+
+  const rules = getDefaultSopTemplateRules();
+  assert.equal(rules.length, 24);
+
+  // Modify hour 10 to a custom activity that also applies on Sunday
+  const edited = rules.map((r) =>
+    r.hora === 10
+      ? { ...r, categoria: '⚡ Productividad', actividad: 'Planificación estratégica', incluirDomingo: true }
+      : r
+  );
+
+  const monday = buildDayFromSopTemplate('Lunes', edited);
+  assert.equal(monday[10]?.actividad, 'Planificación estratégica');
+  assert.equal(monday[6]?.categoria, '⚡ Productividad');
+
+  const sunday = buildDayFromSopTemplate('Domingo', edited);
+  // Hour 6 is excluded on Sunday by default, hour 10 is included because we enabled incluirDomingo
+  assert.equal(sunday[6], undefined);
+  assert.equal(sunday[10]?.actividad, 'Planificación estratégica');
+});
+
+
+
 
 

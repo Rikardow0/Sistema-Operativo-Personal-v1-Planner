@@ -258,7 +258,12 @@ export function buildSopSystemInstruction(
       : '5. Decide inteligentemente si profundizar con preguntas o entregar/refinar bloques.',
     '',
     '=== CONTEXTO ACTUAL DE S.O.P. V6 ===',
-    `Alcance elegido: ${payload.scope === 'day' ? 'Un solo día' : 'Semana completa'} (${payload.weekLabel}).`,
+    `Alcance elegido: ${payload.horizonLabel || (payload.scope === 'day' ? 'Un solo día' : 'Semana completa')} (${payload.weekLabel}).`,
+    ...(payload.horizonTotalDays && payload.horizonTotalDays > 7
+      ? [
+          `IMPORTANTE (Horizonte extendido de ${payload.horizonTotalDays} días): Diseña una plantilla maestra semanal equilibrada y sostenible usando los días permitidos (${daysSummary}). Al aprobarse, S.O.P. V6 replicará automáticamente ese patrón en los ${payload.horizonTotalDays} días del horizonte elegido respetando huecos ocupados.`,
+        ]
+      : []),
     `Días objetivo permitidos: ${daysSummary}`,
     '',
     ctxLines.length > 0 ? ctxLines.join('\n') : '- Sin contexto adicional cargado aún.',

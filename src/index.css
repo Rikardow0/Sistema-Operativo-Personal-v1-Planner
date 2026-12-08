@@ -13,6 +13,11 @@
     font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
     font-variant-numeric: tabular-nums;
   }
+
+  .font-brand-italic {
+    font-family: 'Playfair Display', Georgia, serif;
+    font-style: italic;
+  }
 }
 
 .tabular-nums {

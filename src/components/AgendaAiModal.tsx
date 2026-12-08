@@ -15,13 +15,23 @@ import {
   X,
 } from 'lucide-react';
 import { DIAS } from '../constants/catalogs';
-import type { Categoria, DiaNombre, FechaDiaInfo, SchedulesByDate } from '../types/sop';
+import type {
+  Categoria,
+  DiaNombre,
+  FechaDiaInfo,
+  PeriodoId,
+  SchedulesByDate,
+} from '../types/sop';
 import {
   buildAgendaAiPayload,
+  clampHorizonAmount,
+  resolveAgendaHorizon,
   type AgendaAiChatMessage,
-  type AgendaAiScope,
   type AgendaAiSlot,
   type AgendaAiSopContext,
+  type AgendaHorizonConfig,
+  type AgendaHorizonUnit,
+  type ResolvedAgendaHorizon,
 } from '../utils/agendaAi';
 import {
   AI_ADMIN_EMAIL,
@@ -38,6 +48,8 @@ import type { AiSettingsInitialTab } from './AiSettingsModal';
 
 interface AgendaAiModalProps {
   selectedDia: DiaNombre;
+  selectedPeriodo: PeriodoId;
+  aniosDelPeriodoActivo: string[];
   weekLabel: string;
   fechasSemanaActiva: Record<DiaNombre, FechaDiaInfo>;
   categorias: Record<string, Categoria>;
@@ -50,7 +62,7 @@ interface AgendaAiModalProps {
   geminiConfig: GeminiSessionConfig;
   onOpenAiSettings: (tab?: AiSettingsInitialTab) => void;
   onOpenAuthGate: () => void;
-  onApplySlots: (slots: AgendaAiSlot[]) => void;
+  onApplySlots: (slots: AgendaAiSlot[], horizon: ResolvedAgendaHorizon, onlyEmpty: boolean) => void;
   onClose: () => void;
 }
 
@@ -90,6 +102,8 @@ function buildInitialGreeting(params: {
 
 export function AgendaAiModal({
   selectedDia,
+  selectedPeriodo,
+  aniosDelPeriodoActivo,
   weekLabel,
   fechasSemanaActiva,
   categorias,
@@ -105,7 +119,7 @@ export function AgendaAiModal({
   onApplySlots,
   onClose,
 }: AgendaAiModalProps) {
-  const [scope, setScope] = useState<AgendaAiScope>('day');
+  const [horizonCfg, setHorizonCfg] = useState<AgendaHorizonConfig>({ unit: 'days', amount: 1 });
   const [onlyEmpty, setOnlyEmpty] = useState(true);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -114,19 +128,34 @@ export function AgendaAiModal({
 
   const activeDayInfo = fechasSemanaActiva[selectedDia];
 
+  const resolvedHorizon = useMemo(
+    () =>
+      resolveAgendaHorizon({
+        horizon: horizonCfg,
+        startIso: activeDayInfo.isoDate,
+        selectedPeriodo,
+        aniosDelPeriodoActivo,
+      }),
+    [horizonCfg, activeDayInfo.isoDate, selectedPeriodo, aniosDelPeriodoActivo]
+  );
+
+  const periodYearRange = useMemo(() => {
+    const nums = aniosDelPeriodoActivo.map(Number).filter((y) => Number.isFinite(y));
+    if (nums.length === 0) return '4 años';
+    return `${Math.min(...nums)}–${Math.max(...nums)}`;
+  }, [aniosDelPeriodoActivo]);
+
   const freeHoursInScope = useMemo(() => {
-    const days: DiaNombre[] = scope === 'day' ? [selectedDia] : [...DIAS];
     let count = 0;
-    for (const d of days) {
-      const iso = fechasSemanaActiva[d].isoDate;
-      const sched = schedulesByDate[iso];
+    for (const { isoDate } of resolvedHorizon.templateDays) {
+      const sched = schedulesByDate[isoDate];
       for (let h = 0; h < 24; h++) {
         const cell = sched?.[h];
         if (!cell || !cell.categoria || cell.categoria === 'Sin Asignar') count++;
       }
     }
     return count;
-  }, [scope, selectedDia, fechasSemanaActiva, schedulesByDate]);
+  }, [resolvedHorizon.templateDays, schedulesByDate]);
 
   const initialFreeDay = useMemo(() => {
     const iso = activeDayInfo.isoDate;
@@ -214,7 +243,8 @@ export function AgendaAiModal({
 
     const payload = buildAgendaAiPayload({
       messages: history.map((m) => ({ role: m.role, content: m.content })),
-      scope,
+      scope: resolvedHorizon.totalDays === 1 ? 'day' : 'week',
+      horizon: resolvedHorizon,
       onlyEmpty,
       forceProposal,
       selectedDia,
@@ -267,7 +297,7 @@ export function AgendaAiModal({
 
     const userText =
       trimmed ||
-      `Con todo lo que hemos conversado, propón ya los bloques concretos para ${scope === 'day' ? selectedDia : 'toda la semana'}.`;
+      `Con todo lo que hemos conversado, propón ya los bloques concretos para ${resolvedHorizon.label}.`;
 
     const userMsg: AgendaAiChatMessage = {
       id: `u_${Date.now()}`,
@@ -422,19 +452,25 @@ export function AgendaAiModal({
 
         <div className="bg-slate-50 px-3 py-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
           <span className="text-[11px] text-slate-500">
-            ¿Quieres mover algo? Escríbelo abajo antes de aplicar.
+            {resolvedHorizon.isMultiWeekReplication
+              ? `Se replicará en ${resolvedHorizon.totalDays} días (${resolvedHorizon.startIso} → ${resolvedHorizon.endIso}).`
+              : '¿Quieres mover algo? Escríbelo abajo antes de aplicar.'}
           </span>
           <button
             type="button"
             disabled={selectedSet.size === 0}
             onClick={() => {
               const chosen = slots.filter((s) => selectedSet.has(`${s.dia}|${s.hora}`));
-              if (chosen.length > 0) onApplySlots(chosen);
+              if (chosen.length > 0) onApplySlots(chosen, resolvedHorizon, onlyEmpty);
             }}
             className="bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs px-3.5 py-1.5 rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shadow-xs"
           >
             <Check className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Aplicar {selectedSet.size} bloques a mi agenda</span>
+            <span>
+              {resolvedHorizon.isMultiWeekReplication
+                ? `Aplicar (${selectedSet.size} bloques/sem) a ${resolvedHorizon.totalDays} días`
+                : `Aplicar ${selectedSet.size} bloques (${resolvedHorizon.shortLabel})`}
+            </span>
           </button>
         </div>
       </div>
@@ -507,31 +543,59 @@ export function AgendaAiModal({
 
         {/* Barra compacta de alcance y contexto S.O.P. */}
         <div className="bg-slate-50 border-b border-slate-200 px-4 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs">
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
+          <div className="flex flex-wrap items-center gap-1.5">
+            {horizonCfg.unit !== 'period' && (
+              <input
+                type="number"
+                min={1}
+                max={
+                  horizonCfg.unit === 'days'
+                    ? 365
+                    : horizonCfg.unit === 'weeks'
+                      ? 52
+                      : horizonCfg.unit === 'months'
+                        ? 48
+                        : 4
+                }
+                disabled={busy}
+                aria-label="Cantidad de tiempo hacia adelante"
+                value={horizonCfg.amount}
+                onChange={(e) => {
+                  const nextVal = clampHorizonAmount(horizonCfg.unit, Number(e.target.value));
+                  setHorizonCfg((prev) => ({ ...prev, amount: nextVal }));
+                }}
+                className="w-16 px-2 py-1 rounded-lg bg-white border border-slate-300 text-slate-800 font-mono-num font-bold text-center focus:outline-none focus:border-indigo-500 disabled:opacity-60"
+              />
+            )}
+            <select
               disabled={busy}
-              onClick={() => setScope('day')}
-              className={`px-2.5 py-1 rounded-lg font-semibold transition-colors cursor-pointer disabled:opacity-60 ${
-                scope === 'day'
-                  ? 'bg-indigo-600 text-white'
-                  : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
-              }`}
+              aria-label="Alcance temporal para rellenar agenda"
+              value={horizonCfg.unit}
+              onChange={(e) => {
+                const nextUnit = e.target.value as AgendaHorizonUnit;
+                setHorizonCfg((prev) => ({
+                  unit: nextUnit,
+                  amount: clampHorizonAmount(nextUnit, nextUnit === 'period' ? 1 : prev.amount),
+                }));
+              }}
+              className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-semibold border border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-300 cursor-pointer disabled:opacity-60"
             >
-              Solo {selectedDia}
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => setScope('week')}
-              className={`px-2.5 py-1 rounded-lg font-semibold transition-colors cursor-pointer disabled:opacity-60 ${
-                scope === 'week'
-                  ? 'bg-indigo-600 text-white'
-                  : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
-              }`}
-            >
-              Semana (7 días)
-            </button>
+              <option value="days" className="bg-white text-slate-900">
+                {horizonCfg.amount === 1 ? `Día (${selectedDia})` : 'Días hacia adelante'}
+              </option>
+              <option value="weeks" className="bg-white text-slate-900">
+                {horizonCfg.amount === 1 ? 'Semana hacia adelante' : 'Semanas hacia adelante'}
+              </option>
+              <option value="months" className="bg-white text-slate-900">
+                {horizonCfg.amount === 1 ? 'Mes hacia adelante' : 'Meses hacia adelante'}
+              </option>
+              <option value="years" className="bg-white text-slate-900">
+                {horizonCfg.amount === 1 ? 'Año hacia adelante' : 'Años hacia adelante'}
+              </option>
+              <option value="period" className="bg-white text-slate-900">
+                Todo el Periodo {selectedPeriodo} ({periodYearRange})
+              </option>
+            </select>
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
@@ -545,8 +609,13 @@ export function AgendaAiModal({
               />
               <span>Solo huecos vacíos</span>
             </label>
-            <span className="text-[11px] font-mono-num text-slate-500">
-              {freeHoursInScope}h libres
+            <span
+              className="text-[11px] font-mono-num text-slate-500"
+              title={`${resolvedHorizon.startIso} → ${resolvedHorizon.endIso}`}
+            >
+              {resolvedHorizon.totalDays === 1
+                ? `${freeHoursInScope}h libres`
+                : `${resolvedHorizon.totalDays} días · ${resolvedHorizon.startIso} → ${resolvedHorizon.endIso}`}
             </span>
           </div>
         </div>

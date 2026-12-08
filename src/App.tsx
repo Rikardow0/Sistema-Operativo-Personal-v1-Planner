@@ -5,10 +5,13 @@ import {
   BookOpen,
   Bot,
   Calendar,
+  CheckSquare,
   Compass,
+  Eraser,
   Info,
   LogIn,
   Monitor,
+  Paintbrush,
   Radar,
   Settings,
   SlidersHorizontal,
@@ -135,9 +138,15 @@ import {
   type GoogleAuthMethod,
 } from './utils/cloudSync';
 import { exportarExcelCompleto } from './utils/excelExport';
-import { applyAgendaAiSlotsToSchedules, buildAgendaSopContext } from './utils/agendaAi';
+import { applyAgendaAiSlotsToHorizon, buildAgendaSopContext } from './utils/agendaAi';
 import { checkAiAccountPermission, type AiPermissionResult } from './utils/aiPermissions';
 import { loadGeminiSessionConfig, type GeminiSessionConfig } from './utils/geminiClient';
+import {
+  buildDayFromSopTemplate,
+  loadSopTemplateRules,
+  saveSopTemplateRules,
+  type SopTemplateHourRule,
+} from './utils/sopTemplate';
 
 import { AgendaAiModal } from './components/AgendaAiModal';
 import { AiSettingsModal, type AiSettingsInitialTab } from './components/AiSettingsModal';
@@ -146,6 +155,7 @@ import { BotMatrixView } from './components/BotMatrixView';
 import { DiaryView } from './components/DiaryView';
 import { DualBoardView } from './components/DualBoardView';
 import { HourCommandCenter } from './components/HourCommandCenter';
+import { InteractiveCompass } from './components/InteractiveCompass';
 import {
   CloseCycleModal,
   DayMiniReportModal,
@@ -155,6 +165,7 @@ import {
 } from './components/Modals';
 import { MorningReadView } from './components/MorningReadView';
 import { NewsTicker } from './components/NewsTicker';
+import { SopTemplateModal } from './components/SopTemplateModal';
 import { ToolsView } from './components/ToolsView';
 
 const DEFAULT_UI_STATE: UiState = {
@@ -246,6 +257,10 @@ export default function App() {
   const [showRadarPanel, setShowRadarPanel] = useState(false);
   const [showAgendaAiModal, setShowAgendaAiModal] = useState(false);
   const [showAiSettingsModal, setShowAiSettingsModal] = useState(false);
+  const [showSopTemplateModal, setShowSopTemplateModal] = useState(false);
+  const [sopTemplateRules, setSopTemplateRules] = useState<SopTemplateHourRule[]>(() =>
+    loadSopTemplateRules(null)
+  );
   const [aiSettingsInitialTab, setAiSettingsInitialTab] = useState<AiSettingsInitialTab>('conexion');
   const [geminiConfig, setGeminiConfig] = useState<GeminiSessionConfig>(() => loadGeminiSessionConfig());
   const [aiPermission, setAiPermission] = useState<AiPermissionResult>({
@@ -261,6 +276,11 @@ export default function App() {
   const [miniInformeDia, setMiniInformeDia] = useState<DiaNombre | null>(null);
   const [pendingRangeModal, setPendingRangeModal] = useState<PendingRangeDraft | null>(null);
   const [isPaintingCompliance, setIsPaintingCompliance] = useState(false);
+  const [planBrushActive, setPlanBrushActive] = useState(false);
+  const [activeBrushTool, setActiveBrushTool] = useState<
+    { kind: 'category'; catKey: string } | { kind: 'eraser' } | { kind: 'markX' }
+  >({ kind: 'category', catKey: '⚡ Productividad' });
+  const [brushActivityText, setBrushActivityText] = useState('');
   const paintTargetRef = useRef<'Cumplido' | 'Pendiente'>('Cumplido');
   const [layoutMode, setLayoutMode] = useState<'auto' | 'pc' | 'mobile'>('auto');
 
@@ -300,6 +320,11 @@ export default function App() {
       active = false;
     };
   }, [cloudUser, aiPermissionRev]);
+
+  // Carga la plantilla personalizada S.O.P. del usuario activo
+  useEffect(() => {
+    setSopTemplateRules(loadSopTemplateRules(cloudUser?.uid || null));
+  }, [cloudUser?.uid]);
 
   const aplicarSnapshot = useCallback((d: Partial<SopSnapshot>) => {
     if (d.cicloConfig !== undefined) setCicloConfig(d.cicloConfig);
@@ -1037,6 +1062,52 @@ export default function App() {
     [fechasSemanaActiva]
   );
 
+  const pintarCeldaConPincel = useCallback(
+    (dia: DiaNombre, hora: number) => {
+      const iso = fechasSemanaActiva[dia].isoDate;
+      if (activeBrushTool.kind === 'eraser') {
+        setSchedulesByDate((prev) => {
+          const next = { ...prev };
+          const day = { ...(next[iso] || {}), [hora]: crearCeldaHoraDefault() };
+          const comp = compactarDia(day);
+          if (comp) next[iso] = comp;
+          else delete next[iso];
+          return next;
+        });
+        return;
+      }
+
+      if (activeBrushTool.kind === 'category') {
+        const catKey = categorias[activeBrushTool.catKey]
+          ? activeBrushTool.catKey
+          : Object.keys(categorias).find((k) => k !== 'Sin Asignar') || 'Sin Asignar';
+        const catCfg = categorias[catKey];
+        const customAct = brushActivityText.trim();
+        setSchedulesByDate((prev) => {
+          const next = { ...prev };
+          const cur = next[iso]?.[hora]
+            ? { ...crearCeldaHoraDefault(), ...next[iso][hora] }
+            : crearCeldaHoraDefault();
+          const nextActividad =
+            customAct ||
+            (cur.categoria === catKey && cur.actividad.trim()
+              ? cur.actividad
+              : catCfg?.shortLabel || '');
+          const updated: CeldaHora = {
+            ...cur,
+            categoria: catKey,
+            actividad: nextActividad,
+          };
+          const comp = compactarDia({ ...(next[iso] || {}), [hora]: updated });
+          if (comp) next[iso] = comp;
+          else delete next[iso];
+          return next;
+        });
+      }
+    },
+    [fechasSemanaActiva, activeBrushTool, categorias, brushActivityText]
+  );
+
   const marcarHorasDiaEnLote = (dia: DiaNombre) => {
     const iso = fechasSemanaActiva[dia].isoDate;
     setSchedulesByDate((prev) => {
@@ -1110,16 +1181,45 @@ export default function App() {
     showToast(`Bloque fijo replicado por fecha ISO hasta fin de ${c.alcanceFijo}`);
   };
 
-  const aplicarPlantillaSOPASemanaActual = () => {
+  const aplicarPlantillaSOPASemanaActual = (
+    customRules?: SopTemplateHourRule[],
+    opts?: { onlyEmpty?: boolean }
+  ) => {
+    const activeRules = customRules || sopTemplateRules;
+    const onlyEmpty = Boolean(opts?.onlyEmpty);
     setSchedulesByDate((prev) => {
       const next = { ...prev };
       DIAS.forEach((d) => {
         const iso = fechasSemanaActiva[d].isoDate;
-        next[iso] = crearPlantillaDiaSOP(d);
+        const tplDay =
+          activeRules && activeRules.length === 24
+            ? buildDayFromSopTemplate(d, activeRules)
+            : crearPlantillaDiaSOP(d);
+        if (!onlyEmpty) {
+          const comp = compactarDia(tplDay);
+          if (comp) next[iso] = comp;
+          else delete next[iso];
+        } else {
+          const mergedDay: Record<number, CeldaHora> = { ...(next[iso] || {}) };
+          HORAS.forEach((h) => {
+            const cur = mergedDay[h];
+            const occupied = Boolean(cur && cur.categoria && cur.categoria !== 'Sin Asignar');
+            if (!occupied && tplDay[h]) {
+              mergedDay[h] = tplDay[h];
+            }
+          });
+          const comp = compactarDia(mergedDay);
+          if (comp) next[iso] = comp;
+          else delete next[iso];
+        }
       });
       return next;
     });
-    showToast(`Plantilla Base S.O.P. cargada en Semana ${uiState.selectedWeekNum}`);
+    showToast(
+      onlyEmpty
+        ? `Plantilla Base aplicada en huecos vacíos de Semana ${uiState.selectedWeekNum}`
+        : `Plantilla Base cargada en Semana ${uiState.selectedWeekNum}`
+    );
   };
 
   const clonarSemanaAnteriorAActual = () => {
@@ -1704,7 +1804,7 @@ export default function App() {
       </select>
       <button
         type="button"
-        onClick={aplicarPlantillaSOPASemanaActual}
+        onClick={() => setShowSopTemplateModal(true)}
         className="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-semibold text-xs px-3 py-1.5 rounded-lg flex items-center gap-1 whitespace-nowrap cursor-pointer"
       >
         <Zap className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1761,16 +1861,18 @@ export default function App() {
           >
             Escribir en Diario
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              setClusterTargetIso(fechaDiaActivo.isoDate);
-              updateUi({ mainTab: 'botmatrix', botMatrixTab: 'diarioCfg' });
-            }}
-            className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 font-semibold text-xs px-3 py-1.5 rounded-lg whitespace-nowrap cursor-pointer"
-          >
-            Clúster Hoy ({stHoy.llenos}/9)
-          </button>
+          {!stHoy.completo && (
+            <button
+              type="button"
+              onClick={() => {
+                setClusterTargetIso(fechaDiaActivo.isoDate);
+                updateUi({ mainTab: 'botmatrix', botMatrixTab: 'diarioCfg' });
+              }}
+              className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 font-semibold text-xs px-3 py-1.5 rounded-lg whitespace-nowrap cursor-pointer"
+            >
+              Clúster Hoy ({stHoy.llenos}/9)
+            </button>
+          )}
         </div>
       </div>
     );
@@ -1816,15 +1918,38 @@ export default function App() {
       ))}
       <button
         type="button"
-        aria-pressed={uiState.quickMarkMode}
-        onClick={() => updateUi({ quickMarkMode: !uiState.quickMarkMode })}
-        className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap cursor-pointer ${
-          uiState.quickMarkMode
-            ? 'bg-emerald-600 text-white border-emerald-700'
+        aria-pressed={planBrushActive}
+        onClick={() => {
+          const nextActive = !planBrushActive;
+          setPlanBrushActive(nextActive);
+          if (uiState.quickMarkMode) updateUi({ quickMarkMode: false });
+          if (nextActive) {
+            if (uiState.agendaViewMode !== 'tabla') {
+              updateUi({ agendaViewMode: 'tabla' });
+            }
+            showToast('Modo Pincel activo: elige una categoría en Progreso Sem y arrastra sobre el calendario');
+          }
+        }}
+        className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer ${
+          planBrushActive
+            ? activeBrushTool.kind === 'markX'
+              ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
+              : activeBrushTool.kind === 'eraser'
+                ? 'bg-rose-600 text-white border-rose-700 shadow-xs'
+                : 'bg-indigo-600 text-white border-indigo-700 shadow-xs'
             : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
         }`}
       >
-        {uiState.quickMarkMode ? 'Modo Marcar (X) activo' : 'Modo Planificar'}
+        <Paintbrush className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+        <span>
+          {planBrushActive
+            ? activeBrushTool.kind === 'markX'
+              ? 'Pincel: Marcar (X)'
+              : activeBrushTool.kind === 'eraser'
+                ? 'Pincel: Borrador'
+                : `Pincel: ${categorias[activeBrushTool.catKey]?.shortLabel || 'Categoría'}`
+            : 'Modo Planificar'}
+        </span>
       </button>
       <button
         type="button"
@@ -1843,15 +1968,77 @@ export default function App() {
     const doneTotalHours =
       Object.values(matrixAnalysis.doneByCat).reduce((a, b) => a + b, 0) / 60;
     return (
-      <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
+      <div
+        className={`bg-white rounded-2xl border p-4 space-y-3 transition-colors ${
+          planBrushActive ? 'border-indigo-400 ring-2 ring-indigo-100' : 'border-slate-200'
+        }`}
+      >
         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
-          <h2 className="text-xs font-bold text-slate-700 whitespace-nowrap">
-            Progreso Sem {uiState.selectedWeekNum}
+          <h2 className="text-xs font-bold text-slate-700 whitespace-nowrap flex items-center gap-1.5">
+            {planBrushActive && <Paintbrush className="w-3.5 h-3.5 text-indigo-600" aria-hidden="true" />}
+            <span>Progreso Sem {uiState.selectedWeekNum}</span>
           </h2>
           <span className="text-[11px] font-mono-num font-bold text-indigo-600 whitespace-nowrap">
             {matrixAnalysis.totalCurrentHours.toFixed(0)}/168h · ✓ {doneTotalHours.toFixed(0)}h
           </span>
         </div>
+
+        {planBrushActive && (
+          <div className="bg-indigo-50/80 border border-indigo-200/80 rounded-xl p-2.5 space-y-2">
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="text-[11px] font-bold text-indigo-900">
+                Pincel activo · arrastra en la tabla
+              </span>
+              <button
+                type="button"
+                onClick={() => setPlanBrushActive(false)}
+                className="text-[11px] font-semibold text-slate-600 hover:text-slate-900 px-1.5 py-0.5 rounded bg-white border border-slate-200 cursor-pointer"
+              >
+                Salir
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                aria-pressed={activeBrushTool.kind === 'eraser'}
+                onClick={() => setActiveBrushTool({ kind: 'eraser' })}
+                className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                  activeBrushTool.kind === 'eraser'
+                    ? 'bg-rose-600 text-white'
+                    : 'bg-white text-slate-700 border border-slate-200 hover:bg-rose-50'
+                }`}
+              >
+                <Eraser className="w-3 h-3" aria-hidden="true" />
+                <span>Borrar</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={activeBrushTool.kind === 'markX'}
+                onClick={() => setActiveBrushTool({ kind: 'markX' })}
+                className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                  activeBrushTool.kind === 'markX'
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-white text-slate-700 border border-slate-200 hover:bg-emerald-50'
+                }`}
+              >
+                <CheckSquare className="w-3 h-3" aria-hidden="true" />
+                <span>Marcar (X)</span>
+              </button>
+            </div>
+            {activeBrushTool.kind === 'category' && (
+              <input
+                type="text"
+                maxLength={80}
+                aria-label="Actividad personalizada para el pincel"
+                placeholder="Etiqueta al pintar (opcional)…"
+                value={brushActivityText}
+                onChange={(e) => setBrushActivityText(e.target.value)}
+                className="w-full rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-indigo-500"
+              />
+            )}
+          </div>
+        )}
+
         <div className="space-y-1.5 max-h-[380px] overflow-y-auto pr-1">
           {Object.keys(categorias)
             .filter((c) => c !== 'Sin Asignar')
@@ -1862,13 +2049,38 @@ export default function App() {
               const pct = cat.meta > 0 ? Math.min(100, (totalH / cat.meta) * 100) : 0;
               const doneMin = matrixAnalysis.doneByCat[catKey] || 0;
               const donePct = totalMin > 0 ? Math.min(100, (doneMin / totalMin) * 100) : 0;
+              const isSelectedBrush =
+                planBrushActive &&
+                activeBrushTool.kind === 'category' &&
+                activeBrushTool.catKey === catKey;
               return (
-                <div key={cat.nombre} className="bg-slate-50 border border-slate-200/70 p-2 rounded-xl">
-                  <div className="flex justify-between items-center text-[11px] mb-1">
+                <button
+                  key={cat.nombre}
+                  type="button"
+                  aria-pressed={isSelectedBrush}
+                  onClick={() => {
+                    setActiveBrushTool({ kind: 'category', catKey });
+                    if (!planBrushActive) {
+                      setPlanBrushActive(true);
+                      if (uiState.agendaViewMode !== 'tabla') {
+                        updateUi({ agendaViewMode: 'tabla' });
+                      }
+                      showToast(`Pincel "${cat.shortLabel}" seleccionado · arrastra sobre la tabla 24h`);
+                    }
+                  }}
+                  title={`Usar ${cat.shortLabel} como pincel para pintar horas en el calendario`}
+                  className={`w-full text-left p-2 rounded-xl border transition-all cursor-pointer ${
+                    isSelectedBrush
+                      ? 'bg-indigo-50/90 border-indigo-500 ring-2 ring-indigo-200/80 shadow-xs'
+                      : 'bg-slate-50 border-slate-200/70 hover:border-indigo-300 hover:bg-white'
+                  }`}
+                >
+                  <div className="flex justify-between items-center text-[11px] mb-1 gap-1">
                     <span className="font-semibold text-slate-700 truncate">
                       {cat.emoji} {cat.shortLabel}
                     </span>
-                    <span className="font-mono-num font-semibold text-slate-600">
+                    <span className="font-mono-num font-semibold text-slate-600 shrink-0">
+                      {isSelectedBrush ? 'Pincel · ' : ''}
                       {totalH.toFixed(1)}h/{cat.meta}h
                     </span>
                   </div>
@@ -1889,7 +2101,7 @@ export default function App() {
                       {(doneMin / 60).toFixed(1)}h
                     </span>
                   </div>
-                </div>
+                </button>
               );
             })}
         </div>
@@ -2560,41 +2772,54 @@ export default function App() {
               : 'hidden md:block pb-20'
         }
       >
-        <header className="bg-white border-b border-slate-200 px-4 lg:px-6 py-3 flex items-center justify-between gap-4 lg:gap-8">
+        <header className="bg-white/95 backdrop-blur-xs border-b border-slate-200 px-4 lg:px-6 py-2.5 flex items-center justify-between gap-4 lg:gap-8">
           <a
             href="#agenda"
             onClick={(e) => {
               e.preventDefault();
               updateUi({ mainTab: 'agenda', navSubView: 'semana' });
             }}
-            className="text-lg font-extrabold tracking-tight text-slate-950 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-2.5 text-slate-950 whitespace-nowrap shrink-0 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded-lg"
           >
-            S.O.P. V6
+            <InteractiveCompass size={32} className="shadow-xs rounded-[9px]" />
+            <span className="font-brand-italic text-base lg:text-lg font-bold tracking-tight text-slate-900 group-hover:text-indigo-700 transition-colors">
+              Sistema Operativo Planificador
+            </span>
           </a>
 
-          <nav aria-label="Navegación principal" className="flex items-center gap-4 lg:gap-6 text-sm font-semibold">
+          <nav
+            aria-label="Navegación principal"
+            className="flex items-center gap-1 bg-slate-100/90 border border-slate-200/80 p-1 rounded-xl text-xs lg:text-sm font-semibold"
+          >
             {(
               [
-                ['agenda', 'Agenda'],
-                ['botmatrix', 'Bot Matrix'],
-                ['diario', 'Diario'],
-                ['herramientas', 'Herramientas'],
-              ] as Array<[MainTab, string]>
-            ).map(([tabId, label]) => (
-              <button
-                key={tabId}
-                type="button"
-                aria-current={uiState.mainTab === tabId ? 'page' : undefined}
-                onClick={() => updateUi({ mainTab: tabId })}
-                className={`whitespace-nowrap shrink-0 pb-1 border-b-2 transition-colors cursor-pointer ${
-                  uiState.mainTab === tabId
-                    ? 'border-indigo-600 text-indigo-700'
-                    : 'border-transparent text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
+                ['agenda', 'Agenda', Calendar],
+                ['botmatrix', 'Bot Matrix', Bot],
+                ['diario', 'Diario', BookOpen],
+                ['herramientas', 'Herramientas', SlidersHorizontal],
+              ] as Array<[MainTab, string, typeof Calendar]>
+            ).map(([tabId, label, Icon]) => {
+              const active = uiState.mainTab === tabId;
+              return (
+                <button
+                  key={tabId}
+                  type="button"
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => updateUi({ mainTab: tabId })}
+                  className={`whitespace-nowrap shrink-0 px-3 py-1.5 rounded-lg inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer ${
+                    active
+                      ? 'bg-white text-indigo-700 shadow-xs ring-1 ring-slate-900/5'
+                      : 'text-slate-600 hover:text-slate-950 hover:bg-white/60'
+                  }`}
+                >
+                  <Icon
+                    className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-indigo-600' : 'text-slate-400'}`}
+                    aria-hidden="true"
+                  />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
           </nav>
 
           <div className="shrink-0 flex items-center gap-2">
@@ -2660,42 +2885,58 @@ export default function App() {
           <aside className="flex flex-col gap-4 md:sticky md:top-16">
             {renderBarrasProgreso()}
 
-            <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <h2 className="text-xs font-bold text-slate-700">Clúster de Habilidad</h2>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setClusterTargetIso(fechaDiaActivo.isoDate);
-                    updateUi({ mainTab: 'botmatrix', botMatrixTab: 'diarioCfg' });
-                  }}
-                  className="text-xs font-semibold text-indigo-600 hover:underline cursor-pointer"
-                >
-                  Abrir 9 espacios
-                </button>
-              </div>
-              {(
+            {(() => {
+              const stHoySide = contarCamposCluster(dailyClusters[fechaDiaActivo.isoDate]);
+              const clusterRows = [
+                ...(!stHoySide.completo
+                  ? [
+                      [
+                        `Hoy (${fechaDiaActivo.etiquetaCorta})`,
+                        fechaDiaActivo.isoDate,
+                        stHoySide,
+                      ] as const,
+                    ]
+                  : []),
                 [
-                  [`Hoy (${fechaDiaActivo.etiquetaCorta})`, fechaDiaActivo.isoDate, contarCamposCluster(dailyClusters[fechaDiaActivo.isoDate])],
-                  [`Mañana (${datosManana.info.etiquetaCorta})`, datosManana.info.isoDate, datosManana.clusterStats],
-                ] as const
-              ).map(([label, iso, st]) => (
-                <div key={iso} className="bg-slate-50 border border-slate-200/80 rounded-xl p-2.5 space-y-1">
-                  <div className="flex justify-between items-center text-xs font-semibold text-slate-800">
-                    <span>{label}</span>
-                    <span className={`font-mono-num ${st.completo ? 'text-emerald-700' : 'text-purple-700'}`}>
-                      {st.llenos}/9
-                    </span>
+                  `Mañana (${datosManana.info.etiquetaCorta})`,
+                  datosManana.info.isoDate,
+                  datosManana.clusterStats,
+                ] as const,
+              ];
+              return (
+                <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-xs font-bold text-slate-700">Clúster de Habilidad</h2>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setClusterTargetIso(fechaDiaActivo.isoDate);
+                        updateUi({ mainTab: 'botmatrix', botMatrixTab: 'diarioCfg' });
+                      }}
+                      className="text-xs font-semibold text-indigo-600 hover:underline cursor-pointer"
+                    >
+                      Abrir 9 espacios
+                    </button>
                   </div>
-                  <div className="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-purple-600 rounded-full"
-                      style={{ width: `${(st.llenos / 9) * 100}%` }}
-                    />
-                  </div>
+                  {clusterRows.map(([label, iso, st]) => (
+                    <div key={iso} className="bg-slate-50 border border-slate-200/80 rounded-xl p-2.5 space-y-1">
+                      <div className="flex justify-between items-center text-xs font-semibold text-slate-800">
+                        <span>{label}</span>
+                        <span className={`font-mono-num ${st.completo ? 'text-emerald-700' : 'text-purple-700'}`}>
+                          {st.llenos}/9
+                        </span>
+                      </div>
+                      <div className="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-purple-600 rounded-full"
+                          style={{ width: `${(st.llenos / 9) * 100}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
+              );
+            })()}
 
             <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2">
               <div className="flex items-center justify-between">
@@ -2808,7 +3049,11 @@ export default function App() {
                   />
                 ) : (
                   <div className="w-full overflow-x-auto rounded-xl border border-slate-200">
-                    <table className="w-full min-w-[760px] table-fixed text-left excel-table text-xs">
+                    <table
+                      className={`w-full min-w-[760px] table-fixed text-left excel-table text-xs ${
+                        planBrushActive ? 'select-none' : ''
+                      }`}
+                    >
                       <thead>
                         <tr className="bg-slate-100 text-slate-700 font-bold">
                           <th className="p-1.5 w-[74px] text-center align-top">
@@ -2887,37 +3132,44 @@ export default function App() {
                               return (
                                 <td
                                   key={d}
-                                  onMouseDown={() => {
-                                    if (uiState.quickMarkMode) {
+                                  onMouseDown={(e) => {
+                                    if (!planBrushActive) return;
+                                    e.preventDefault();
+                                    setIsPaintingCompliance(true);
+                                    if (activeBrushTool.kind === 'markX') {
                                       paintTargetRef.current =
                                         cell.estado === 'Cumplido' ? 'Pendiente' : 'Cumplido';
-                                      setIsPaintingCompliance(true);
                                       toggleCumplimientoHora(d, h, paintTargetRef.current);
+                                    } else {
+                                      pintarCeldaConPincel(d, h);
                                     }
                                   }}
                                   onMouseEnter={() => {
-                                    if (
-                                      uiState.quickMarkMode &&
-                                      isPaintingCompliance &&
-                                      cell.estado !== paintTargetRef.current
-                                    ) {
-                                      toggleCumplimientoHora(d, h, paintTargetRef.current);
+                                    if (!planBrushActive || !isPaintingCompliance) return;
+                                    if (activeBrushTool.kind === 'markX') {
+                                      if (cell.estado !== paintTargetRef.current) {
+                                        toggleCumplimientoHora(d, h, paintTargetRef.current);
+                                      }
+                                    } else {
+                                      pintarCeldaConPincel(d, h);
                                     }
                                   }}
-                                  className={`p-1.5 align-top relative min-h-[54px] ${
+                                  className={`p-1.5 align-top relative min-h-[54px] transition-colors ${
                                     cell.estado === 'Cumplido' ? 'cell-cumplida-ring' : ''
-                                  }`}
+                                  } ${planBrushActive ? 'cursor-crosshair hover:ring-2 hover:ring-inset hover:ring-indigo-400/70' : ''}`}
                                   style={{ backgroundColor: isAss ? `${cat.color}14` : '#ffffff' }}
                                 >
                                   <button
                                     type="button"
                                     aria-label={`Abrir ${d} ${String(h).padStart(2, '0')}:00 ${cell.actividad || 'Bloque libre'}`}
                                     onClick={() => {
-                                      if (!uiState.quickMarkMode) {
+                                      if (!planBrushActive) {
                                         updateUi({ selectedDia: d, selectedHora: h, navSubView: 'hora' });
                                       }
                                     }}
-                                    className="w-full text-left pr-6 cursor-pointer"
+                                    className={`w-full text-left pr-6 ${
+                                      planBrushActive ? 'cursor-crosshair' : 'cursor-pointer'
+                                    }`}
                                   >
                                     <div
                                       className="font-semibold text-[11px] truncate"
@@ -2977,13 +3229,31 @@ export default function App() {
               : 'block md:hidden pb-24 min-h-screen bg-slate-50'
         }
       >
+        {/* Barra superior persistente en modo teléfono con botón siempre visible para volver a PC */}
+        <div className="sticky top-0 z-40 h-11 bg-white/95 backdrop-blur-xs border-b border-slate-200 px-3 flex items-center justify-between gap-2">
+          <div className="inline-flex items-center gap-2 min-w-0">
+            <InteractiveCompass size={22} className="rounded-md" />
+            <span className="font-brand-italic text-xs font-bold text-slate-900 truncate">
+              Sistema Operativo Planificador
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setLayoutMode('pc')}
+            className="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
+          >
+            <Monitor className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Volver a Escritorio</span>
+          </button>
+        </div>
+
         {uiState.mainTab === 'agenda' ? (
           <div className="p-4 max-w-md mx-auto space-y-4 animate-fade-in">
             {uiState.mobileDrill === 'days' && (
               <>
                 <div className="bg-slate-900 text-white rounded-2xl p-4 space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-slate-300">S.O.P. V6 · {currentIsoWeekKey}</span>
+                    <span className="text-xs font-bold text-slate-300 font-mono-num">{currentIsoWeekKey}</span>
                     <div className="flex items-center gap-2">
                       {isFirebaseConfigured() && (
                         <button
@@ -3293,7 +3563,7 @@ export default function App() {
             setShowSundayWizard(false);
             updateUi({ mainTab: 'botmatrix', botMatrixTab: tab });
           }}
-          onApplyTemplate={aplicarPlantillaSOPASemanaActual}
+          onApplyTemplate={() => aplicarPlantillaSOPASemanaActual()}
           onClonePrevWeek={clonarSemanaAnteriorAActual}
           onDistributeTasks={repartirTareasPendientes}
           onClose={() => setShowSundayWizard(false)}
@@ -3454,6 +3724,8 @@ export default function App() {
       {showAgendaAiModal && (
         <AgendaAiModal
           selectedDia={uiState.selectedDia}
+          selectedPeriodo={uiState.selectedPeriodo}
+          aniosDelPeriodoActivo={aniosDelPeriodoActivo}
           weekLabel={`Semana ${uiState.selectedWeekNum} (${currentIsoWeekKey})`}
           fechasSemanaActiva={fechasSemanaActiva}
           categorias={categorias}
@@ -3480,21 +3752,76 @@ export default function App() {
             setShowAiSettingsModal(true);
           }}
           onOpenAuthGate={handleOpenAuthGate}
-          onApplySlots={(slots) => {
-            const nextSchedules = applyAgendaAiSlotsToSchedules(
+          onApplySlots={(slots, horizon, onlyEmpty) => {
+            const { nextSchedules, appliedCells, touchedDays } = applyAgendaAiSlotsToHorizon({
               schedulesByDate,
-              fechasSemanaActiva,
-              slots
-            );
+              horizon,
+              slots,
+              onlyEmpty,
+            });
             setSchedulesByDate(nextSchedules);
             void savePersistedSnapshot(
               { ...buildSnapshot(), schedulesByDate: nextSchedules },
               cloudUser?.uid || null
             );
             setShowAgendaAiModal(false);
-            showToast(`IA aplicó ${slots.length} ${slots.length === 1 ? 'bloque' : 'bloques'} en tu agenda`);
+            showToast(
+              `IA aplicó ${appliedCells} ${appliedCells === 1 ? 'bloque' : 'bloques'} en ${touchedDays} ${touchedDays === 1 ? 'día' : 'días'} (${horizon.shortLabel})`
+            );
           }}
           onClose={() => setShowAgendaAiModal(false)}
+        />
+      )}
+
+      {showSopTemplateModal && (
+        <SopTemplateModal
+          selectedWeekNum={uiState.selectedWeekNum}
+          currentIsoWeekKey={currentIsoWeekKey}
+          rules={sopTemplateRules}
+          categorias={categorias}
+          bloquesDia={bloquesDia}
+          historialBloques={historialBloques}
+          pendingTasksCount={tasks.filter((x) => !x.asignada).length}
+          onSaveRules={(nextRules) => {
+            setSopTemplateRules(nextRules);
+            saveSopTemplateRules(cloudUser?.uid || null, nextRules);
+            showToast('Plantilla Base guardada');
+          }}
+          onApplyTemplate={(nextRules, opts) => {
+            aplicarPlantillaSOPASemanaActual(nextRules, opts);
+          }}
+          onClonePrevWeek={clonarSemanaAnteriorAActual}
+          onDistributeTasks={repartirTareasPendientes}
+          onGuardarBloqueHorario={(id, campo, valor) => {
+            const v = Math.max(0, Math.min(23, Number(valor) || 0));
+            const b = bloquesDia.find((x) => x.id === id);
+            if (!b) return;
+            setHistorialBloques((prev) => [
+              ...prev,
+              { fecha: new Date().toISOString(), bloque: b.nombre, campo, de: b[campo], a: v },
+            ]);
+            setBloquesDia((prev) => prev.map((x) => (x.id === id ? { ...x, [campo]: v } : x)));
+          }}
+          onUpdateCategoria={(key, patch) =>
+            setCategorias((prev) => (prev[key] ? { ...prev, [key]: { ...prev[key], ...patch } } : prev))
+          }
+          onDeleteCategoria={(key) => {
+            if (key === 'Sin Asignar') return;
+            setCategorias((prev) => {
+              const n = { ...prev };
+              delete n[key];
+              return n;
+            });
+          }}
+          onCreateCategoria={(nombre, emoji, color, meta) => {
+            const full = `${emoji} ${nombre}`;
+            setCategorias((prev) => ({
+              ...prev,
+              [full]: { nombre: full, emoji, shortLabel: nombre, color, meta },
+            }));
+            showToast(`Canon "${nombre}" creado`);
+          }}
+          onClose={() => setShowSopTemplateModal(false)}
         />
       )}
 
