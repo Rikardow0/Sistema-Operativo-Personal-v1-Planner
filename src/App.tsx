@@ -282,6 +282,7 @@ export default function App() {
   >({ kind: 'category', catKey: '⚡ Productividad' });
   const [brushActivityText, setBrushActivityText] = useState('');
   const paintTargetRef = useRef<'Cumplido' | 'Pendiente'>('Cumplido');
+  const agendaNavScrollRef = useRef<HTMLDivElement | null>(null);
   const [layoutMode, setLayoutMode] = useState<'auto' | 'pc' | 'mobile'>('auto');
 
   // Firebase Auth + Perfil único en la nube por cuenta de Google
@@ -1731,8 +1732,14 @@ export default function App() {
       selectedSemester: Math.floor(m / 6) + 1,
     });
 
-  const renderNavegador = () => (
-    <div className="flex flex-wrap items-center gap-2">
+  const renderNavegador = (singleRow = false) => (
+    <div
+      className={
+        singleRow
+          ? 'flex flex-nowrap items-center gap-2 shrink-0'
+          : 'flex flex-wrap items-center gap-2'
+      }
+    >
       <select
         aria-label="Periodo presidencial"
         className={SEL}
@@ -2772,7 +2779,7 @@ export default function App() {
               : 'hidden md:block pb-20'
         }
       >
-        <header className="bg-white/95 backdrop-blur-xs border-b border-slate-200 px-4 lg:px-6 py-2.5 flex items-center justify-between gap-4 lg:gap-8">
+        <header className="bg-white/95 backdrop-blur-xs border-b border-slate-200 px-3 lg:px-5 py-2.5 flex items-center justify-between gap-2 lg:gap-4 xl:gap-6">
           <a
             href="#agenda"
             onClick={(e) => {
@@ -2781,15 +2788,15 @@ export default function App() {
             }}
             className="inline-flex items-center gap-2.5 text-slate-950 whitespace-nowrap shrink-0 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded-lg"
           >
-            <InteractiveCompass size={32} className="shadow-xs rounded-[9px]" />
-            <span className="font-brand-italic text-base lg:text-lg font-bold tracking-tight text-slate-900 group-hover:text-indigo-700 transition-colors">
+            <InteractiveCompass size={34} className="shadow-xs rounded-[9px]" />
+            <span className="font-brand-italic text-xl xl:text-2xl leading-tight font-bold tracking-normal text-slate-900 group-hover:text-indigo-700 transition-colors">
               Sistema Operativo Planificador
             </span>
           </a>
 
           <nav
             aria-label="Navegación principal"
-            className="flex items-center gap-1 bg-slate-100/90 border border-slate-200/80 p-1 rounded-xl text-xs lg:text-sm font-semibold"
+            className="flex items-center gap-0.5 xl:gap-1 bg-slate-100/90 border border-slate-200/80 p-1 rounded-xl text-xs xl:text-sm font-semibold"
           >
             {(
               [
@@ -2806,7 +2813,7 @@ export default function App() {
                   type="button"
                   aria-current={active ? 'page' : undefined}
                   onClick={() => updateUi({ mainTab: tabId })}
-                  className={`whitespace-nowrap shrink-0 px-3 py-1.5 rounded-lg inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer ${
+                  className={`whitespace-nowrap shrink-0 px-2.5 xl:px-3 py-1.5 rounded-lg inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer ${
                     active
                       ? 'bg-white text-indigo-700 shadow-xs ring-1 ring-slate-900/5'
                       : 'text-slate-600 hover:text-slate-950 hover:bg-white/60'
@@ -2822,7 +2829,7 @@ export default function App() {
             })}
           </nav>
 
-          <div className="shrink-0 flex items-center gap-2">
+          <div className="shrink-0 flex items-center gap-1.5 xl:gap-2">
             {isFirebaseConfigured() &&
               (cloudUser ? (
                 <button
@@ -2854,10 +2861,11 @@ export default function App() {
                   type="button"
                   disabled={cloudAuthBusy}
                   onClick={() => handleGoogleSignIn()}
+                  title="Conectar Perfil Google"
                   className="border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-semibold px-2.5 py-2 rounded-lg whitespace-nowrap flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
                   <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>{cloudAuthBusy ? 'Conectando…' : 'Perfil Google'}</span>
+                  <span className="hidden xl:inline">{cloudAuthBusy ? 'Conectando…' : 'Perfil Google'}</span>
                 </button>
               ))}
             <button
@@ -2872,10 +2880,12 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowRadarPanel((prev) => !prev)}
-              className="bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold px-3.5 py-2 rounded-lg whitespace-nowrap flex items-center gap-1.5 cursor-pointer"
+              title="Abrir Radar de Vacíos"
+              className="bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold px-2.5 xl:px-3.5 py-2 rounded-lg whitespace-nowrap flex items-center gap-1.5 cursor-pointer"
             >
               <Radar className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Radar de Vacíos</span>
+              <span className="hidden xl:inline">Radar de Vacíos</span>
+              <span className="xl:hidden">Radar</span>
             </button>
           </div>
         </header>
@@ -2978,12 +2988,37 @@ export default function App() {
           <section className="bg-white border border-slate-200 rounded-2xl p-5 min-w-0 overflow-hidden">
             {uiState.mainTab === 'agenda' ? (
               <div className="flex flex-col gap-4 animate-fade-in">
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
-                  <span className="text-xs font-semibold text-slate-500">
-                    Ciclo {cicloConfig.anioBase}–{cicloConfig.anioBase + 15} · Semana ISO{' '}
-                    <span className="font-mono-num text-slate-800">{currentIsoWeekKey}</span>
-                  </span>
-                  {renderNavegador()}
+                <div className="w-full max-w-full min-w-0 flex items-center gap-1.5 pb-2 border-b border-slate-100">
+                  <button
+                    type="button"
+                    aria-label="Desplazar barra hacia la izquierda"
+                    onClick={() =>
+                      agendaNavScrollRef.current?.scrollBy({ left: -240, behavior: 'smooth' })
+                    }
+                    className="shrink-0 w-7 h-7 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 flex items-center justify-center cursor-pointer"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                  <div
+                    ref={agendaNavScrollRef}
+                    className="flex-1 min-w-0 overflow-x-auto sop-hscroll flex flex-nowrap items-center justify-between gap-3 pb-1.5"
+                  >
+                    <span className="text-xs font-semibold text-slate-500 whitespace-nowrap shrink-0">
+                      Ciclo {cicloConfig.anioBase}–{cicloConfig.anioBase + 15} · Semana ISO{' '}
+                      <span className="font-mono-num text-slate-800">{currentIsoWeekKey}</span>
+                    </span>
+                    {renderNavegador(true)}
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Desplazar barra hacia la derecha"
+                    onClick={() =>
+                      agendaNavScrollRef.current?.scrollBy({ left: 240, behavior: 'smooth' })
+                    }
+                    className="shrink-0 w-7 h-7 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 flex items-center justify-center cursor-pointer"
+                  >
+                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
                 </div>
 
                 {renderBannerDiarioSemana()}
