@@ -107,6 +107,13 @@ import {
   verificarCumplimientoObjetivoEnFecha,
 } from './utils/metrics';
 import { construirPoolNoticias } from './utils/news';
+import {
+  MAX_MINUTE_COLORS,
+  findMinutesAtCapacity,
+  formatMinuteList,
+  normalizeMinuteRange,
+  rebuildHourMinutesAfterRemoval,
+} from './utils/minuteBlocks';
 import { validarSnapshotImportado } from './utils/validation';
 import {
   clearAllLocalStorageAndIdb,
@@ -2179,8 +2186,15 @@ export default function App() {
           showToast(`Copiado a ${horasTarget.length} hora(s) en ${diasTarget.join(', ')}`);
         }}
         onAddMinuteSubBlock={(desde, hasta, titulo, desc, cat) => {
-          const d = Math.max(0, Math.min(59, Number(desde) || 0));
-          const hMax = Math.max(d, Math.min(59, Number(hasta) || 0));
+          const { desde: d, hasta: hMax } = normalizeMinuteRange(desde, hasta);
+          const existingBlocks = curCell.subBloquesMinutos || [];
+          const saturated = findMinutesAtCapacity(existingBlocks, d, hMax, MAX_MINUTE_COLORS);
+          if (saturated.length > 0) {
+            showToast(
+              `Capacidad máxima (${MAX_MINUTE_COLORS} colores/min) alcanzada en ${formatMinuteList(saturated)}`
+            );
+            return false;
+          }
           setMinutesByDateHour((prev) => {
             const cur = { ...(prev[minKeyActual] || {}) };
             for (let i = d; i <= hMax; i++) {
@@ -2201,18 +2215,24 @@ export default function App() {
           setCeldaEnFecha(fechaDiaActivo.isoDate, uiState.selectedHora, {
             ...curCell,
             subBloquesMinutos: [
-              ...(curCell.subBloquesMinutos || []),
+              ...existingBlocks,
               { desde: d, hasta: hMax, titulo, categoria: cat },
             ],
           });
+          return true;
         }}
         onRemoveMinuteSubBlock={(idx) => {
           const sb = curCell.subBloquesMinutos[idx];
           if (!sb) return;
+          const remainingSubBloques = curCell.subBloquesMinutos.filter((_, i) => i !== idx);
           setMinutesByDateHour((prev) => {
-            const cur = { ...(prev[minKeyActual] || {}) };
-            for (let i = sb.desde; i <= sb.hasta; i++) delete cur[i];
-            const comp = compactarMinutosDeHora(cur);
+            const rebuilt = rebuildHourMinutesAfterRemoval({
+              existingMinutes: prev[minKeyActual],
+              remainingSubBloques,
+              removedBlock: sb,
+              fallbackActivity: curCell.actividad || 'Sub-bloque',
+            });
+            const comp = compactarMinutosDeHora(rebuilt);
             const next = { ...prev };
             if (comp) next[minKeyActual] = comp;
             else delete next[minKeyActual];
@@ -2220,7 +2240,7 @@ export default function App() {
           });
           setCeldaEnFecha(fechaDiaActivo.isoDate, uiState.selectedHora, {
             ...curCell,
-            subBloquesMinutos: curCell.subBloquesMinutos.filter((_, i) => i !== idx),
+            subBloquesMinutos: remainingSubBloques,
           });
         }}
       />

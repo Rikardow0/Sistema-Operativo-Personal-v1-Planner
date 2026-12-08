@@ -13,6 +13,14 @@ import type {
   TipoAsignacion,
 } from '../types/sop';
 import { generarHorasDeBloque, obtenerMinutoDeHora } from '../utils/dates';
+import {
+  MAX_MINUTE_COLORS,
+  findMinutesAtCapacity,
+  formatMinuteList,
+  normalizeMinuteRange,
+  resolveCategoryColor,
+  resolveMinuteTileVisual,
+} from '../utils/minuteBlocks';
 
 interface HourCommandCenterProps {
   selectedPeriodoLabel: string;
@@ -35,7 +43,13 @@ interface HourCommandCenterProps {
   onUpdateHour: (patch: Partial<CeldaHora>) => void;
   onPropagateFixed: () => void;
   onCloneHour: (horasTarget: number[], diasTarget: DiaNombre[]) => void;
-  onAddMinuteSubBlock: (desde: number, hasta: number, titulo: string, desc: string, categoria: string) => void;
+  onAddMinuteSubBlock: (
+    desde: number,
+    hasta: number,
+    titulo: string,
+    desc: string,
+    categoria: string
+  ) => boolean | void;
   onRemoveMinuteSubBlock: (idx: number) => void;
 }
 
@@ -81,6 +95,13 @@ export function HourCommandCenter({
   const safeSubMinCat = categorias[subMinCat]
     ? subMinCat
     : Object.keys(categorias)[0] || 'Sin Asignar';
+  const activeMinuteRange = normalizeMinuteRange(subMinDesde, subMinHasta);
+  const saturatedMinutesInRange = findMinutesAtCapacity(
+    currentHourData.subBloquesMinutos,
+    activeMinuteRange.desde,
+    activeMinuteRange.hasta,
+    MAX_MINUTE_COLORS
+  );
 
   return (
     <div className="space-y-4 animate-fade-in">
@@ -385,34 +406,51 @@ export function HourCommandCenter({
       </div>
 
       <div className={`${CARD} space-y-3`}>
-        <div className="flex items-center justify-between text-xs">
-          <span className="font-bold text-slate-700">Agrupaciones de 60 Minutos</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2">
+            <span className="font-bold text-slate-700">Agrupaciones de 60 Minutos</span>
+            <span className="text-[11px] font-medium text-slate-500">
+              Máx. {MAX_MINUTE_COLORS} colores/min
+            </span>
+          </div>
           <span className="font-mono-num text-indigo-600 font-semibold">
-            :{String(subMinDesde).padStart(2, '0')} – :{String(subMinHasta).padStart(2, '0')}
+            :{String(activeMinuteRange.desde).padStart(2, '0')} – :
+            {String(activeMinuteRange.hasta).padStart(2, '0')}
           </span>
         </div>
 
         <div className="grid grid-cols-10 sm:grid-cols-12 gap-1">
           {Array.from({ length: 60 }, (_, i) => {
             const m = obtenerMinutoDeHora(minutesByDateHour, minKeyActual, i);
-            const inRange = i >= subMinDesde && i <= subMinHasta;
+            const visual = resolveMinuteTileVisual({
+              minute: i,
+              subBloques: currentHourData.subBloquesMinutos,
+              fallbackCell: m,
+              categorias,
+              maxColors: MAX_MINUTE_COLORS,
+            });
+            const inRange = i >= activeMinuteRange.desde && i <= activeMinuteRange.hasta;
             return (
               <button
                 key={i}
                 type="button"
-                aria-label={`Minuto ${i}: ${m.actividad || m.categoria}`}
+                title={visual.tooltip}
+                aria-label={visual.tooltip}
+                data-minute={i}
+                data-minute-colors={visual.colors.length}
                 onClick={() => {
                   setSubMinDesde(i);
                   setSubMinHasta(Math.min(59, i + 14));
                 }}
                 className={`h-6 rounded text-[10px] font-mono-num font-bold transition-transform cursor-pointer ${
-                  inRange ? 'ring-2 ring-indigo-600 scale-105' : ''
-                } ${m.categoria === 'Sin Asignar' ? 'text-slate-600' : 'text-white'}`}
+                  inRange ? 'ring-2 ring-indigo-600 scale-105 z-10' : ''
+                } ${
+                  visual.colors.length === 0
+                    ? 'text-slate-600'
+                    : 'text-white [text-shadow:0_1px_2px_rgba(15,23,42,0.9),0_0_4px_rgba(15,23,42,0.55)]'
+                }`}
                 style={{
-                  backgroundColor:
-                    m.categoria === 'Sin Asignar'
-                      ? '#e2e8f0'
-                      : categorias[m.categoria]?.color || '#64748b',
+                  background: visual.background,
                 }}
               >
                 {i}
@@ -471,34 +509,63 @@ export function HourCommandCenter({
             type="button"
             className={BTN}
             onClick={() => {
-              onAddMinuteSubBlock(subMinDesde, subMinHasta, subMinTitulo, subMinDesc, safeSubMinCat);
-              setSubMinTitulo('');
-              setSubMinDesc('');
+              const added = onAddMinuteSubBlock(
+                activeMinuteRange.desde,
+                activeMinuteRange.hasta,
+                subMinTitulo,
+                subMinDesc,
+                safeSubMinCat
+              );
+              if (added !== false) {
+                setSubMinTitulo('');
+                setSubMinDesc('');
+              }
             }}
           >
             Añadir sub-bloque
           </button>
         </div>
 
-        {(currentHourData.subBloquesMinutos || []).map((sb, i) => (
-          <div
-            key={`${sb.desde}-${sb.hasta}-${i}`}
-            className="flex justify-between items-center text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5"
-          >
-            <span className="font-mono-num">
-              :{String(sb.desde).padStart(2, '0')} – :{String(sb.hasta).padStart(2, '0')} ·{' '}
-              {sb.titulo || sb.categoria}
+        {saturatedMinutesInRange.length > 0 && (
+          <div className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5">
+            Capacidad máxima ({MAX_MINUTE_COLORS}/{MAX_MINUTE_COLORS} colores) alcanzada en{' '}
+            <span className="font-mono-num font-bold">
+              {formatMinuteList(saturatedMinutesInRange)}
             </span>
-            <button
-              type="button"
-              aria-label={`Eliminar sub-bloque ${sb.titulo || sb.categoria}`}
-              className="text-rose-600 font-bold cursor-pointer"
-              onClick={() => onRemoveMinuteSubBlock(i)}
-            >
-              ✕
-            </button>
+            . Ajusta el rango o elimina un sub-bloque existente para agregar otro color.
           </div>
-        ))}
+        )}
+
+        {(currentHourData.subBloquesMinutos || []).map((sb, i) => {
+          const sbRange = normalizeMinuteRange(sb.desde, sb.hasta);
+          const sbColor = resolveCategoryColor(sb.categoria, categorias);
+          return (
+            <div
+              key={`${sbRange.desde}-${sbRange.hasta}-${i}`}
+              className="flex justify-between items-center gap-2 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5"
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <span
+                  className="w-2.5 h-2.5 rounded-full shrink-0 border border-slate-900/10"
+                  style={{ backgroundColor: sbColor }}
+                  title={sb.categoria}
+                />
+                <span className="font-mono-num truncate">
+                  :{String(sbRange.desde).padStart(2, '0')} – :
+                  {String(sbRange.hasta).padStart(2, '0')} · {sb.titulo || sb.categoria}
+                </span>
+              </span>
+              <button
+                type="button"
+                aria-label={`Eliminar sub-bloque ${sb.titulo || sb.categoria}`}
+                className="text-rose-600 font-bold cursor-pointer shrink-0"
+                onClick={() => onRemoveMinuteSubBlock(i)}
+              >
+                ✕
+              </button>
+            </div>
+          );
+        })}
       </div>
 
       <div className={`${CARD} space-y-3`}>

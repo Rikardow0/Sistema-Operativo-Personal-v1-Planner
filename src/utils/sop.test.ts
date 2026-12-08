@@ -752,6 +752,99 @@ test('sopTemplate builds customizable 24h weekday and Sunday schedules accuratel
   assert.equal(sunday[10]?.actividad, 'Planificación estratégica');
 });
 
+test('minuteBlocks supports up to 4 overlapping colors per minute and preserves overlaps on delete', async () => {
+  const {
+    MAX_MINUTE_COLORS,
+    buildMultiColorBackground,
+    findMinutesAtCapacity,
+    rebuildHourMinutesAfterRemoval,
+    resolveMinuteTileVisual,
+  } = await import('./minuteBlocks');
+
+  const fallbackEmpty = {
+    minute: 10,
+    categoria: 'Sin Asignar',
+    actividad: '',
+    estado: 'Pendiente' as const,
+  };
+
+  const blocks = [
+    { desde: 6, hasta: 20, titulo: 'Parada de manos', categoria: '🏃 Rutina Física' },
+    { desde: 6, hasta: 20, titulo: 'Música', categoria: '📖 Costumbre de Erudición' },
+    { desde: 10, hasta: 15, titulo: 'Flex', categoria: '🧘 Flex' },
+    { desde: 10, hasta: 12, titulo: 'Enfoque', categoria: '⚡ Productividad' },
+  ];
+
+  // 0 colors
+  const v0 = resolveMinuteTileVisual({
+    minute: 2,
+    subBloques: blocks,
+    fallbackCell: fallbackEmpty,
+    categorias: CANONES_PRECONFIGURADOS,
+  });
+  assert.equal(v0.colors.length, 0);
+  assert.equal(v0.background, '#e2e8f0');
+
+  // 2 overlapping colors on minute 6
+  const v2 = resolveMinuteTileVisual({
+    minute: 6,
+    subBloques: blocks,
+    fallbackCell: fallbackEmpty,
+    categorias: CANONES_PRECONFIGURADOS,
+  });
+  assert.equal(v2.colors.length, 2);
+  assert.ok(v2.background.startsWith('linear-gradient(90deg, '));
+  assert.ok(v2.background.includes('0%') && v2.background.includes('50%') && v2.background.includes('100%'));
+  assert.equal(v2.isAtCapacity, false);
+
+  // 3 overlapping colors on minute 14
+  const v3 = resolveMinuteTileVisual({
+    minute: 14,
+    subBloques: blocks,
+    fallbackCell: fallbackEmpty,
+    categorias: CANONES_PRECONFIGURADOS,
+  });
+  assert.equal(v3.colors.length, 3);
+  assert.equal(v3.isAtCapacity, false);
+
+  // 4 overlapping colors on minute 10 (at capacity)
+  const v4 = resolveMinuteTileVisual({
+    minute: 10,
+    subBloques: blocks,
+    fallbackCell: fallbackEmpty,
+    categorias: CANONES_PRECONFIGURADOS,
+  });
+  assert.equal(v4.colors.length, MAX_MINUTE_COLORS);
+  assert.equal(v4.isAtCapacity, true);
+  assert.equal(
+    v4.background,
+    buildMultiColorBackground([
+      CANONES_PRECONFIGURADOS['🏃 Rutina Física'].color,
+      CANONES_PRECONFIGURADOS['📖 Costumbre de Erudición'].color,
+      CANONES_PRECONFIGURADOS['🧘 Flex'].color,
+      CANONES_PRECONFIGURADOS['⚡ Productividad'].color,
+    ])
+  );
+
+  // Capacity check blocks adding a 5th block overlapping 10..12, allows 13..20
+  assert.deepEqual(findMinutesAtCapacity(blocks, 8, 14), [10, 11, 12]);
+  assert.deepEqual(findMinutesAtCapacity(blocks, 13, 20), []);
+
+  // Deleting the 4th sub-block preserves the 3rd sub-block on minutes 10..12
+  const rebuilt = rebuildHourMinutesAfterRemoval({
+    existingMinutes: {
+      10: { minute: 10, categoria: '⚡ Productividad', actividad: 'Enfoque', estado: 'Cumplido' },
+      11: { minute: 11, categoria: '⚡ Productividad', actividad: 'Enfoque', estado: 'Pendiente' },
+    },
+    remainingSubBloques: blocks.slice(0, 3),
+    removedBlock: blocks[3],
+  });
+  assert.equal(rebuilt[10]?.categoria, '🧘 Flex');
+  assert.equal(rebuilt[10]?.actividad, 'Flex');
+  assert.equal(rebuilt[10]?.estado, 'Cumplido');
+  assert.equal(rebuilt[11]?.categoria, '🧘 Flex');
+});
+
 
 
 
