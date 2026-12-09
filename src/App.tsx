@@ -5,14 +5,18 @@ import {
   BookOpen,
   Bot,
   Calendar,
+  Check,
   CheckSquare,
   Compass,
+  Database,
   Eraser,
   Info,
+  Loader2,
   LogIn,
   Monitor,
   Paintbrush,
   Radar,
+  Save,
   Settings,
   SlidersHorizontal,
   Smartphone,
@@ -101,9 +105,12 @@ import {
   sumarDiasAFechaIso,
 } from './utils/dates';
 import {
+  applyClusterFieldUpdate,
   calcularAnalisisSemanal,
   calcularMetricasCumplimientoSemana,
   contarCamposCluster,
+  isMonthlyClusterField,
+  resolveClusterForDate,
   verificarCumplimientoObjetivoEnFecha,
 } from './utils/metrics';
 import { construirPoolNoticias } from './utils/news';
@@ -124,13 +131,18 @@ import {
 } from './utils/storage';
 import {
   cancelInFlightGoogleSignIn,
+  computeSnapshotContentKey,
   deleteSnapshotFromFirestore,
   formatCloudErrorForUi,
+  formatCompactWriteCount,
+  getFirestoreWriteQuotaEstimate,
   getRecommendedGoogleAuthMethod,
   getSavedAuthPreference,
   hasPendingRedirectAuth,
+  isCloudQuotaPaused,
   isFirebaseConfigured,
   loadSnapshotFromFirestore,
+  markSnapshotSyncedInCloud,
   resolvePendingRedirectAuth,
   saveSnapshotToFirestore,
   selectHydrationSource,
@@ -138,10 +150,12 @@ import {
   signInCloudWithGoogle,
   signOutCloud,
   subscribeToCloudAuth,
+  subscribeToWriteQuota,
   syncSnapshotToDriveWebhook,
   updateUserProfile,
   type CloudProfile,
   type CloudUser,
+  type FirestoreWriteQuotaEstimate,
   type GoogleAuthMethod,
 } from './utils/cloudSync';
 import { exportarExcelCompleto } from './utils/excelExport';
@@ -202,6 +216,19 @@ export default function App() {
   const [storageError, setStorageError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [saveNotice, setSaveNotice] = useState<{
+    text: string;
+    tone: 'cloud' | 'local' | 'warn';
+  } | null>(null);
+  const saveNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [isSavingNow, setIsSavingNow] = useState(false);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [justSaved, setJustSaved] = useState(false);
+  const justSavedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [lastSavedLabel, setLastSavedLabel] = useState<string | null>(null);
+  const [writeQuota, setWriteQuota] = useState<FirestoreWriteQuotaEstimate>(() =>
+    getFirestoreWriteQuotaEstimate()
+  );
 
   const showToast = useCallback((msg: string) => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -209,9 +236,36 @@ export default function App() {
     toastTimerRef.current = setTimeout(() => setToast(null), 3400);
   }, []);
 
+  const showSaveNotice = useCallback(
+    (text: string, tone: 'cloud' | 'local' | 'warn' = 'cloud') => {
+      if (saveNoticeTimerRef.current) clearTimeout(saveNoticeTimerRef.current);
+      setSaveNotice({ text, tone });
+      saveNoticeTimerRef.current = setTimeout(() => setSaveNotice(null), 2800);
+    },
+    []
+  );
+
+  const triggerJustSaved = useCallback(() => {
+    const nowLabel = new Date().toLocaleTimeString('es-CO', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    setLastSavedLabel(nowLabel);
+    setHasUnsavedChanges(false);
+    setJustSaved(true);
+    if (justSavedTimerRef.current) clearTimeout(justSavedTimerRef.current);
+    justSavedTimerRef.current = setTimeout(() => setJustSaved(false), 2200);
+  }, []);
+
   useEffect(() => {
+    const unsub = subscribeToWriteQuota(() => {
+      setWriteQuota(getFirestoreWriteQuotaEstimate());
+    });
     return () => {
+      unsub();
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (saveNoticeTimerRef.current) clearTimeout(saveNoticeTimerRef.current);
+      if (justSavedTimerRef.current) clearTimeout(justSavedTimerRef.current);
     };
   }, []);
 
@@ -599,19 +653,28 @@ export default function App() {
             });
 
             if (decision.source === 'cloud' && validatedCloud.ok) {
+              markSnapshotSyncedInCloud(cloudUser.uid, validatedCloud.data);
               aplicarSnapshot(validatedCloud.data);
               void savePersistedSnapshot(validatedCloud.data as SopSnapshot, cloudUser.uid);
               setCloudSyncStatus('Perfil sincronizado en la nube');
               showToast(`Datos cargados: ${res.profile?.displayName || cloudUser.email || 'Google'}`);
             } else if (decision.source === 'uid_local') {
-              setCloudSyncStatus('Cuenta verificada · sincronizando respaldo local');
+              setCloudSyncStatus(
+                res.quotaExceeded
+                  ? res.error || 'Cuota diaria de Firestore alcanzada · respaldo local activo'
+                  : 'Cuenta verificada · sincronizando respaldo local'
+              );
             } else if (decision.source === 'migrate_guest_local' && guestBrowser?.data) {
               aplicarSnapshot(guestBrowser.data);
               void savePersistedSnapshot(guestBrowser.data as SopSnapshot, cloudUser.uid);
               setCloudSyncStatus('Vinculando tus datos locales con la nube…');
               showToast('Tus datos locales se vincularon automáticamente a tu cuenta de Google');
             } else {
-              setCloudSyncStatus('Cuenta verificada · crea tu ciclo para guardar en la nube');
+              setCloudSyncStatus(
+                res.quotaExceeded
+                  ? res.error || 'Cuota diaria de Firestore alcanzada · respaldo local activo'
+                  : 'Cuenta verificada · crea tu ciclo para guardar en la nube'
+              );
             }
           } catch (err) {
             if (!active) return;
@@ -720,30 +783,110 @@ export default function App() {
     return () => clearTimeout(t);
   }, [hydrated, uiState, cloudUser, guestMode]);
 
+  const lastDriveContentKeyRef = useRef<string>('');
+  const lastLocalSavedKeyRef = useRef<string>('');
+  const initialLocalBaselineSetRef = useRef<boolean>(false);
+
+  // Reinicia la línea base local cuando cambia de usuario/sesión
+  useEffect(() => {
+    initialLocalBaselineSetRef.current = false;
+    lastLocalSavedKeyRef.current = '';
+    setHasUnsavedChanges(false);
+  }, [cloudUser?.uid, guestMode]);
+
+  // Guardado manual inmediato (botón Guardar + Ctrl/Cmd+S)
+  const handleManualSave = useCallback(async () => {
+    if (!cicloConfig || isSavingNow) return;
+    setIsSavingNow(true);
+    try {
+      const snap = buildSnapshot();
+      const contentKey = computeSnapshotContentKey(snap);
+      const localRes = await savePersistedSnapshot(snap, cloudUser?.uid || null);
+      if (!localRes.ok) {
+        setStorageError(localRes.error || 'Error guardando en IndexedDB');
+        showSaveNotice('Error al guardar en local', 'warn');
+        return;
+      }
+      setStorageError(null);
+      lastLocalSavedKeyRef.current = contentKey;
+      initialLocalBaselineSetRef.current = true;
+
+      if (cloudUser) {
+        setCloudSyncStatus('Guardando…');
+        try {
+          const cloudRes = await saveSnapshotToFirestore(cloudUser, snap, { force: true });
+          const nextEstimate = cloudRes.quotaEstimate || getFirestoreWriteQuotaEstimate();
+          setWriteQuota(nextEstimate);
+          if (cloudRes.ok) {
+            setCloudSyncStatus(
+              cloudRes.trimmedDrawings
+                ? 'Sincronizado (dibujos pesados solo en local)'
+                : 'Sincronizado en la nube'
+            );
+            triggerJustSaved();
+            const savesHint =
+              nextEstimate.estimatedRemainingSaves !== null
+                ? ` · ~${nextEstimate.estimatedRemainingSaves.toLocaleString('es-CO')} guardados hoy`
+                : ` · ~${formatCompactWriteCount(nextEstimate.remainingUnits)} uds restantes`;
+            showSaveNotice(`Guardado en la nube${savesHint}`, 'cloud');
+          } else {
+            const msg = cloudRes.error || 'Error guardando en la nube';
+            setCloudSyncStatus(msg);
+            showSaveNotice(
+              cloudRes.quotaExceeded
+                ? 'Guardado en local · cuota diaria de la nube agotada'
+                : 'Guardado en local · nube en pausa',
+              'warn'
+            );
+          }
+        } catch (err) {
+          const formatted = formatCloudErrorForUi(err);
+          setCloudSyncStatus(formatted);
+          showSaveNotice('Guardado en local · sin respuesta de la nube', 'warn');
+        }
+      } else {
+        triggerJustSaved();
+        showSaveNotice('Cambios guardados en este navegador', 'local');
+      }
+    } finally {
+      setIsSavingNow(false);
+    }
+  }, [buildSnapshot, cicloConfig, cloudUser, isSavingNow, showSaveNotice, triggerJustSaved]);
+
+  // Atajo de teclado Ctrl+S / Cmd+S para guardar al instante
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void handleManualSave();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleManualSave]);
+
+  // Persistencia local rápida en IndexedDB (700ms) para cero pérdida de cambios
   useEffect(() => {
     if (!hydrated || !cicloConfig || (!cloudUser && isFirebaseConfigured() && !guestMode)) return;
+    if (initialLocalBaselineSetRef.current) {
+      setHasUnsavedChanges(true);
+    }
     const t = setTimeout(async () => {
       const snap = buildSnapshot();
+      const contentKey = computeSnapshotContentKey(snap);
+      const isBaseline = !initialLocalBaselineSetRef.current;
+      const changed = contentKey !== lastLocalSavedKeyRef.current;
+
       const res = await savePersistedSnapshot(snap, cloudUser?.uid || null);
       if (!res.ok) {
         setStorageError(res.error || 'Error guardando en IndexedDB');
       } else {
         setStorageError(null);
-      }
-
-      if (cloudUser && cloudHydrated) {
-        setCloudSyncStatus('Sincronizando…');
-        try {
-          const cloudRes = await saveSnapshotToFirestore(cloudUser, snap);
-          setCloudSyncStatus(
-            cloudRes.ok
-              ? cloudRes.trimmedDrawings
-                ? 'Sincronizado (dibujos pesados solo en local)'
-                : 'Sincronizado en la nube'
-              : cloudRes.error || 'Error sincronizando en la nube'
-          );
-        } catch (err) {
-          setCloudSyncStatus(formatCloudErrorForUi(err));
+        lastLocalSavedKeyRef.current = contentKey;
+        initialLocalBaselineSetRef.current = true;
+        if (!isBaseline && changed && !cloudUser) {
+          triggerJustSaved();
+          showSaveNotice('Cambios guardados en local', 'local');
         }
       }
 
@@ -752,17 +895,72 @@ export default function App() {
         driveBridgeCfg.webhookUrl.trim().startsWith('https://script.google.com/macros/') &&
         driveBridgeCfg.token.trim().length >= 12
       ) {
-        const driveRes = await syncSnapshotToDriveWebhook(driveBridgeCfg, snap);
-        setDriveBridgeCfg((prev) => ({
-          ...prev,
-          lastSync: driveRes.ok ? new Date().toLocaleString('es-CO') : prev.lastSync,
-          lastStatus: driveRes.ok ? 'ok' : 'error',
-          lastError: driveRes.ok ? null : driveRes.message,
-        }));
+        if (lastDriveContentKeyRef.current !== contentKey) {
+          lastDriveContentKeyRef.current = contentKey;
+          const driveRes = await syncSnapshotToDriveWebhook(driveBridgeCfg, snap);
+          setDriveBridgeCfg((prev) => ({
+            ...prev,
+            lastSync: driveRes.ok ? new Date().toLocaleString('es-CO') : prev.lastSync,
+            lastStatus: driveRes.ok ? 'ok' : 'error',
+            lastError: driveRes.ok ? null : driveRes.message,
+          }));
+        }
       }
-    }, 900);
+    }, 700);
     return () => clearTimeout(t);
-  }, [hydrated, cicloConfig, guestMode, buildSnapshot, cloudUser, cloudHydrated, driveBridgeCfg.autoSync, driveBridgeCfg.webhookUrl, driveBridgeCfg.token]);
+  }, [
+    hydrated,
+    cicloConfig,
+    guestMode,
+    buildSnapshot,
+    cloudUser,
+    driveBridgeCfg.autoSync,
+    driveBridgeCfg.webhookUrl,
+    driveBridgeCfg.token,
+    showSaveNotice,
+    triggerJustSaved,
+  ]);
+
+  // Sincronización agrupada hacia Firestore (6s de calma + deduplicación + circuit breaker de cuota)
+  useEffect(() => {
+    if (!hydrated || !cicloConfig || !cloudUser || !cloudHydrated) return;
+    if (isCloudQuotaPaused()) {
+      setCloudSyncStatus(
+        'Cuota diaria de Firestore alcanzada (se reinicia a medianoche hora del Pacífico; respaldo local activo).'
+      );
+      setWriteQuota(getFirestoreWriteQuotaEstimate());
+      return;
+    }
+
+    const t = setTimeout(async () => {
+      const snap = buildSnapshot();
+      try {
+        const cloudRes = await saveSnapshotToFirestore(cloudUser, snap);
+        if (cloudRes.skipped) {
+          setHasUnsavedChanges(false);
+          return;
+        }
+        const nextEstimate = cloudRes.quotaEstimate || getFirestoreWriteQuotaEstimate();
+        setWriteQuota(nextEstimate);
+        setCloudSyncStatus(
+          cloudRes.ok
+            ? cloudRes.trimmedDrawings
+              ? 'Sincronizado (dibujos pesados solo en local)'
+              : 'Sincronizado en la nube'
+            : cloudRes.error || 'Error sincronizando en la nube'
+        );
+        if (cloudRes.ok) {
+          triggerJustSaved();
+          showSaveNotice('Guardado en la nube', 'cloud');
+        } else if (cloudRes.quotaExceeded) {
+          showSaveNotice('Guardado en local · cuota diaria agotada', 'warn');
+        }
+      } catch (err) {
+        setCloudSyncStatus(formatCloudErrorForUi(err));
+      }
+    }, 6000);
+    return () => clearTimeout(t);
+  }, [hydrated, cicloConfig, buildSnapshot, cloudUser, cloudHydrated, showSaveNotice, triggerJustSaved]);
 
   // Periodos presidenciales (4 periodos × 4 años = 16 años)
   const mapaPeriodos = useMemo(() => {
@@ -916,7 +1114,7 @@ export default function App() {
       schedulesByDate,
       cicloConfig?.anioBase || new Date().getFullYear()
     );
-    const clusterObj = dailyClusters[info.isoDate] || {};
+    const clusterObj = resolveClusterForDate(dailyClusters, info.isoDate);
     const clusterStats = contarCamposCluster(clusterObj);
     return { info, horasVacias, clusterObj, clusterStats };
   }, [fechaDiaActivo, schedulesByDate, dailyClusters, cicloConfig]);
@@ -956,7 +1154,7 @@ export default function App() {
       ['mes', 'Mes', `${uiState.selectedYear}-${uiState.selectedMonthIdx}`],
       ['quincena15', `Quincena 15d (${info10y15Activo.quincenaLabel})`, info10y15Activo.quincenaKey],
       ['decena10', `Decena 10d (${info10y15Activo.decenaLabel})`, info10y15Activo.decenaKey],
-      ['semana', 'Semana ISO', currentIsoWeekKey],
+      ['semana', 'Semana', currentIsoWeekKey],
       ['dia', 'Día', fechaDiaActivo.isoDate],
     ],
     [
@@ -1186,7 +1384,7 @@ export default function App() {
       }
       return next;
     });
-    showToast(`Bloque fijo replicado por fecha ISO hasta fin de ${c.alcanceFijo}`);
+    showToast(`Bloque fijo replicado hasta fin de ${c.alcanceFijo}`);
   };
 
   const aplicarPlantillaSOPASemanaActual = (
@@ -1398,16 +1596,8 @@ export default function App() {
     if (opciones.clusterIso) setClusterTargetIso(opciones.clusterIso);
   };
 
-  const setCampoCluster = (isoDate: string, key: keyof DailyClusterEntry, valor: string) => {
-    setDailyClusters((prev) => {
-      const next = { ...prev };
-      const cur = { ...(next[isoDate] || {}) };
-      if (valor.trim() !== '') cur[key] = valor;
-      else delete cur[key];
-      if (Object.keys(cur).length > 0) next[isoDate] = cur;
-      else delete next[isoDate];
-      return next;
-    });
+  const setCampoCluster = (isoOrMonth: string, key: keyof DailyClusterEntry, valor: string) => {
+    setDailyClusters((prev) => applyClusterFieldUpdate(prev, isoOrMonth, key, valor));
   };
 
   const setEnfoqueNivel = (nivel: string, key: string, val: string) => {
@@ -1547,7 +1737,7 @@ export default function App() {
         aplicarSnapshot(validation.data);
         showToast(
           validation.migratedLegacy
-            ? 'Respaldo legado importado y migrado a fechas ISO'
+            ? 'Respaldo importado correctamente'
             : 'Respaldo validado e importado correctamente'
         );
       } catch {
@@ -1623,7 +1813,7 @@ export default function App() {
               <Compass className="w-5 h-5 text-white" aria-hidden="true" />
             </div>
             <div>
-              <h1 className="text-lg font-bold text-white">Inicialización S.O.P. V6</h1>
+              <h1 className="text-lg font-bold text-white">Sistema Operativo Planificador</h1>
               <p className="text-xs text-slate-400">
                 {cloudUser ? 'Perfil verificado en la nube' : 'Guardado local en este navegador'}
               </p>
@@ -1631,9 +1821,8 @@ export default function App() {
           </div>
 
           <p className="text-xs text-slate-300 leading-relaxed">
-            Define el año base de tu horizonte estratégico. El sistema generará{' '}
-            <strong className="text-white">4 periodos de 4 años (16 años en total)</strong> con
-            almacenamiento local en IndexedDB e indexación por fecha ISO.
+            Define el año base de tu horizonte estratégico para generar{' '}
+            <strong className="text-white">4 periodos de 4 años (16 años en total)</strong>.
           </p>
 
           <form
@@ -1848,7 +2037,7 @@ export default function App() {
   );
 
   const renderBannerDiarioSemana = () => {
-    const stHoy = contarCamposCluster(dailyClusters[fechaDiaActivo.isoDate]);
+    const stHoy = contarCamposCluster(resolveClusterForDate(dailyClusters, fechaDiaActivo.isoDate));
     if (stHoy.completo) return null;
     const dpHoy = getDiarioProyectoDeDia(uiState.selectedDia);
     return (
@@ -1856,7 +2045,7 @@ export default function App() {
         <div className="space-y-1">
           <div className="text-xs text-slate-300 flex flex-wrap items-center gap-2">
             <span className="font-semibold text-cyan-300">
-              Semana {uiState.selectedWeekNum} ({currentIsoWeekKey})
+              Semana {uiState.selectedWeekNum}
             </span>
             <span aria-hidden="true">·</span>
             <span>Diario: <strong className="text-white">{dpHoy.diario}</strong></span>
@@ -1884,7 +2073,7 @@ export default function App() {
             }}
             className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 font-semibold text-xs px-3 py-1.5 rounded-lg whitespace-nowrap cursor-pointer"
           >
-            Clúster Hoy ({stHoy.llenos}/9)
+            Clúster ({stHoy.monthlyLlenos}/7 · Día {stHoy.dailyLlenos}/2)
           </button>
         </div>
       </div>
@@ -2689,7 +2878,7 @@ export default function App() {
             if (!cloudUser) return;
             setCloudSyncStatus('Guardando…');
             try {
-              const res = await saveSnapshotToFirestore(cloudUser, buildSnapshot());
+              const res = await saveSnapshotToFirestore(cloudUser, buildSnapshot(), { force: true });
               setCloudSyncStatus(res.ok ? 'Sincronizado en la nube' : res.error || 'Error guardando');
               showToast(res.ok ? 'Perfil guardado en la nube' : res.error || 'Error guardando en la nube');
             } catch (err) {
@@ -2714,7 +2903,7 @@ export default function App() {
           onCloudPull={async () => {
             if (!cloudUser) return;
             try {
-              const res = await loadSnapshotFromFirestore(cloudUser);
+              const res = await loadSnapshotFromFirestore(cloudUser, { force: true });
               if (!res.ok) {
                 showToast(res.error || 'Error leyendo desde Firebase');
                 return;
@@ -2798,24 +2987,24 @@ export default function App() {
               : 'hidden md:block pb-20'
         }
       >
-        <header className="bg-white/95 backdrop-blur-xs border-b border-slate-200 px-3 lg:px-5 py-2.5 flex items-center justify-between gap-2 lg:gap-4 xl:gap-6">
+        <header className="bg-white/95 backdrop-blur-xs border-b border-slate-200 px-3 lg:px-4 py-2.5 flex items-center justify-between gap-2 lg:gap-3">
           <a
             href="#agenda"
             onClick={(e) => {
               e.preventDefault();
               updateUi({ mainTab: 'agenda', navSubView: 'semana' });
             }}
-            className="inline-flex items-center gap-2.5 text-slate-950 whitespace-nowrap shrink-0 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded-lg"
+            className="inline-flex items-center gap-2 text-slate-950 whitespace-nowrap shrink-0 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded-lg"
           >
-            <InteractiveCompass size={34} className="shadow-xs rounded-[9px]" />
-            <span className="font-brand-italic text-xl xl:text-2xl leading-tight font-bold tracking-normal text-slate-900 group-hover:text-indigo-700 transition-colors">
+            <InteractiveCompass size={32} className="shadow-xs rounded-[9px]" />
+            <span className="font-brand-italic text-lg lg:text-xl 2xl:text-2xl leading-tight font-bold tracking-normal text-slate-900 group-hover:text-indigo-700 transition-colors">
               Sistema Operativo Planificador
             </span>
           </a>
 
           <nav
             aria-label="Navegación principal"
-            className="flex items-center gap-0.5 xl:gap-1 bg-slate-100/90 border border-slate-200/80 p-1 rounded-xl text-xs xl:text-sm font-semibold"
+            className="flex items-center gap-0.5 bg-slate-100/90 border border-slate-200/80 p-1 rounded-xl text-xs 2xl:text-sm font-semibold"
           >
             {(
               [
@@ -2832,7 +3021,7 @@ export default function App() {
                   type="button"
                   aria-current={active ? 'page' : undefined}
                   onClick={() => updateUi({ mainTab: tabId })}
-                  className={`whitespace-nowrap shrink-0 px-2.5 xl:px-3 py-1.5 rounded-lg inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer ${
+                  className={`whitespace-nowrap shrink-0 px-2 lg:px-2.5 2xl:px-3 py-1.5 rounded-lg inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer ${
                     active
                       ? 'bg-white text-indigo-700 shadow-xs ring-1 ring-slate-900/5'
                       : 'text-slate-600 hover:text-slate-950 hover:bg-white/60'
@@ -2848,14 +3037,83 @@ export default function App() {
             })}
           </nav>
 
-          <div className="shrink-0 flex items-center gap-1.5 xl:gap-2">
+          <div className="shrink-0 flex items-center gap-1.5">
+            {/* Botón de guardado rápido + contador discreto de escritos diarios restantes */}
+            <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50/90 overflow-hidden">
+              <button
+                type="button"
+                disabled={isSavingNow}
+                onClick={() => void handleManualSave()}
+                title={
+                  lastSavedLabel
+                    ? `Guardar ahora (Ctrl+S) · Último guardado: ${lastSavedLabel}`
+                    : 'Guardar ahora (Ctrl+S)'
+                }
+                aria-label="Guardar cambios"
+                className={`relative px-2 py-1.5 text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-60 ${
+                  justSaved
+                    ? 'bg-emerald-50 text-emerald-700'
+                    : hasUnsavedChanges
+                      ? 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+                      : 'text-slate-700 hover:bg-white'
+                }`}
+              >
+                {isSavingNow ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                ) : justSaved ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+                ) : (
+                  <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                <span className="hidden xl:inline">
+                  {isSavingNow ? 'Guardando…' : justSaved ? 'Guardado' : 'Guardar'}
+                </span>
+                {hasUnsavedChanges && !isSavingNow && !justSaved && (
+                  <span
+                    className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"
+                    title="Cambios pendientes por guardar"
+                  />
+                )}
+              </button>
+              {isFirebaseConfigured() && (
+                <button
+                  type="button"
+                  onClick={() => updateUi({ mainTab: 'herramientas', toolsSubTab: 'respaldo' })}
+                  title={
+                    writeQuota.quotaExhausted
+                      ? 'Cuota diaria gratuita agotada (0 / 40,000 uds · reinicia medianoche Pacífico). Clic para ver respaldo.'
+                      : `Escritos estimados restantes hoy: ~${writeQuota.remainingUnits.toLocaleString('es-CO')} / ${writeQuota.dailyLimitUnits.toLocaleString('es-CO')} uds${
+                          writeQuota.estimatedRemainingSaves !== null
+                            ? ` (~${writeQuota.estimatedRemainingSaves.toLocaleString('es-CO')} guardados aprox. de ${writeQuota.lastWriteKiB} KiB)`
+                            : ''
+                        } · Reinicia medianoche Pacífico`
+                  }
+                  aria-label={`Escritos diarios restantes estimados: ${writeQuota.remainingUnits}`}
+                  className={`border-l border-slate-200 px-2 py-1.5 text-[11px] font-mono-num font-semibold inline-flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
+                    writeQuota.quotaExhausted
+                      ? 'bg-rose-50 text-rose-700 hover:bg-rose-100'
+                      : writeQuota.remainingUnits < 6000
+                        ? 'bg-amber-50 text-amber-800 hover:bg-amber-100'
+                        : 'text-slate-500 hover:text-slate-800 hover:bg-white'
+                  }`}
+                >
+                  <Database className="w-3 h-3 shrink-0 opacity-75" aria-hidden="true" />
+                  <span>
+                    {writeQuota.quotaExhausted
+                      ? '0'
+                      : `~${formatCompactWriteCount(writeQuota.remainingUnits)}`}
+                  </span>
+                </button>
+              )}
+            </div>
+
             {isFirebaseConfigured() &&
               (cloudUser ? (
                 <button
                   type="button"
                   onClick={() => updateUi({ mainTab: 'herramientas', toolsSubTab: 'respaldo' })}
                   title={`${cloudProfile?.displayName || cloudUser.displayName || cloudUser.email} · ${cloudSyncStatus}`}
-                  className="border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-semibold pl-1.5 pr-2.5 py-1 rounded-lg whitespace-nowrap flex items-center gap-1.5 cursor-pointer"
+                  className="border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-semibold pl-1.5 pr-2 py-1 rounded-lg whitespace-nowrap flex items-center gap-1.5 cursor-pointer"
                 >
                   {cloudUser.photoURL ? (
                     <img
@@ -2871,7 +3129,7 @@ export default function App() {
                         .toUpperCase()}
                     </span>
                   )}
-                  <span className="max-w-[110px] truncate hidden xl:inline">
+                  <span className="max-w-[96px] truncate hidden 2xl:inline">
                     {cloudProfile?.displayName || cloudUser.displayName || 'Mi Perfil'}
                   </span>
                 </button>
@@ -2881,30 +3139,31 @@ export default function App() {
                   disabled={cloudAuthBusy}
                   onClick={() => handleGoogleSignIn()}
                   title="Conectar Perfil Google"
-                  className="border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-semibold px-2.5 py-2 rounded-lg whitespace-nowrap flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  className="border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-semibold px-2 py-1.5 rounded-lg whitespace-nowrap flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
                   <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span className="hidden xl:inline">{cloudAuthBusy ? 'Conectando…' : 'Perfil Google'}</span>
+                  <span className="hidden 2xl:inline">{cloudAuthBusy ? 'Conectando…' : 'Perfil Google'}</span>
                 </button>
               ))}
             <button
               type="button"
               onClick={() => setLayoutMode('mobile')}
               title="Cambiar a vista móvil"
-              className="border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold px-2.5 py-2 rounded-lg whitespace-nowrap flex items-center gap-1.5 cursor-pointer"
+              aria-label="Cambiar a vista móvil"
+              className="border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold px-2 py-1.5 rounded-lg whitespace-nowrap flex items-center gap-1.5 cursor-pointer"
             >
               <Smartphone className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="hidden xl:inline">Móvil</span>
+              <span className="hidden 2xl:inline">Móvil</span>
             </button>
             <button
               type="button"
               onClick={() => setShowRadarPanel((prev) => !prev)}
               title="Abrir Radar de Vacíos"
-              className="bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold px-2.5 xl:px-3.5 py-2 rounded-lg whitespace-nowrap flex items-center gap-1.5 cursor-pointer"
+              className="bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold px-2.5 2xl:px-3.5 py-1.5 rounded-lg whitespace-nowrap flex items-center gap-1.5 cursor-pointer"
             >
               <Radar className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="hidden xl:inline">Radar de Vacíos</span>
-              <span className="xl:hidden">Radar</span>
+              <span className="hidden 2xl:inline">Radar de Vacíos</span>
+              <span className="2xl:hidden">Radar</span>
             </button>
           </div>
         </header>
@@ -2915,22 +3174,40 @@ export default function App() {
             {renderBarrasProgreso()}
 
             {(() => {
-              const stHoySide = contarCamposCluster(dailyClusters[fechaDiaActivo.isoDate]);
-              const clusterRows = [
-                ...(!stHoySide.completo
+              const stHoySide = contarCamposCluster(resolveClusterForDate(dailyClusters, fechaDiaActivo.isoDate));
+              const mesLabel = MESES[uiState.selectedMonthIdx];
+              const clusterRows: Array<{
+                key: string;
+                label: string;
+                llenos: number;
+                total: number;
+                completo: boolean;
+              }> = [
+                {
+                  key: `mes-${fechaDiaActivo.isoDate.slice(0, 7)}`,
+                  label: `Mes (${mesLabel})`,
+                  llenos: stHoySide.monthlyLlenos,
+                  total: stHoySide.monthlyTotal,
+                  completo: stHoySide.monthlyCompleto,
+                },
+                ...(!stHoySide.dailyCompleto
                   ? [
-                      [
-                        `Hoy (${fechaDiaActivo.etiquetaCorta})`,
-                        fechaDiaActivo.isoDate,
-                        stHoySide,
-                      ] as const,
+                      {
+                        key: `hoy-${fechaDiaActivo.isoDate}`,
+                        label: `Hoy (${fechaDiaActivo.etiquetaCorta})`,
+                        llenos: stHoySide.dailyLlenos,
+                        total: stHoySide.dailyTotal,
+                        completo: stHoySide.dailyCompleto,
+                      },
                     ]
                   : []),
-                [
-                  `Mañana (${datosManana.info.etiquetaCorta})`,
-                  datosManana.info.isoDate,
-                  datosManana.clusterStats,
-                ] as const,
+                {
+                  key: `manana-${datosManana.info.isoDate}`,
+                  label: `Mañana (${datosManana.info.etiquetaCorta})`,
+                  llenos: datosManana.clusterStats.dailyLlenos,
+                  total: datosManana.clusterStats.dailyTotal,
+                  completo: datosManana.clusterStats.dailyCompleto,
+                },
               ];
               return (
                 <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2.5">
@@ -2944,21 +3221,21 @@ export default function App() {
                       }}
                       className="text-xs font-semibold text-indigo-600 hover:underline cursor-pointer"
                     >
-                      Abrir 9 espacios
+                      Abrir
                     </button>
                   </div>
-                  {clusterRows.map(([label, iso, st]) => (
-                    <div key={iso} className="bg-slate-50 border border-slate-200/80 rounded-xl p-2.5 space-y-1">
+                  {clusterRows.map((row) => (
+                    <div key={row.key} className="bg-slate-50 border border-slate-200/80 rounded-xl p-2.5 space-y-1">
                       <div className="flex justify-between items-center text-xs font-semibold text-slate-800">
-                        <span>{label}</span>
-                        <span className={`font-mono-num ${st.completo ? 'text-emerald-700' : 'text-purple-700'}`}>
-                          {st.llenos}/9
+                        <span>{row.label}</span>
+                        <span className={`font-mono-num ${row.completo ? 'text-emerald-700' : 'text-purple-700'}`}>
+                          {row.llenos}/{row.total}
                         </span>
                       </div>
                       <div className="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden">
                         <div
-                          className="h-full bg-purple-600 rounded-full"
-                          style={{ width: `${(st.llenos / 9) * 100}%` }}
+                          className={`h-full rounded-full ${row.completo ? 'bg-emerald-600' : 'bg-purple-600'}`}
+                          style={{ width: `${(row.llenos / row.total) * 100}%` }}
                         />
                       </div>
                     </div>
@@ -3023,8 +3300,7 @@ export default function App() {
                     className="flex-1 min-w-0 overflow-x-auto sop-hscroll flex flex-nowrap items-center justify-between gap-3 pb-1.5"
                   >
                     <span className="text-xs font-semibold text-slate-500 whitespace-nowrap shrink-0">
-                      Ciclo {cicloConfig.anioBase}–{cicloConfig.anioBase + 15} · Semana ISO{' '}
-                      <span className="font-mono-num text-slate-800">{currentIsoWeekKey}</span>
+                      Ciclo {cicloConfig.anioBase}–{cicloConfig.anioBase + 15}
                     </span>
                     {renderNavegador(true)}
                   </div>
@@ -3086,7 +3362,7 @@ export default function App() {
                     fechaDiaActivo={fechaDiaActivo}
                     selectedDia={uiState.selectedDia}
                     enfoqueVigente={enfoqueVigente}
-                    clusterHoy={dailyClusters[fechaDiaActivo.isoDate] || {}}
+                    clusterHoy={resolveClusterForDate(dailyClusters, fechaDiaActivo.isoDate)}
                     rangosDiaActivo={rangosDiaActivo}
                     bloquesDia={bloquesDia}
                     activeBlockObj={activeBlockObj}
@@ -3124,7 +3400,7 @@ export default function App() {
                             const fInfo = fechasSemanaActiva[d];
                             const mks = evaluarMarcadoresDelDia(fInfo, calendarMarkers);
                             const rgsDia = rangosSemanaActiva[d] || [];
-                            const stCl = contarCamposCluster(dailyClusters[fInfo.isoDate]);
+                            const stCl = contarCamposCluster(resolveClusterForDate(dailyClusters, fInfo.isoDate));
                             return (
                               <th key={d} className="p-1.5 text-center align-top">
                                 <button
@@ -3139,7 +3415,7 @@ export default function App() {
                                   <Info className="w-3 h-3 text-indigo-500 shrink-0" aria-hidden="true" />
                                 </button>
                                 <div className="text-[10px] font-medium text-slate-500 mt-0.5 truncate mx-auto">
-                                  {getDiarioProyectoDeDia(d).diario} · {stCl.llenos}/9
+                                  {getDiarioProyectoDeDia(d).diario} · {stCl.dailyLlenos}/{stCl.dailyTotal}
                                 </div>
                                 {(mks.length > 0 || rgsDia.length > 0) && (
                                   <div className="flex flex-col items-center gap-1 mt-1">
@@ -3291,14 +3567,57 @@ export default function App() {
               Sistema Operativo Planificador
             </span>
           </div>
-          <button
-            type="button"
-            onClick={() => setLayoutMode('pc')}
-            className="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
-          >
-            <Monitor className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Volver a Escritorio</span>
-          </button>
+          <div className="inline-flex items-center gap-1.5 shrink-0">
+            <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 overflow-hidden">
+              <button
+                type="button"
+                disabled={isSavingNow}
+                onClick={() => void handleManualSave()}
+                aria-label="Guardar cambios"
+                title="Guardar ahora"
+                className={`px-2 py-1 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
+                  justSaved
+                    ? 'bg-emerald-50 text-emerald-700'
+                    : hasUnsavedChanges
+                      ? 'bg-indigo-50 text-indigo-700'
+                      : 'text-slate-700'
+                }`}
+              >
+                {isSavingNow ? (
+                  <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                ) : justSaved ? (
+                  <Check className="w-3 h-3 text-emerald-600" aria-hidden="true" />
+                ) : (
+                  <Save className="w-3 h-3" aria-hidden="true" />
+                )}
+                {hasUnsavedChanges && !isSavingNow && !justSaved && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
+                )}
+              </button>
+              {isFirebaseConfigured() && (
+                <button
+                  type="button"
+                  onClick={() => updateUi({ mainTab: 'herramientas', toolsSubTab: 'respaldo' })}
+                  title={`Escritos estimados restantes hoy: ~${writeQuota.remainingUnits.toLocaleString('es-CO')} / ${writeQuota.dailyLimitUnits.toLocaleString('es-CO')} uds`}
+                  className={`border-l border-slate-200 px-1.5 py-1 text-[10px] font-mono-num font-semibold cursor-pointer ${
+                    writeQuota.quotaExhausted ? 'bg-rose-50 text-rose-700' : 'text-slate-500'
+                  }`}
+                >
+                  {writeQuota.quotaExhausted
+                    ? '0'
+                    : `~${formatCompactWriteCount(writeQuota.remainingUnits)}`}
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setLayoutMode('pc')}
+              className="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
+            >
+              <Monitor className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Volver a Escritorio</span>
+            </button>
+          </div>
         </div>
 
         {uiState.mainTab === 'agenda' ? (
@@ -3307,7 +3626,9 @@ export default function App() {
               <>
                 <div className="bg-slate-900 text-white rounded-2xl p-4 space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-slate-300 font-mono-num">{currentIsoWeekKey}</span>
+                    <span className="text-xs font-bold text-slate-300">
+                      Semana {uiState.selectedWeekNum} · {MESES[uiState.selectedMonthIdx]}
+                    </span>
                     <div className="flex items-center gap-2">
                       {isFirebaseConfigured() && (
                         <button
@@ -3385,7 +3706,7 @@ export default function App() {
                     fechaDiaActivo={fechaDiaActivo}
                     selectedDia={uiState.selectedDia}
                     enfoqueVigente={enfoqueVigente}
-                    clusterHoy={dailyClusters[fechaDiaActivo.isoDate] || {}}
+                    clusterHoy={resolveClusterForDate(dailyClusters, fechaDiaActivo.isoDate)}
                     rangosDiaActivo={rangosDiaActivo}
                     bloquesDia={bloquesDia}
                     activeBlockObj={activeBlockObj}
@@ -3573,7 +3894,30 @@ export default function App() {
         </nav>
       </div>
 
-      {/* ===================== TOAST & MODALES ===================== */}
+      {/* ===================== TOAST, NOTIFICACIÓN DE GUARDADO & MODALES ===================== */}
+      {saveNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-save-notice="true"
+          className={`fixed bottom-20 md:bottom-5 right-4 z-[115] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold shadow-lg border pointer-events-none animate-fade-in max-w-[90vw] ${
+            saveNotice.tone === 'warn'
+              ? 'bg-amber-950/95 text-amber-100 border-amber-700/70'
+              : saveNotice.tone === 'cloud'
+                ? 'bg-emerald-950/95 text-emerald-50 border-emerald-700/70'
+                : 'bg-slate-900/95 text-slate-100 border-slate-700/70'
+          }`}
+        >
+          <Check
+            className={`w-3.5 h-3.5 shrink-0 ${
+              saveNotice.tone === 'warn' ? 'text-amber-400' : 'text-emerald-400'
+            }`}
+            aria-hidden="true"
+          />
+          <span>{saveNotice.text}</span>
+        </div>
+      )}
+
       {toast && (
         <div
           role="status"
@@ -3657,7 +4001,10 @@ export default function App() {
           <div className="bg-slate-800 rounded-xl p-2.5 text-xs">
             <div className="flex justify-between font-semibold text-purple-200">
               <span>Clúster de Mañana</span>
-              <span className="font-mono-num">{datosManana.clusterStats.llenos}/9</span>
+              <span className="font-mono-num">
+                Día {datosManana.clusterStats.dailyLlenos}/{datosManana.clusterStats.dailyTotal} · Mes{' '}
+                {datosManana.clusterStats.monthlyLlenos}/{datosManana.clusterStats.monthlyTotal}
+              </span>
             </div>
             <div className="text-slate-300 mt-0.5">
               {datosManana.clusterStats.faltantes.length > 0
@@ -3670,12 +4017,17 @@ export default function App() {
             <div className="bg-slate-950 border border-slate-800 rounded-xl p-2.5 max-h-56 overflow-y-auto space-y-2">
               {CLUSTER_FIELDS.map((fl) => (
                 <label key={fl.key} className="block">
-                  <span className="text-[11px] font-semibold text-slate-400 block mb-0.5">{fl.label}</span>
+                  <span className="text-[11px] font-semibold text-slate-400 flex items-center justify-between gap-2 mb-0.5">
+                    <span>{fl.label}</span>
+                    <span className="text-[10px] font-medium text-slate-500">
+                      {isMonthlyClusterField(fl.key) ? 'Mes' : 'Día'}
+                    </span>
+                  </span>
                   <input
                     type="text"
                     className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white"
                     placeholder={fl.placeholder}
-                    value={(dailyClusters[datosManana.info.isoDate] || {})[fl.key] || ''}
+                    value={datosManana.clusterObj[fl.key] || ''}
                     onChange={(e) => setCampoCluster(datosManana.info.isoDate, fl.key, e.target.value)}
                   />
                 </label>
@@ -3780,7 +4132,7 @@ export default function App() {
           selectedDia={uiState.selectedDia}
           selectedPeriodo={uiState.selectedPeriodo}
           aniosDelPeriodoActivo={aniosDelPeriodoActivo}
-          weekLabel={`Semana ${uiState.selectedWeekNum} (${currentIsoWeekKey})`}
+          weekLabel={`Semana ${uiState.selectedWeekNum}`}
           fechasSemanaActiva={fechasSemanaActiva}
           categorias={categorias}
           currentHoursByCat={matrixAnalysis.currentByCat}
@@ -3795,7 +4147,7 @@ export default function App() {
             enfoquesMatrix,
             tasks,
             rangosSemanaActiva,
-            clusterDiaActivo: dailyClusters[fechaDiaActivo.isoDate] || null,
+            clusterDiaActivo: resolveClusterForDate(dailyClusters, fechaDiaActivo.isoDate),
           })}
           cloudUser={cloudUser}
           permission={aiPermission}
@@ -3886,7 +4238,7 @@ export default function App() {
           initialTab={aiSettingsInitialTab}
           onConfigSaved={(nextCfg) => {
             setGeminiConfig(nextCfg);
-            showToast('Configuración IA guardada en sessionStorage');
+            showToast('Configuración IA guardada');
           }}
           onPermissionChanged={() => setAiPermissionRev((r) => r + 1)}
           onOpenAuthGate={handleOpenAuthGate}

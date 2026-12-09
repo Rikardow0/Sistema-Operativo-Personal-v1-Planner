@@ -37,7 +37,6 @@ interface SopTemplateModalProps {
 
 export function SopTemplateModal({
   selectedWeekNum,
-  currentIsoWeekKey,
   rules,
   categorias,
   bloquesDia,
@@ -105,11 +104,8 @@ export function SopTemplateModal({
             </div>
             <div className="min-w-0">
               <h2 id="sop-template-modal-title" className="text-sm font-bold text-white truncate">
-                Configuración de Plantilla Base · Semana {selectedWeekNum} ({currentIsoWeekKey})
+                Plantilla Base · Semana {selectedWeekNum}
               </h2>
-              <p className="text-[11px] text-slate-400 truncate">
-                Edita tu horario base 24h, franjas del día y cánones en un solo lugar
-              </p>
             </div>
           </div>
           <button
@@ -317,9 +313,7 @@ export function SopTemplateModal({
 
           {activeTab === 'bloques' && (
             <div className="space-y-3">
-              <p className="text-xs text-slate-600">
-                Configura las franjas horarias del día (sincronizadas con Bot Matrix y Lectura Matutina).
-              </p>
+              <p className="text-xs text-slate-600">Franjas horarias del día.</p>
               <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2.5">
                 <div className="grid grid-cols-3 gap-2 text-xs font-bold text-slate-500">
                   <span>Bloque del día</span>
@@ -362,9 +356,7 @@ export function SopTemplateModal({
 
           {activeTab === 'canones' && (
             <div className="space-y-4">
-              <p className="text-xs text-slate-600">
-                Modifica colores, metas semanales o crea nuevos cánones/pinceles (sincronizado con Herramientas y el panel Progreso Sem).
-              </p>
+              <p className="text-xs text-slate-600">Colores, metas semanales y cánones.</p>
 
               <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2">
                 {catKeys.map((k) => {

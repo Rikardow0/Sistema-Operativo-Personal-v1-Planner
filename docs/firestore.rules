@@ -7,6 +7,7 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // ===================== GLOBAL PRIMITIVES =====================
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -27,8 +28,20 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isAdmin() {
+      return isVerifiedUser() &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'ricardo.lab0n0@gmail.com';
+    }
+
     function isOwner(userId) {
       return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isOwnAllowlistKey(emailKey) {
+      return isVerifiedUser() &&
+        request.auth.token.email is string &&
+        emailKey == request.auth.token.email.lower().replace('[^a-z0-9]', '_');
     }
 
     function hasValidParentProfile(userId) {
@@ -36,6 +49,7 @@ service cloud.firestore {
         get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid;
     }
 
+    // ===================== VALIDATION BLUEPRINTS =====================
     function isValidUserProfile(data) {
       return data.keys().hasAll(['ownerId', 'displayName', 'email', 'photoURL', 'anioBase', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly(['ownerId', 'displayName', 'email', 'photoURL', 'anioBase', 'createdAt', 'updatedAt']) &&
@@ -73,11 +87,35 @@ service cloud.firestore {
         data.anioBase >= 2020 &&
         data.anioBase <= 2100 &&
         data.state is map &&
-        data.state.keys().size() <= 40 &&
+        data.state.keys().size() <= 60 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
+    function isValidAiAllowlistEntry(data) {
+      return data.keys().hasAll(['email', 'emailKey', 'active', 'note', 'addedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['email', 'emailKey', 'active', 'note', 'addedBy', 'createdAt', 'updatedAt']) &&
+        data.email is string &&
+        data.email.size() >= 3 &&
+        data.email.size() <= 128 &&
+        data.email.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$') &&
+        data.emailKey is string &&
+        data.emailKey.size() >= 3 &&
+        data.emailKey.size() <= 128 &&
+        data.emailKey.matches('^[a-z0-9_]+$') &&
+        data.emailKey == data.email.lower().replace('[^a-z0-9]', '_') &&
+        data.active is bool &&
+        data.note is string &&
+        data.note.size() <= 120 &&
+        data.addedBy is string &&
+        isValidId(data.addedBy) &&
+        data.addedBy == request.auth.uid &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // ===================== COLLECTIONS =====================
+    // 1. Private User Profile (PII isolated strictly to verified owner)
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
       allow list: if false;
@@ -96,11 +134,13 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
+          // Action: Update profile preferences & metadata
           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'anioBase', 'updatedAt'])
         );
 
       allow delete: if isOwner(userId) && isValidId(userId);
 
+      // 2. Private S.O.P. State Subcollection (Master Gate checks parent UserProfile)
       match /sop/{docId} {
         allow get: if isOwner(userId) &&
           isValidId(userId) &&
@@ -120,18 +160,20 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           hasValidParentProfile(userId);
 
+        // Note: Avoid deep Map.diff() across large nested `state` maps (which can exceed
+        // Firestore CEL evaluation limits on multi-year schedules). Strict key allowlist
+        // (`isValidSopState` hasAll+hasOnly) + explicit immutable field equality enforces
+        // that only ['version', 'anioBase', 'state', 'updatedAt'] can change in O(1).
         allow update: if isOwner(userId) &&
           isValidId(userId) &&
           isValidId(docId) &&
           docId == 'estado' &&
           isValidSopState(incoming()) &&
+          existing().keys().hasAll(['ownerId', 'createdAt']) &&
           incoming().ownerId == existing().ownerId &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          hasValidParentProfile(userId) &&
-          (
-            incoming().diff(existing()).affectedKeys().hasOnly(['version', 'anioBase', 'state', 'updatedAt'])
-          );
+          hasValidParentProfile(userId);
 
         allow delete: if isOwner(userId) &&
           isValidId(userId) &&
@@ -139,6 +181,34 @@ service cloud.firestore {
           docId == 'estado' &&
           hasValidParentProfile(userId);
       }
+    }
+
+    // 3. Admin-managed AI Allowlist (verified owner manages; users can only check their own exact emailKey)
+    match /ai_allowlist/{emailKey} {
+      allow get: if isValidId(emailKey) && (isAdmin() || isOwnAllowlistKey(emailKey));
+      allow list: if isAdmin();
+
+      allow create: if isAdmin() &&
+        isValidId(emailKey) &&
+        isValidAiAllowlistEntry(incoming()) &&
+        incoming().emailKey == emailKey &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isAdmin() &&
+        isValidId(emailKey) &&
+        isValidAiAllowlistEntry(incoming()) &&
+        incoming().email == existing().email &&
+        incoming().emailKey == existing().emailKey &&
+        incoming().addedBy == existing().addedBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Action: Toggle active status or update admin note
+          incoming().diff(existing()).affectedKeys().hasOnly(['active', 'note', 'updatedAt'])
+        );
+
+      allow delete: if isAdmin() && isValidId(emailKey);
     }
   }
 }

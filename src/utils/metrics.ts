@@ -24,26 +24,201 @@ export function colorPct(p: number): string {
   return p >= 80 ? '#059669' : p >= 50 ? '#d97706' : '#dc2626';
 }
 
+export const CLUSTER_DAILY_KEYS: ReadonlySet<keyof DailyClusterEntry> = new Set(['tema', 'logro']);
+export const CLUSTER_MONTHLY_KEYS: ReadonlySet<keyof DailyClusterEntry> = new Set([
+  'pildoras',
+  'podcast',
+  'audiolibro',
+  'libro',
+  'cursos',
+  'documental',
+  'teoria',
+]);
+
+export function isMonthlyClusterField(key: keyof DailyClusterEntry): boolean {
+  return CLUSTER_MONTHLY_KEYS.has(key);
+}
+
+/** Normaliza 'YYYY-MM-DD' o 'YYYY-MM' a su clave mensual canónica 'YYYY-MM'. */
+export function getClusterMonthKey(isoOrMonth: string): string {
+  const m = String(isoOrMonth || '').trim().match(/^(\d{4}-\d{2})/);
+  return m ? m[1] : String(isoOrMonth || '').slice(0, 7);
+}
+
+export function isClusterMonthKey(key: string): boolean {
+  return /^\d{4}-\d{2}$/.test(key);
+}
+
+/**
+ * Resuelve los 9 espacios del Clúster para una fecha específica ('YYYY-MM-DD'):
+ * - Punto 1 (tema, logro): exclusivamente por día (`dailyClusters[isoDate]`).
+ * - Puntos 2 y 3 (7 espacios): configurados por mes (`dailyClusters['YYYY-MM']`),
+ *   con respaldo automático a valores heredados por día si aún no existe registro mensual.
+ */
+export function resolveClusterForDate(
+  dailyClusters: DailyClusters | undefined | null,
+  isoDate: string
+): DailyClusterEntry {
+  if (!dailyClusters || !isoDate) return {};
+  const dayEntry = dailyClusters[isoDate] || {};
+  const monthKey = getClusterMonthKey(isoDate);
+  const monthEntry = monthKey ? dailyClusters[monthKey] || {} : {};
+  const resolved: DailyClusterEntry = {};
+
+  CLUSTER_FIELDS.forEach((f) => {
+    const key = f.key;
+    if (isMonthlyClusterField(key)) {
+      const monthVal = monthEntry[key];
+      if (monthVal !== undefined && monthVal.trim() !== '') {
+        resolved[key] = monthVal;
+      } else if (dayEntry[key] !== undefined && dayEntry[key]!.trim() !== '') {
+        resolved[key] = dayEntry[key];
+      }
+    } else if (dayEntry[key] !== undefined && dayEntry[key]!.trim() !== '') {
+      resolved[key] = dayEntry[key];
+    }
+  });
+
+  return resolved;
+}
+
+/**
+ * Resuelve los 7 espacios mensuales (Puntos 2 y 3) para un mes ('YYYY-MM') y, opcionalmente,
+ * un día de referencia ('YYYY-MM-DD') del mismo mes para compatibilidad con datos heredados.
+ */
+export function resolveClusterMonthlyValues(
+  dailyClusters: DailyClusters | undefined | null,
+  monthKeyOrIso: string,
+  fallbackDayIso?: string
+): DailyClusterEntry {
+  if (!dailyClusters || !monthKeyOrIso) return {};
+  const monthKey = getClusterMonthKey(monthKeyOrIso);
+  const monthEntry = monthKey ? dailyClusters[monthKey] || {} : {};
+  const sameMonthFallback =
+    fallbackDayIso && getClusterMonthKey(fallbackDayIso) === monthKey
+      ? dailyClusters[fallbackDayIso] || {}
+      : {};
+  const resolved: DailyClusterEntry = {};
+
+  CLUSTER_FIELDS.forEach((f) => {
+    const key = f.key;
+    if (!isMonthlyClusterField(key)) return;
+    const monthVal = monthEntry[key];
+    if (monthVal !== undefined && monthVal.trim() !== '') {
+      resolved[key] = monthVal;
+    } else if (sameMonthFallback[key] !== undefined && sameMonthFallback[key]!.trim() !== '') {
+      resolved[key] = sameMonthFallback[key];
+    }
+  });
+
+  return resolved;
+}
+
+/**
+ * Aplica una edición sobre un campo del Clúster en el alcance correcto:
+ * - Punto 1 (tema, logro) -> guarda bajo `isoOrMonth` ('YYYY-MM-DD').
+ * - Puntos 2 y 3 (7 espacios) -> guarda bajo `YYYY-MM` y limpia duplicados heredados de ese mes.
+ */
+export function applyClusterFieldUpdate(
+  prev: DailyClusters,
+  isoOrMonth: string,
+  key: keyof DailyClusterEntry,
+  valor: string
+): DailyClusters {
+  const next: DailyClusters = { ...prev };
+  if (isMonthlyClusterField(key)) {
+    const monthKey = getClusterMonthKey(isoOrMonth);
+    if (!monthKey) return prev;
+    const curMonth: DailyClusterEntry = { ...(next[monthKey] || {}) };
+    if (valor.trim() !== '') curMonth[key] = valor;
+    else delete curMonth[key];
+    if (Object.keys(curMonth).length > 0) next[monthKey] = curMonth;
+    else delete next[monthKey];
+
+    // Limpiar posibles duplicados heredados por día del mismo mes para mantener consistencia
+    const prefix = `${monthKey}-`;
+    Object.keys(next).forEach((k) => {
+      if (!k.startsWith(prefix)) return;
+      const dayRec = next[k];
+      if (!dayRec || dayRec[key] === undefined) return;
+      const cleaned = { ...dayRec };
+      delete cleaned[key];
+      if (Object.keys(cleaned).length > 0) next[k] = cleaned;
+      else delete next[k];
+    });
+    return next;
+  }
+
+  const cur: DailyClusterEntry = { ...(next[isoOrMonth] || {}) };
+  if (valor.trim() !== '') cur[key] = valor;
+  else delete cur[key];
+  if (Object.keys(cur).length > 0) next[isoOrMonth] = cur;
+  else delete next[isoOrMonth];
+  return next;
+}
+
+export function contarCamposDiariosCluster(clusterDiaObj?: DailyClusterEntry | null) {
+  const dailyFields = CLUSTER_FIELDS.filter((f) => !isMonthlyClusterField(f.key));
+  const faltantes: string[] = [];
+  let llenos = 0;
+  dailyFields.forEach((f) => {
+    if ((clusterDiaObj?.[f.key] || '').trim() !== '') llenos++;
+    else faltantes.push(f.short);
+  });
+  return {
+    llenos,
+    total: dailyFields.length,
+    faltantes,
+    completo: llenos === dailyFields.length,
+  };
+}
+
+export function contarCamposMensualesCluster(clusterMesObj?: DailyClusterEntry | null) {
+  const monthlyFields = CLUSTER_FIELDS.filter((f) => isMonthlyClusterField(f.key));
+  const faltantes: string[] = [];
+  let llenos = 0;
+  monthlyFields.forEach((f) => {
+    if ((clusterMesObj?.[f.key] || '').trim() !== '') llenos++;
+    else faltantes.push(f.short);
+  });
+  return {
+    llenos,
+    total: monthlyFields.length,
+    faltantes,
+    completo: llenos === monthlyFields.length,
+  };
+}
+
 export function contarCamposCluster(clusterDiaObj?: DailyClusterEntry | null) {
+  const daily = contarCamposDiariosCluster(clusterDiaObj);
+  const monthly = contarCamposMensualesCluster(clusterDiaObj);
   if (!clusterDiaObj) {
     return {
       llenos: 0,
       total: CLUSTER_FIELDS.length,
       faltantes: CLUSTER_FIELDS.map((f) => f.short),
       completo: false,
+      dailyLlenos: 0,
+      dailyTotal: daily.total,
+      dailyCompleto: false,
+      monthlyLlenos: 0,
+      monthlyTotal: monthly.total,
+      monthlyCompleto: false,
     };
   }
-  const faltantes: string[] = [];
-  let llenos = 0;
-  CLUSTER_FIELDS.forEach((f) => {
-    if ((clusterDiaObj[f.key] || '').trim() !== '') llenos++;
-    else faltantes.push(f.short);
-  });
+  const faltantes = [...daily.faltantes, ...monthly.faltantes];
+  const llenos = daily.llenos + monthly.llenos;
   return {
     llenos,
     total: CLUSTER_FIELDS.length,
     faltantes,
     completo: llenos === CLUSTER_FIELDS.length,
+    dailyLlenos: daily.llenos,
+    dailyTotal: daily.total,
+    dailyCompleto: daily.completo,
+    monthlyLlenos: monthly.llenos,
+    monthlyTotal: monthly.total,
+    monthlyCompleto: monthly.completo,
   };
 }
 
@@ -322,7 +497,7 @@ export function escanearRadarVacios(
     const dProbe = new Date(baseDate);
     dProbe.setDate(dProbe.getDate() + offset);
     const { info, horasVacias } = obtenerHorasVaciasDeFecha(dProbe, schedulesByDate, anioBase);
-    const cStats = contarCamposCluster(dailyClusters[info.isoDate]);
+    const cStats = contarCamposCluster(resolveClusterForDate(dailyClusters, info.isoDate));
 
     const etiquetaDistancia =
       offset === 0

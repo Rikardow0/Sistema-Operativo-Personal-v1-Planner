@@ -19,6 +19,8 @@ import {
   colorPct,
   contarCamposCluster,
   escanearRadarVacios,
+  isMonthlyClusterField,
+  resolveClusterForDate,
   type WeekComplianceMetrics,
 } from '../utils/metrics';
 
@@ -453,8 +455,11 @@ export function RadarPanel({
             <span>{radarEscaneo.proximoClusterVacio.etiquetaDistancia}</span>
           </div>
           <div className="text-xs font-bold text-white">
-            {radarEscaneo.proximoClusterVacio.info.etiquetaCompleta} (
-            {radarEscaneo.proximoClusterVacio.cStats.llenos}/9)
+            {radarEscaneo.proximoClusterVacio.info.etiquetaCompleta} (Día{' '}
+            {radarEscaneo.proximoClusterVacio.cStats.dailyLlenos}/
+            {radarEscaneo.proximoClusterVacio.cStats.dailyTotal} · Mes{' '}
+            {radarEscaneo.proximoClusterVacio.cStats.monthlyLlenos}/
+            {radarEscaneo.proximoClusterVacio.cStats.monthlyTotal})
           </div>
           <button
             type="button"
@@ -482,7 +487,8 @@ export function RadarPanel({
             <div>
               <span className="font-semibold text-cyan-300">{item.info.etiquetaCorta}</span>
               <span className="text-slate-400 ml-1.5 font-mono-num">
-                ({item.horasVacias.length}h · {item.cStats.llenos}/9)
+                ({item.horasVacias.length}h · {item.cStats.dailyLlenos}/{item.cStats.dailyTotal} ·{' '}
+                {item.cStats.monthlyLlenos}/{item.cStats.monthlyTotal})
               </span>
             </div>
             <button
@@ -552,7 +558,7 @@ export function DayMiniReportModal({
   const fInfo = fechasSemanaActiva[dia];
   const rgsHoy = rangosSemanaActiva[dia] || [];
   const dpHoy = getDiarioProyectoDeDia(dia);
-  const cHoy = dailyClusters[fInfo.isoDate] || {};
+  const cHoy = resolveClusterForDate(dailyClusters, fInfo.isoDate);
   const stCluster = contarCamposCluster(cHoy);
   const tareasSinAsignar = tasks.filter((t) => !t.asignada);
   const notasDelDia = diaryEntries.filter((n) => n.fecha === fInfo.isoDate);
@@ -706,7 +712,8 @@ export function DayMiniReportModal({
         <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2">
           <div className="flex items-center justify-between">
             <h4 className="text-xs font-bold text-slate-800">
-              4. Clúster de Habilidad ({stCluster.llenos}/9)
+              4. Síntesis ({stCluster.dailyLlenos}/{stCluster.dailyTotal}) y Clúster ({stCluster.monthlyLlenos}/
+              {stCluster.monthlyTotal})
             </h4>
             <button
               type="button"
@@ -719,7 +726,12 @@ export function DayMiniReportModal({
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             {CLUSTER_FIELDS.map((fl) => (
               <label key={fl.key} className="bg-white border border-slate-200 rounded-lg p-2 block">
-                <span className="text-[11px] font-semibold text-purple-700 block">{fl.label}</span>
+                <span className="text-[11px] font-semibold text-purple-700 flex items-center justify-between gap-1">
+                  <span className="truncate">{fl.label}</span>
+                  <span className="text-[10px] font-medium text-slate-400 shrink-0">
+                    {isMonthlyClusterField(fl.key) ? 'Mes' : 'Día'}
+                  </span>
+                </span>
                 <input
                   type="text"
                   className="w-full text-xs text-slate-800 bg-transparent border-b border-transparent focus:border-purple-400 focus:outline-none mt-1"

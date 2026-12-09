@@ -86,7 +86,7 @@ export function AuthLoadingScreen({ cloudUser, statusLabel, onFallbackLocal }: A
           </div>
           <div className="min-w-0">
             <h1 className="text-base font-bold text-white truncate">
-              {cloudUser ? `Cuenta verificada · ${cloudUser.displayName || 'Google'}` : 'Iniciando S.O.P. V6…'}
+              {cloudUser ? `Cuenta verificada · ${cloudUser.displayName || 'Google'}` : 'Iniciando…'}
             </h1>
             <p className="text-xs text-slate-400 truncate">
               {cloudUser?.email || 'Comprobando sesión guardada'}
@@ -144,8 +144,10 @@ export function AuthGate({
             <Compass className="w-6 h-6 text-white" aria-hidden="true" />
           </div>
           <div className="min-w-0">
-            <h1 className="text-xl font-extrabold tracking-tight text-white">S.O.P. V6</h1>
-            <p className="text-xs text-slate-400 truncate">Sistema Operativo Personal · Acceso a tu espacio</p>
+            <h1 className="text-xl font-extrabold tracking-tight text-white">
+              Sistema Operativo Planificador
+            </h1>
+            <p className="text-xs text-slate-400 truncate">Acceso a tu espacio</p>
           </div>
         </div>
 
@@ -266,7 +268,6 @@ export function AuthGate({
                 <HardDrive className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
                 <span>Sin cuenta · Este navegador</span>
               </span>
-              <span className="text-[11px] text-slate-400 whitespace-nowrap">IndexedDB</span>
             </div>
             <button
               type="button"

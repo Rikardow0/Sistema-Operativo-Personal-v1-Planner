@@ -11,7 +11,12 @@ import type {
   SchedulesByDate,
 } from '../types/sop';
 import { parseIsoDate } from './dates';
-import { contarCamposCluster, type WeekComplianceMetrics } from './metrics';
+import {
+  contarCamposCluster,
+  isClusterMonthKey,
+  resolveClusterForDate,
+  type WeekComplianceMetrics,
+} from './metrics';
 
 export interface ExcelExportInput {
   anioBase: number;
@@ -146,21 +151,25 @@ export async function exportarExcelCompleto(input: ExcelExportInput): Promise<vo
 
   const clusterRows = Object.keys(dailyClusters)
     .sort()
-    .map((fecha) => {
-      const c = dailyClusters[fecha] || {};
+    .map((clave) => {
+      const esMensual = isClusterMonthKey(clave);
+      const c = esMensual ? dailyClusters[clave] || {} : resolveClusterForDate(dailyClusters, clave);
       const st = contarCamposCluster(c);
       return {
-        Fecha: fecha,
-        Tema_del_Dia: c.tema || '',
-        Logro_del_Dia: c.logro || '',
+        Alcance: esMensual ? 'Mensual' : 'Diario',
+        Fecha: clave,
+        Tema_del_Dia: esMensual ? '' : c.tema || '',
+        Logro_del_Dia: esMensual ? '' : c.logro || '',
         Pildoras_Info: c.pildoras || '',
-        Podcast_del_Dia: c.podcast || '',
+        Podcast: c.podcast || '',
         Audiolibro: c.audiolibro || '',
         Libro: c.libro || '',
         Cursos: c.cursos || '',
         Documental: c.documental || '',
         Teoria: c.teoria || '',
-        Completado: `${st.llenos}/9`,
+        Completado: esMensual
+          ? `${st.monthlyLlenos}/7`
+          : `Día ${st.dailyLlenos}/2 · Mes ${st.monthlyLlenos}/7`,
       };
     });
   XLSX.utils.book_append_sheet(

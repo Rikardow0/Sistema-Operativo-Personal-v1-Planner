@@ -1,5 +1,6 @@
-import { Clock, Sparkles } from 'lucide-react';
-import { CARD, CLUSTER_FIELDS, DIAS, INP } from '../constants/catalogs';
+import { useEffect, useState } from 'react';
+import { Calendar, ChevronLeft, ChevronRight, Clock } from 'lucide-react';
+import { CARD, CLUSTER_FIELDS, DIAS, INP, MESES } from '../constants/catalogs';
 import type {
   DailyClusterEntry,
   DailyClusters,
@@ -8,7 +9,13 @@ import type {
   SchedulesByDate,
 } from '../types/sop';
 import { obtenerHorasVaciasDeFecha, parseIsoDate } from '../utils/dates';
-import { contarCamposCluster } from '../utils/metrics';
+import {
+  contarCamposDiariosCluster,
+  contarCamposMensualesCluster,
+  getClusterMonthKey,
+  resolveClusterForDate,
+  resolveClusterMonthlyValues,
+} from '../utils/metrics';
 
 interface ClusterSkillPanelProps {
   targetIso: string;
@@ -17,14 +24,42 @@ interface ClusterSkillPanelProps {
   fechasSemanaActiva: Record<DiaNombre, FechaDiaInfo>;
   datosManana: {
     info: { isoDate: string; etiquetaCorta: string };
-    clusterStats: { llenos: number; total: number; faltantes: string[]; completo: boolean };
+    clusterStats: {
+      llenos: number;
+      total: number;
+      faltantes: string[];
+      completo: boolean;
+      dailyLlenos: number;
+      dailyTotal: number;
+      monthlyLlenos: number;
+      monthlyTotal: number;
+    };
   };
   dailyClusters: DailyClusters;
   schedulesByDate: SchedulesByDate;
   anioBase: number;
-  onSetCampoCluster: (isoDate: string, key: keyof DailyClusterEntry, valor: string) => void;
+  onSetCampoCluster: (isoOrMonth: string, key: keyof DailyClusterEntry, valor: string) => void;
   onNavigateToHour: (dateObj: Date, hora: number) => void;
-  onSyncWithDayFocus: (isoDate: string, text: string) => void;
+  onSyncWithDayFocus?: (isoDate: string, text: string) => void;
+}
+
+function formatMonthLabel(monthKey: string): string {
+  const parts = monthKey.split('-');
+  if (parts.length !== 2) return monthKey;
+  const year = Number(parts[0]);
+  const monthIdx = Number(parts[1]) - 1;
+  if (!Number.isFinite(year) || monthIdx < 0 || monthIdx > 11) return monthKey;
+  return `${MESES[monthIdx]} ${year}`;
+}
+
+function shiftMonthKey(monthKey: string, delta: number): string {
+  const parts = monthKey.split('-');
+  if (parts.length !== 2) return monthKey;
+  const year = Number(parts[0]);
+  const monthIdx = Number(parts[1]) - 1;
+  if (!Number.isFinite(year) || !Number.isFinite(monthIdx)) return monthKey;
+  const d = new Date(year, monthIdx + delta, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 }
 
 export function ClusterSkillPanel({
@@ -38,11 +73,17 @@ export function ClusterSkillPanel({
   anioBase,
   onSetCampoCluster,
   onNavigateToHour,
-  onSyncWithDayFocus,
 }: ClusterSkillPanelProps) {
   const activeIso = targetIso || fechaDiaActivo.isoDate;
-  const clusterActual = dailyClusters[activeIso] || {};
-  const stats = contarCamposCluster(clusterActual);
+  const activeMonthKey = getClusterMonthKey(activeIso);
+  const [selectedMonthKey, setSelectedMonthKey] = useState<string>(activeMonthKey);
+
+  useEffect(() => {
+    setSelectedMonthKey(activeMonthKey);
+  }, [activeMonthKey]);
+
+  const clusterActual = resolveClusterForDate(dailyClusters, activeIso);
+  const dailyStats = contarCamposDiariosCluster(clusterActual);
   const esManana = activeIso === datosManana.info.isoDate;
   const esHoyActivo = activeIso === fechaDiaActivo.isoDate;
 
@@ -57,16 +98,26 @@ export function ClusterSkillPanel({
   const grupoAudioLectura = CLUSTER_FIELDS.filter((x) => x.group === 'audio_lectura');
   const grupoVisualTecnico = CLUSTER_FIELDS.filter((x) => x.group === 'visual_tecnico');
 
+  const monthlyValues = resolveClusterMonthlyValues(
+    dailyClusters,
+    selectedMonthKey,
+    selectedMonthKey === activeMonthKey ? activeIso : undefined
+  );
+  const monthlyStats = contarCamposMensualesCluster(monthlyValues);
+  const activeMonthLabel = formatMonthLabel(activeMonthKey);
+  const viewingDifferentMonth = selectedMonthKey !== activeMonthKey;
+
   return (
-    <section className={`${CARD} space-y-4`} aria-label="Clúster de habilidad de 9 espacios">
+    <section className={`${CARD} space-y-4`} aria-label="Clúster de habilidad">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
         <div>
           <p className="text-xs font-semibold text-purple-700">
-            Clúster de Habilidad y Asimilación · <span className="tabular-nums">{stats.llenos}/9</span> completados
+            Clúster de Habilidad ·{' '}
+            <span className="tabular-nums">
+              Día {dailyStats.llenos}/{dailyStats.total} · Mes {monthlyStats.llenos}/{monthlyStats.total}
+            </span>
           </p>
-          <h3 className="text-sm font-bold text-slate-900 mt-0.5">
-            Día seleccionado: <span className="text-indigo-600">{infoTarget.etiquetaCompleta}</span> ({activeIso})
-          </h3>
+          <h3 className="text-sm font-bold text-indigo-600 mt-0.5">{infoTarget.etiquetaCompleta}</h3>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           <button
@@ -78,7 +129,7 @@ export function ClusterSkillPanel({
                 : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
             }`}
           >
-            Día Activo ({fechaDiaActivo.etiquetaCorta})
+            Hoy ({fechaDiaActivo.etiquetaCorta})
           </button>
           <button
             type="button"
@@ -89,7 +140,8 @@ export function ClusterSkillPanel({
                 : 'bg-purple-50 text-purple-800 border-purple-200 hover:bg-purple-100'
             }`}
           >
-            Mañana ({datosManana.info.etiquetaCorta}) · {datosManana.clusterStats.llenos}/9
+            Mañana ({datosManana.info.etiquetaCorta}) · {datosManana.clusterStats.dailyLlenos}/
+            {datosManana.clusterStats.dailyTotal}
           </button>
           <input
             type="date"
@@ -104,7 +156,7 @@ export function ClusterSkillPanel({
       <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
         {DIAS.map((dName) => {
           const fDia = fechasSemanaActiva[dName];
-          const stDia = contarCamposCluster(dailyClusters[fDia.isoDate]);
+          const stDia = contarCamposDiariosCluster(resolveClusterForDate(dailyClusters, fDia.isoDate));
           const active = fDia.isoDate === activeIso;
           return (
             <button
@@ -120,7 +172,9 @@ export function ClusterSkillPanel({
               <span>
                 {fDia.diaNombre.slice(0, 3)} {fDia.diaNumero}
               </span>
-              <span className="font-mono-num text-[10px] opacity-80">{stDia.llenos}/9</span>
+              <span className="font-mono-num text-[10px] opacity-80">
+                {stDia.llenos}/{stDia.total}
+              </span>
             </button>
           );
         })}
@@ -154,8 +208,14 @@ export function ClusterSkillPanel({
         )}
       </div>
 
+      {/* Punto 1: Diario */}
       <div className="space-y-2">
-        <h4 className="text-xs font-bold text-indigo-700">1. Síntesis y Dirección del Día (2 Espacios)</h4>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h4 className="text-xs font-bold text-indigo-700">1. Síntesis y Dirección del Día</h4>
+          <span className="text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-md tabular-nums">
+            {dailyStats.llenos}/{dailyStats.total}
+          </span>
+        </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
           {grupoSintesis.map((fl) => (
             <label key={fl.key} className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 block">
@@ -172,68 +232,90 @@ export function ClusterSkillPanel({
         </div>
       </div>
 
-      <div className="space-y-2">
-        <h4 className="text-xs font-bold text-cyan-700">2. Inputs de Audio, Lectura y Cápsulas (4 Espacios)</h4>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2.5">
-          {grupoAudioLectura.map((fl) => (
-            <label key={fl.key} className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 block">
-              <span className="text-[11px] font-semibold text-slate-700 block mb-1">{fl.label}</span>
-              <input
-                type="text"
-                className={INP}
-                placeholder={fl.placeholder}
-                value={clusterActual[fl.key] || ''}
-                onChange={(e) => onSetCampoCluster(activeIso, fl.key, e.target.value)}
-              />
-            </label>
-          ))}
-        </div>
-      </div>
+      {/* Clúster Mensual (7 espacios) */}
+      <div className="rounded-xl border border-cyan-200/80 bg-cyan-50/25 p-3.5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-cyan-200/70 pb-2.5">
+          <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+            <Calendar className="w-3.5 h-3.5 text-cyan-700 shrink-0" aria-hidden="true" />
+            <span>Clúster Mensual</span>
+            <span className="text-[11px] font-semibold text-cyan-800 bg-white border border-cyan-200 px-1.5 py-0.5 rounded-md tabular-nums">
+              {monthlyStats.llenos}/{monthlyStats.total}
+            </span>
+          </div>
 
-      <div className="space-y-2">
-        <h4 className="text-xs font-bold text-purple-700">3. Inputs Visuales, Cursos y Marco Teórico (3 Espacios)</h4>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-          {grupoVisualTecnico.map((fl) => (
-            <label key={fl.key} className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 block">
-              <span className="text-[11px] font-semibold text-slate-700 block mb-1">{fl.label}</span>
-              <input
-                type="text"
-                className={INP}
-                placeholder={fl.placeholder}
-                value={clusterActual[fl.key] || ''}
-                onChange={(e) => onSetCampoCluster(activeIso, fl.key, e.target.value)}
-              />
-            </label>
-          ))}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSelectedMonthKey((prev) => shiftMonthKey(prev, -1))}
+              title="Mes anterior"
+              aria-label="Mes anterior del clúster"
+              className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+            <input
+              type="month"
+              aria-label="Mes del clúster"
+              value={selectedMonthKey}
+              onChange={(e) => e.target.value && setSelectedMonthKey(e.target.value)}
+              className="border border-slate-200 rounded-lg px-2 py-1 text-xs font-semibold bg-white text-slate-700"
+            />
+            <button
+              type="button"
+              onClick={() => setSelectedMonthKey((prev) => shiftMonthKey(prev, 1))}
+              title="Mes siguiente"
+              aria-label="Mes siguiente del clúster"
+              className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer"
+            >
+              <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+            {viewingDifferentMonth && (
+              <button
+                type="button"
+                onClick={() => setSelectedMonthKey(activeMonthKey)}
+                className="px-2 py-1 rounded-lg text-[11px] font-semibold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer whitespace-nowrap"
+              >
+                {activeMonthLabel}
+              </button>
+            )}
+          </div>
         </div>
-      </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
-        <div className="text-xs text-slate-500">
-          {stats.completo
-            ? 'Todos los 9 espacios de este día están definidos.'
-            : `Pendientes (${stats.faltantes.length}): ${stats.faltantes.join(', ')}`}
+        <div className="space-y-2">
+          <h4 className="text-xs font-bold text-cyan-700">2. Inputs de Audio, Lectura y Cápsulas</h4>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2.5">
+            {grupoAudioLectura.map((fl) => (
+              <label key={fl.key} className="bg-white border border-slate-200 rounded-xl p-2.5 block">
+                <span className="text-[11px] font-semibold text-slate-700 block mb-1">{fl.label}</span>
+                <input
+                  type="text"
+                  className={INP}
+                  placeholder={fl.placeholder}
+                  value={monthlyValues[fl.key] || ''}
+                  onChange={(e) => onSetCampoCluster(selectedMonthKey, fl.key, e.target.value)}
+                />
+              </label>
+            ))}
+          </div>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            if (stats.llenos === 0) {
-              onSyncWithDayFocus(activeIso, '');
-              return;
-            }
-            const resumen = CLUSTER_FIELDS.filter((fl) => (clusterActual[fl.key] || '').trim())
-              .map((fl) => `${fl.label}: ${clusterActual[fl.key]}`)
-              .join(' | ');
-            const texto = clusterActual.tema
-              ? `${clusterActual.tema} (${clusterActual.logro || 'Clúster Activo'})`
-              : resumen.slice(0, 120);
-            onSyncWithDayFocus(activeIso, texto);
-          }}
-          className="bg-purple-600 hover:bg-purple-700 text-white font-semibold text-xs px-3.5 py-2 rounded-lg flex items-center gap-1.5 cursor-pointer"
-        >
-          <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-          <span>Sincronizar con Enfoque del Día</span>
-        </button>
+
+        <div className="space-y-2">
+          <h4 className="text-xs font-bold text-purple-700">3. Inputs Visuales, Cursos y Marco Teórico</h4>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+            {grupoVisualTecnico.map((fl) => (
+              <label key={fl.key} className="bg-white border border-slate-200 rounded-xl p-2.5 block">
+                <span className="text-[11px] font-semibold text-slate-700 block mb-1">{fl.label}</span>
+                <input
+                  type="text"
+                  className={INP}
+                  placeholder={fl.placeholder}
+                  value={monthlyValues[fl.key] || ''}
+                  onChange={(e) => onSetCampoCluster(selectedMonthKey, fl.key, e.target.value)}
+                />
+              </label>
+            ))}
+          </div>
+        </div>
       </div>
     </section>
   );

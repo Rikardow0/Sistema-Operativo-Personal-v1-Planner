@@ -16,7 +16,9 @@ import {
 } from 'firebase/auth';
 import {
   deleteDoc,
+  disableNetwork,
   doc,
+  enableNetwork,
   getDoc,
   getDocFromServer,
   getFirestore,
@@ -98,6 +100,32 @@ export type HydrationDecision =
 
 const AUTH_PREF_KEY = 'sop_v6_auth_mode';
 const REDIRECT_PENDING_KEY = 'sop_v6_google_redirect_pending';
+const QUOTA_PAUSE_KEY = 'sop_v6_firestore_quota_pause_until';
+const WRITE_METER_KEY = 'sop_v6_firestore_write_meter';
+export const FIRESTORE_FREE_DAILY_WRITE_UNITS = 40_000;
+
+export interface FirestoreWriteQuotaEstimate {
+  dateKey: string;
+  dailyLimitUnits: number;
+  usedUnits: number;
+  remainingUnits: number;
+  savesToday: number;
+  lastWriteKiB: number;
+  estimatedRemainingSaves: number | null;
+  quotaExhausted: boolean;
+}
+
+export interface SaveSnapshotResult {
+  ok: boolean;
+  skipped?: boolean;
+  trimmedDrawings?: boolean;
+  quotaExceeded?: boolean;
+  transientTimeout?: boolean;
+  bytesWritten?: number;
+  unitsConsumed?: number;
+  quotaEstimate?: FirestoreWriteQuotaEstimate;
+  error?: string;
+}
 
 interface FirebaseRuntime {
   app: FirebaseApp;
@@ -111,6 +139,203 @@ let cachedRuntime: FirebaseRuntime | null = null;
 let connectionTested = false;
 let inFlightSignIn: Promise<GoogleSignInResult> | null = null;
 let inFlightGeneration = 0;
+
+// Cachés de sesión para evitar lecturas/escrituras redundantes en Firestore
+const verifiedProfileUids = new Set<string>();
+const existingSopStateUids = new Set<string>();
+const lastSyncedContentKeyByUid = new Map<string, string>();
+const lastKnownDocBytesByUid = new Map<string, number>();
+const inFlightSaveByUid = new Map<string, Promise<SaveSnapshotResult>>();
+let memoryQuotaPauseUntil = 0;
+let networkDisabledForQuota = false;
+
+interface StoredWriteMeter {
+  dateKey: string;
+  usedUnits: number;
+  savesToday: number;
+  lastWriteKiB: number;
+}
+
+let memoryWriteMeter: StoredWriteMeter | null = null;
+const writeQuotaListeners = new Set<() => void>();
+
+function notifyWriteQuotaListeners(): void {
+  writeQuotaListeners.forEach((fn) => {
+    try {
+      fn();
+    } catch {
+      // ignore listener errors
+    }
+  });
+}
+
+export function subscribeToWriteQuota(listener: () => void): () => void {
+  writeQuotaListeners.add(listener);
+  return () => {
+    writeQuotaListeners.delete(listener);
+  };
+}
+
+/** Devuelve la fecha actual YYYY-MM-DD en zona horaria del Pacífico (cuando reinicia la cuota de Firestore). */
+export function getPacificDateKey(now: Date = new Date()): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Los_Angeles',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(now);
+    const y = parts.find((p) => p.type === 'year')?.value;
+    const m = parts.find((p) => p.type === 'month')?.value;
+    const d = parts.find((p) => p.type === 'day')?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {
+    // fallback below
+  }
+  const shifted = new Date(now.getTime() - 8 * 60 * 60 * 1000);
+  return shifted.toISOString().slice(0, 10);
+}
+
+/** Estima las unidades de escritura Enterprise (1 unidad por cada 1 KiB de max(docAnterior, docNuevo) + metadatos). */
+export function estimateWriteUnitsForPayload(
+  payloadBytes: number,
+  previousDocBytes = 0
+): number {
+  const effectiveBytes = Math.max(0, payloadBytes, previousDocBytes);
+  return Math.max(1, Math.ceil(effectiveBytes / 1024) + 2);
+}
+
+function loadWriteMeter(now: Date = new Date()): StoredWriteMeter {
+  const todayKey = getPacificDateKey(now);
+  if (memoryWriteMeter && memoryWriteMeter.dateKey === todayKey) {
+    return memoryWriteMeter;
+  }
+  let stored: StoredWriteMeter | null = null;
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.localStorage.getItem(WRITE_METER_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<StoredWriteMeter>;
+        if (parsed && parsed.dateKey === todayKey) {
+          stored = {
+            dateKey: todayKey,
+            usedUnits: Math.max(0, Math.trunc(Number(parsed.usedUnits) || 0)),
+            savesToday: Math.max(0, Math.trunc(Number(parsed.savesToday) || 0)),
+            lastWriteKiB: Math.max(0, Math.trunc(Number(parsed.lastWriteKiB) || 0)),
+          };
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+  memoryWriteMeter = stored || {
+    dateKey: todayKey,
+    usedUnits: 0,
+    savesToday: 0,
+    lastWriteKiB: memoryWriteMeter?.lastWriteKiB || 0,
+  };
+  return memoryWriteMeter;
+}
+
+function saveWriteMeter(meter: StoredWriteMeter): void {
+  memoryWriteMeter = meter;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(WRITE_METER_KEY, JSON.stringify(meter));
+    } catch {
+      // ignore storage errors
+    }
+  }
+  notifyWriteQuotaListeners();
+}
+
+export function recordFirestoreWriteUsage(
+  units: number,
+  docKiB?: number,
+  now: Date = new Date()
+): FirestoreWriteQuotaEstimate {
+  const cur = loadWriteMeter(now);
+  const safeUnits = Math.max(1, Math.trunc(units));
+  const next: StoredWriteMeter = {
+    dateKey: cur.dateKey,
+    usedUnits: Math.min(FIRESTORE_FREE_DAILY_WRITE_UNITS, cur.usedUnits + safeUnits),
+    savesToday: cur.savesToday + 1,
+    lastWriteKiB: docKiB && docKiB > 0 ? Math.trunc(docKiB) : cur.lastWriteKiB,
+  };
+  saveWriteMeter(next);
+  return getFirestoreWriteQuotaEstimate(undefined, now);
+}
+
+export function markFirestoreWriteQuotaExhausted(now: Date = new Date()): FirestoreWriteQuotaEstimate {
+  const cur = loadWriteMeter(now);
+  saveWriteMeter({
+    ...cur,
+    usedUnits: FIRESTORE_FREE_DAILY_WRITE_UNITS,
+  });
+  return getFirestoreWriteQuotaEstimate(undefined, now);
+}
+
+export function resetFirestoreWriteMeterForTests(): void {
+  memoryWriteMeter = null;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.removeItem(WRITE_METER_KEY);
+    } catch {
+      // ignore
+    }
+  }
+  notifyWriteQuotaListeners();
+}
+
+export function getFirestoreWriteQuotaEstimate(
+  currentDocBytes?: number,
+  now: Date = new Date()
+): FirestoreWriteQuotaEstimate {
+  const meter = loadWriteMeter(now);
+  const paused = isCloudQuotaPaused(now.getTime());
+  const usedUnits = paused
+    ? Math.max(meter.usedUnits, FIRESTORE_FREE_DAILY_WRITE_UNITS)
+    : meter.usedUnits;
+  const remainingUnits = Math.max(0, FIRESTORE_FREE_DAILY_WRITE_UNITS - usedUnits);
+  const inferredKiB =
+    currentDocBytes && currentDocBytes > 0
+      ? Math.max(1, Math.ceil(currentDocBytes / 1024))
+      : meter.lastWriteKiB;
+  const unitsPerSave = inferredKiB > 0 ? inferredKiB + 2 : 0;
+  const estimatedRemainingSaves =
+    unitsPerSave > 0 ? Math.floor(remainingUnits / unitsPerSave) : null;
+
+  return {
+    dateKey: meter.dateKey,
+    dailyLimitUnits: FIRESTORE_FREE_DAILY_WRITE_UNITS,
+    usedUnits,
+    remainingUnits,
+    savesToday: meter.savesToday,
+    lastWriteKiB: inferredKiB,
+    estimatedRemainingSaves,
+    quotaExhausted: paused || remainingUnits === 0,
+  };
+}
+
+export function formatCompactWriteCount(units: number): string {
+  const n = Math.max(0, Math.trunc(units));
+  if (n >= 1000) {
+    const k = n / 1000;
+    return k >= 10 ? `${k.toFixed(1).replace(/\.0$/, '')}k` : `${k.toFixed(1)}k`;
+  }
+  return String(n);
+}
+
+export function hasPendingCloudChanges(
+  uid: string | null | undefined,
+  snapshot: SopSnapshot | Record<string, unknown>
+): boolean {
+  if (!uid) return false;
+  const syncedKey = lastSyncedContentKeyByUid.get(uid);
+  if (!syncedKey) return true;
+  return computeSnapshotContentKey(snapshot) !== syncedKey;
+}
 
 // ============================================================================
 // 1. DETECCIÓN DE ENTORNO Y PREFERENCIA LOCAL (NAVEGADOR)
@@ -328,10 +553,130 @@ function getFirebaseRuntime(): FirebaseRuntime | null {
   }
 }
 
+export function getFirestoreUpgradeUrl(): string | null {
+  const cfg = resolveFirebaseConfig();
+  if (!cfg?.projectId) return null;
+  const dbId = cfg.firestoreDatabaseId || '(default)';
+  return `https://console.firebase.google.com/project/${encodeURIComponent(cfg.projectId)}/firestore/databases/${encodeURIComponent(dbId)}/data?openUpgradeDialog=true`;
+}
+
+export function isFirestoreQuotaError(error: unknown): boolean {
+  const errObj =
+    error && typeof error === 'object' ? (error as { code?: unknown; message?: unknown }) : null;
+  const code = typeof errObj?.code === 'string' ? errObj.code.toLowerCase() : '';
+  const msg = (
+    error instanceof Error
+      ? error.message
+      : typeof errObj?.message === 'string'
+        ? errObj.message
+        : String(error || '')
+  ).toLowerCase();
+  return (
+    code.includes('resource-exhausted') ||
+    msg.includes('resource-exhausted') ||
+    msg.includes('quota exceeded') ||
+    msg.includes('quota limit') ||
+    msg.includes('free daily write units') ||
+    msg.includes('free daily read units')
+  );
+}
+
+export function isFirestoreTimeoutError(error: unknown): boolean {
+  const msg = (error instanceof Error ? error.message : String(error || '')).toLowerCase();
+  return msg.includes('tiempo de espera agotado') || msg.includes('timeout');
+}
+
+function readStoredQuotaPauseUntil(): number {
+  if (typeof window === 'undefined') return memoryQuotaPauseUntil;
+  try {
+    const raw = window.sessionStorage.getItem(QUOTA_PAUSE_KEY);
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > memoryQuotaPauseUntil) {
+      memoryQuotaPauseUntil = parsed;
+    }
+  } catch {
+    // ignore storage restrictions
+  }
+  return memoryQuotaPauseUntil;
+}
+
+function writeStoredQuotaPauseUntil(untilMs: number): void {
+  memoryQuotaPauseUntil = untilMs;
+  if (typeof window === 'undefined') return;
+  try {
+    if (untilMs > 0) {
+      window.sessionStorage.setItem(QUOTA_PAUSE_KEY, String(untilMs));
+    } else {
+      window.sessionStorage.removeItem(QUOTA_PAUSE_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function getCloudQuotaPausedUntil(): number {
+  return readStoredQuotaPauseUntil();
+}
+
+export function isCloudQuotaPaused(nowMs: number = Date.now()): boolean {
+  return readStoredQuotaPauseUntil() > nowMs;
+}
+
+export function pauseCloudSyncForQuota(durationMs = 30 * 60 * 1000): number {
+  const until = Date.now() + Math.max(60_000, durationMs);
+  writeStoredQuotaPauseUntil(until);
+  markFirestoreWriteQuotaExhausted();
+  if (cachedRuntime && !networkDisabledForQuota) {
+    networkDisabledForQuota = true;
+    // Detiene los reintentos con backoff exponencial en segundo plano del SDK de Firestore
+    void disableNetwork(cachedRuntime.db).catch(() => {});
+  }
+  return until;
+}
+
+export function pauseCloudSyncForTransientBackoff(durationMs = 2 * 60 * 1000): number {
+  const until = Math.max(readStoredQuotaPauseUntil(), Date.now() + Math.max(15_000, durationMs));
+  writeStoredQuotaPauseUntil(until);
+  notifyWriteQuotaListeners();
+  return until;
+}
+
+export async function clearCloudQuotaPause(): Promise<void> {
+  writeStoredQuotaPauseUntil(0);
+  if (cachedRuntime && networkDisabledForQuota) {
+    networkDisabledForQuota = false;
+    try {
+      await enableNetwork(cachedRuntime.db);
+    } catch {
+      // ignore if runtime reconnecting
+    }
+  }
+  notifyWriteQuotaListeners();
+}
+
+export function clearCloudSessionCaches(uid?: string): void {
+  if (uid) {
+    verifiedProfileUids.delete(uid);
+    existingSopStateUids.delete(uid);
+    lastSyncedContentKeyByUid.delete(uid);
+    lastKnownDocBytesByUid.delete(uid);
+  } else {
+    verifiedProfileUids.clear();
+    existingSopStateUids.clear();
+    lastSyncedContentKeyByUid.clear();
+    lastKnownDocBytesByUid.clear();
+  }
+}
+
 async function testConnection(db: Firestore): Promise<void> {
+  if (isCloudQuotaPaused()) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
+    if (isFirestoreQuotaError(error)) {
+      pauseCloudSyncForQuota();
+      return;
+    }
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration (Firestore client is offline).');
     }
@@ -451,11 +796,11 @@ export function classifyAuthError(err: unknown, currentHost?: string): AuthError
 }
 
 export function formatCloudErrorForUi(err: unknown): string {
+  if (isFirestoreQuotaError(err)) {
+    return 'Cuota diaria de Firestore alcanzada (se reinicia a medianoche hora del Pacífico; tus datos siguen seguros en este navegador).';
+  }
   const raw = err instanceof Error ? err.message : String(err || '');
   const lower = raw.toLowerCase();
-  if (lower.includes('quota exceeded')) {
-    return 'Cuota diaria de Firestore alcanzada (tus datos siguen guardados en este navegador).';
-  }
   if (lower.includes('permission') || lower.includes('insufficient')) {
     return 'Permiso denegado en la nube (verifica que tu correo de Google esté verificado).';
   }
@@ -717,6 +1062,8 @@ export function signInCloudWithGoogle(method: GoogleAuthMethod = 'popup'): Promi
 export async function signOutCloud(): Promise<void> {
   cancelInFlightGoogleSignIn();
   setSavedAuthPreference(null);
+  clearCloudSessionCaches();
+  await clearCloudQuotaPause();
   const rt = getFirebaseRuntime();
   if (!rt) return;
   await signOut(rt.auth);
@@ -803,6 +1150,53 @@ export function buildCloudStateMap(snapshot: SopSnapshot): {
   return { stateMap: clone, trimmedDrawings };
 }
 
+function stableHashPair(input: string): string {
+  let h1 = 2166136261 >>> 0;
+  let h2 = 5381 >>> 0;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 16777619) >>> 0;
+    h2 = ((h2 << 5) + h2 + ch) >>> 0;
+  }
+  return `${input.length}:${h1.toString(36)}:${h2.toString(36)}`;
+}
+
+/**
+ * Calcula una huella estable del contenido útil del snapshot (excluyendo campos volátiles como `exportado`
+ * o marcas de sincronización de Drive) para evitar escrituras redundantes en Firestore.
+ */
+export function computeSnapshotContentKey(snapshot: SopSnapshot | Record<string, unknown>): string {
+  const { stateMap } =
+    snapshot && typeof snapshot === 'object' && 'cicloConfig' in snapshot
+      ? buildCloudStateMap(snapshot as SopSnapshot)
+      : { stateMap: stripUndefinedForFirestore(snapshot) as Record<string, unknown> };
+
+  const normalized: Record<string, unknown> = { ...stateMap };
+  delete normalized.exportado;
+  if (normalized.driveBridgeCfg && typeof normalized.driveBridgeCfg === 'object') {
+    const cfg = { ...(normalized.driveBridgeCfg as Record<string, unknown>) };
+    delete cfg.lastSync;
+    delete cfg.lastStatus;
+    delete cfg.lastError;
+    delete cfg.token;
+    normalized.driveBridgeCfg = cfg;
+  }
+  return stableHashPair(JSON.stringify(normalized));
+}
+
+export function markSnapshotSyncedInCloud(
+  uid: string,
+  snapshot: SopSnapshot | Record<string, unknown>
+): void {
+  if (!uid) return;
+  try {
+    lastSyncedContentKeyByUid.set(uid, computeSnapshotContentKey(snapshot));
+  } catch {
+    // ignore serialization issues
+  }
+}
+
 /** Ensures the parent profile doc `/users/{uid}` exists before reading/writing subcollections. */
 export async function ensureUserProfile(
   user: CloudUser,
@@ -825,6 +1219,7 @@ export async function ensureUserProfile(
       'Tiempo de espera agotado verificando tu perfil en la nube'
     );
     if (existingSnap.exists()) {
+      verifiedProfileUids.add(user.uid);
       const data = existingSnap.data();
       return {
         ownerId: String(data.ownerId || user.uid),
@@ -848,6 +1243,8 @@ export async function ensureUserProfile(
       10000,
       'Tiempo de espera agotado creando tu perfil en la nube'
     );
+    verifiedProfileUids.add(user.uid);
+    recordFirestoreWriteUsage(2, 1);
 
     return {
       ownerId: user.uid,
@@ -857,6 +1254,14 @@ export async function ensureUserProfile(
       anioBase: safeAnio,
     };
   } catch (error) {
+    if (isFirestoreQuotaError(error)) {
+      pauseCloudSyncForQuota();
+      return null;
+    }
+    if (isFirestoreTimeoutError(error)) {
+      pauseCloudSyncForTransientBackoff();
+      return null;
+    }
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
@@ -868,6 +1273,12 @@ export async function updateUserProfile(
   const rt = getFirebaseRuntime();
   if (!rt || !user.uid || !user.email) {
     return { ok: false, error: 'Sin sesión autenticada en Firebase' };
+  }
+  if (isCloudQuotaPaused()) {
+    return {
+      ok: false,
+      error: 'Cuota diaria de Firestore alcanzada; tus cambios siguen guardados en local.',
+    };
   }
 
   const path = `users/${user.uid}`;
@@ -894,6 +1305,7 @@ export async function updateUserProfile(
       10000,
       'Tiempo de espera agotado actualizando el perfil'
     );
+    recordFirestoreWriteUsage(2, 1);
 
     return {
       ok: true,
@@ -904,6 +1316,20 @@ export async function updateUserProfile(
       },
     };
   } catch (error) {
+    if (isFirestoreQuotaError(error)) {
+      pauseCloudSyncForQuota();
+      return {
+        ok: false,
+        error: 'Cuota diaria de Firestore alcanzada (se reinicia a medianoche hora del Pacífico).',
+      };
+    }
+    if (isFirestoreTimeoutError(error)) {
+      pauseCloudSyncForTransientBackoff();
+      return {
+        ok: false,
+        error: 'La nube tardó demasiado en responder; intenta más tarde.',
+      };
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
@@ -911,40 +1337,62 @@ export async function updateUserProfile(
 /** Saves the structured S.O.P. snapshot as a native Firestore map under `users/{uid}/sop/estado`. */
 export async function saveSnapshotToFirestore(
   user: CloudUser,
-  snapshot: SopSnapshot
-): Promise<{ ok: boolean; trimmedDrawings?: boolean; error?: string }> {
+  snapshot: SopSnapshot,
+  options?: { force?: boolean }
+): Promise<SaveSnapshotResult> {
   const rt = getFirebaseRuntime();
   if (!rt || !user.uid) return { ok: false, error: 'Sin sesión autenticada en Firebase' };
 
-  const anioBase = clampAnioBase(snapshot.cicloConfig?.anioBase || new Date().getFullYear());
-  const profile = await ensureUserProfile(user, anioBase);
-  if (!profile) {
-    return { ok: false, error: 'No se pudo verificar tu perfil en la nube (correo faltante).' };
+  const force = Boolean(options?.force);
+
+  // Evita saturar Firestore cuando la cuota diaria o un backoff temporal está activo
+  if (!force && isCloudQuotaPaused()) {
+    return {
+      ok: false,
+      quotaExceeded: true,
+      error:
+        'Cuota diaria de Firestore alcanzada (se reinicia a medianoche hora del Pacífico; tus cambios siguen guardados localmente).',
+    };
   }
 
-  const path = `users/${user.uid}/sop/estado`;
-  const ref = doc(rt.db, 'users', user.uid, 'sop', 'estado');
   const { stateMap, trimmedDrawings } = buildCloudStateMap(snapshot);
-  const version = sanitizeVersion('6.5.0');
+  const contentKey = computeSnapshotContentKey(stateMap);
 
-  try {
-    const existingSnap = await withTimeout(
-      getDoc(ref),
-      10000,
-      'Tiempo de espera agotado leyendo el estado remoto'
-    );
-    if (existingSnap.exists()) {
-      await withTimeout(
-        updateDoc(ref, {
-          version,
-          anioBase,
-          state: stateMap,
-          updatedAt: serverTimestamp(),
-        }),
-        12000,
-        'Tiempo de espera agotado guardando en la nube'
-      );
-    } else {
+  // Omite escrituras sin cambios reales (ahorra unidades de escritura diarias)
+  if (!force && lastSyncedContentKeyByUid.get(user.uid) === contentKey) {
+    return { ok: true, skipped: true, trimmedDrawings };
+  }
+
+  // Evita escrituras concurrentes apiladas en el mismo documento
+  const activeSave = inFlightSaveByUid.get(user.uid);
+  if (activeSave) {
+    return activeSave;
+  }
+
+  const runSave = (async (): Promise<SaveSnapshotResult> => {
+    if (force && (isCloudQuotaPaused() || networkDisabledForQuota)) {
+      await clearCloudQuotaPause();
+    }
+
+    const anioBase = clampAnioBase(snapshot.cicloConfig?.anioBase || new Date().getFullYear());
+    if (!verifiedProfileUids.has(user.uid)) {
+      const profile = await ensureUserProfile(user, anioBase);
+      if (!profile) {
+        return {
+          ok: false,
+          quotaExceeded: isCloudQuotaPaused(),
+          error: isCloudQuotaPaused()
+            ? 'Cuota diaria de Firestore alcanzada (tus datos siguen guardados en local).'
+            : 'No se pudo verificar tu perfil en la nube (correo faltante o sin conexión).',
+        };
+      }
+    }
+
+    const path = `users/${user.uid}/sop/estado`;
+    const ref = doc(rt.db, 'users', user.uid, 'sop', 'estado');
+    const version = sanitizeVersion('6.5.0');
+
+    const writeCreate = async () => {
       await withTimeout(
         setDoc(ref, {
           ownerId: user.uid,
@@ -954,43 +1402,157 @@ export async function saveSnapshotToFirestore(
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         }),
-        12000,
+        15000,
         'Tiempo de espera agotado creando respaldo en la nube'
       );
+      existingSopStateUids.add(user.uid);
+    };
+
+    const writeUpdate = async () => {
+      await withTimeout(
+        updateDoc(ref, {
+          version,
+          anioBase,
+          state: stateMap,
+          updatedAt: serverTimestamp(),
+        }),
+        15000,
+        'Tiempo de espera agotado guardando en la nube'
+      );
+      existingSopStateUids.add(user.uid);
+    };
+
+    try {
+      if (existingSopStateUids.has(user.uid)) {
+        try {
+          await writeUpdate();
+        } catch (updateErr) {
+          const code =
+            updateErr && typeof updateErr === 'object' && 'code' in updateErr
+              ? String((updateErr as { code?: unknown }).code || '').toLowerCase()
+              : '';
+          if (code.includes('not-found') || code.includes('permission-denied')) {
+            existingSopStateUids.delete(user.uid);
+            verifiedProfileUids.delete(user.uid);
+            const verifiedProfile = await ensureUserProfile(user, anioBase);
+            if (!verifiedProfile) throw updateErr;
+            const serverSnap = await withTimeout(
+              getDocFromServer(ref),
+              10000,
+              'Tiempo de espera agotado verificando el estado remoto'
+            );
+            if (!serverSnap.exists()) {
+              await writeCreate();
+            } else {
+              await writeUpdate();
+            }
+          } else {
+            throw updateErr;
+          }
+        }
+      } else {
+        const existingSnap = await withTimeout(
+          getDoc(ref),
+          10000,
+          'Tiempo de espera agotado leyendo el estado remoto'
+        );
+        if (existingSnap.exists()) {
+          await writeUpdate();
+        } else {
+          await writeCreate();
+        }
+      }
+
+      lastSyncedContentKeyByUid.set(user.uid, contentKey);
+      const payloadBytes = new TextEncoder().encode(JSON.stringify(stateMap)).length;
+      const prevBytes = lastKnownDocBytesByUid.get(user.uid) || 0;
+      const unitsConsumed = estimateWriteUnitsForPayload(payloadBytes, prevBytes);
+      lastKnownDocBytesByUid.set(user.uid, payloadBytes);
+      const quotaEstimate = recordFirestoreWriteUsage(
+        unitsConsumed,
+        Math.max(1, Math.ceil(payloadBytes / 1024))
+      );
+      return { ok: true, trimmedDrawings, bytesWritten: payloadBytes, unitsConsumed, quotaEstimate };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      const low = msg.toLowerCase();
+      if (isFirestoreQuotaError(error)) {
+        pauseCloudSyncForQuota();
+        return {
+          ok: false,
+          quotaExceeded: true,
+          error:
+            'Cuota diaria de Firestore alcanzada (se reinicia a medianoche hora del Pacífico; tus cambios locales siguen guardados).',
+        };
+      }
+      if (isFirestoreTimeoutError(error)) {
+        // Cuando Firestore aplica backoff por cuota, el timeout local llega antes que el rechazo del SDK:
+        // pausamos la sincronización automática y evitamos apilar más escrituras.
+        pauseCloudSyncForQuota(15 * 60 * 1000);
+        return {
+          ok: false,
+          transientTimeout: true,
+          quotaExceeded: true,
+          error:
+            'Sincronización en la nube pausada (cuota diaria o respuesta lenta de Firestore). Tus cambios están a salvo en local.',
+        };
+      }
+      if (low.includes('exceeds the maximum allowed size') || low.includes('longer than 1048487')) {
+        return {
+          ok: false,
+          error:
+            'Tu agenda multi-año supera el límite de 1 MB de Firestore; todos los días quedaron guardados localmente en este navegador.',
+        };
+      }
+      handleFirestoreError(error, OperationType.WRITE, path);
     }
-    return { ok: true, trimmedDrawings };
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    const low = msg.toLowerCase();
-    if (low.includes('quota exceeded')) {
-      return {
-        ok: false,
-        error: 'Cuota diaria de Firestore alcanzada (se reinicia mañana; tus cambios locales siguen guardados).',
-      };
+  })();
+
+  inFlightSaveByUid.set(user.uid, runSave);
+  try {
+    return await runSave;
+  } finally {
+    if (inFlightSaveByUid.get(user.uid) === runSave) {
+      inFlightSaveByUid.delete(user.uid);
     }
-    if (low.includes('exceeds the maximum allowed size') || low.includes('longer than 1048487')) {
-      return {
-        ok: false,
-        error:
-          'Tu agenda multi-año supera el límite de 1 MB de Firestore; todos los días quedaron guardados localmente en este navegador.',
-      };
-    }
-    handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
 export async function loadSnapshotFromFirestore(
-  user: CloudUser
-): Promise<{ ok: boolean; raw?: unknown; profile?: CloudProfile | null; error?: string }> {
+  user: CloudUser,
+  options?: { force?: boolean }
+): Promise<{
+  ok: boolean;
+  raw?: unknown;
+  profile?: CloudProfile | null;
+  quotaExceeded?: boolean;
+  error?: string;
+}> {
   const rt = getFirebaseRuntime();
   if (!rt || !user.uid) return { ok: false, error: 'Sin sesión autenticada en Firebase' };
+
+  const force = Boolean(options?.force);
+  if (!force && isCloudQuotaPaused()) {
+    return {
+      ok: false,
+      quotaExceeded: true,
+      error:
+        'Cuota diaria de Firestore alcanzada (se reinicia a medianoche hora del Pacífico; trabajando con respaldo local).',
+    };
+  }
+  if (force && (isCloudQuotaPaused() || networkDisabledForQuota)) {
+    await clearCloudQuotaPause();
+  }
 
   const profile = await ensureUserProfile(user);
   if (!profile) {
     return {
       ok: false,
       profile: null,
-      error: 'No se pudo verificar el perfil de usuario en la nube.',
+      quotaExceeded: isCloudQuotaPaused(),
+      error: isCloudQuotaPaused()
+        ? 'Cuota diaria de Firestore alcanzada · trabajando con respaldo local.'
+        : 'No se pudo verificar el perfil de usuario en la nube.',
     };
   }
 
@@ -1003,10 +1565,46 @@ export async function loadSnapshotFromFirestore(
       10000,
       'Tiempo de espera agotado cargando tus datos desde la nube'
     );
-    if (!snap.exists()) return { ok: true, raw: null, profile };
+    if (!snap.exists()) {
+      existingSopStateUids.delete(user.uid);
+      return { ok: true, raw: null, profile };
+    }
+    existingSopStateUids.add(user.uid);
     const data = snap.data();
+    if (data?.state && typeof data.state === 'object') {
+      markSnapshotSyncedInCloud(user.uid, data.state as Record<string, unknown>);
+      try {
+        const bytes = new TextEncoder().encode(JSON.stringify(data.state)).length;
+        lastKnownDocBytesByUid.set(user.uid, bytes);
+        const curMeter = loadWriteMeter();
+        const kib = Math.max(1, Math.ceil(bytes / 1024));
+        if (curMeter.lastWriteKiB !== kib) {
+          saveWriteMeter({ ...curMeter, lastWriteKiB: kib });
+        }
+      } catch {
+        // ignore size estimate error
+      }
+    }
     return { ok: true, raw: data?.state ?? null, profile };
   } catch (error) {
+    if (isFirestoreQuotaError(error)) {
+      pauseCloudSyncForQuota();
+      return {
+        ok: false,
+        profile,
+        quotaExceeded: true,
+        error:
+          'Cuota diaria de Firestore alcanzada (se reinicia a medianoche hora del Pacífico; trabajando con respaldo local).',
+      };
+    }
+    if (isFirestoreTimeoutError(error)) {
+      pauseCloudSyncForTransientBackoff();
+      return {
+        ok: false,
+        profile,
+        error: 'La nube tardó demasiado en responder · trabajando con respaldo local.',
+      };
+    }
     handleFirestoreError(error, OperationType.GET, path);
   }
 }
@@ -1018,6 +1616,8 @@ export async function deleteSnapshotFromFirestore(uid: string): Promise<void> {
   try {
     const ref = doc(rt.db, 'users', uid, 'sop', 'estado');
     await withTimeout(deleteDoc(ref), 10000, 'Tiempo de espera agotado eliminando datos en la nube');
+    existingSopStateUids.delete(uid);
+    lastSyncedContentKeyByUid.delete(uid);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

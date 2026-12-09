@@ -83,7 +83,16 @@ interface BotMatrixViewProps {
   onChangeClusterTargetIso: (iso: string) => void;
   datosManana: {
     info: { isoDate: string; etiquetaCorta: string };
-    clusterStats: { llenos: number; total: number; faltantes: string[]; completo: boolean };
+    clusterStats: {
+      llenos: number;
+      total: number;
+      faltantes: string[];
+      completo: boolean;
+      dailyLlenos: number;
+      dailyTotal: number;
+      monthlyLlenos: number;
+      monthlyTotal: number;
+    };
   };
   dailyClusters: DailyClusters;
   schedulesByDate: SchedulesByDate;
@@ -284,8 +293,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <p className="text-xs font-semibold text-cyan-700">
-                  Semana {props.selectedWeekNum} ({MESES[props.selectedMonthIdx]} {props.selectedYear}) · ISO{' '}
-                  <span className="font-mono-num">{props.currentIsoWeekKey}</span>
+                  Semana {props.selectedWeekNum} · {MESES[props.selectedMonthIdx]} {props.selectedYear}
                 </p>
                 <h3 className="text-sm font-bold text-slate-900">
                   Diario y Proyecto asociado de la semana

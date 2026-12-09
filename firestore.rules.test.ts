@@ -120,7 +120,7 @@ function isValidSopState(auth: AuthCtx, data: SopPayload): boolean {
     Boolean(data.state) &&
     typeof data.state === 'object' &&
     !Array.isArray(data.state) &&
-    Object.keys(data.state as Record<string, unknown>).length <= 40 &&
+    Object.keys(data.state as Record<string, unknown>).length <= 60 &&
     typeof data.createdAt === 'string' &&
     typeof data.updatedAt === 'string'
   );

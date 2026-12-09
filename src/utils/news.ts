@@ -12,7 +12,13 @@ import type {
   TaskItem,
 } from '../types/sop';
 import { evaluarMarcadoresDelDia, formatIsoDate } from './dates';
-import { colorPct, contarCamposCluster, type WeekComplianceMetrics, type WeeklyAnalysisData } from './metrics';
+import {
+  colorPct,
+  contarCamposCluster,
+  resolveClusterForDate,
+  type WeekComplianceMetrics,
+  type WeeklyAnalysisData,
+} from './metrics';
 
 export interface BuildNewsParams {
   newsConfig: NewsConfig;
@@ -33,7 +39,16 @@ export interface BuildNewsParams {
   datosManana: {
     info: { etiquetaCorta: string; isoDate: string };
     horasVacias: number[];
-    clusterStats: { llenos: number; total: number; faltantes: string[]; completo: boolean };
+    clusterStats: {
+      llenos: number;
+      total: number;
+      faltantes: string[];
+      completo: boolean;
+      dailyLlenos?: number;
+      dailyTotal?: number;
+      monthlyLlenos?: number;
+      monthlyTotal?: number;
+    };
   };
   dailyClusters: DailyClusters;
   configDiarioSemanaActiva: { diario: string; proyecto: string; objetivo: string };
@@ -212,10 +227,12 @@ export function construirPoolNoticias(params: BuildNewsParams): NewsItem[] {
       hv.length === 0
         ? '¡0 horas vacías! Día siguiente 100% asignado'
         : `${hv.length}h sin asignar (${hv.map((h) => `${String(h).padStart(2, '0')}:00`).join(', ')})`;
+    const dLlenos = datosManana.clusterStats.dailyLlenos ?? 0;
+    const mLlenos = datosManana.clusterStats.monthlyLlenos ?? 0;
     items.unshift({
       tipo: `⏳ Mañana (${datosManana.info.etiquetaCorta})`,
       color: hv.length > 0 ? '#f43f5e' : '#10b981',
-      texto: `Horas vacías del día siguiente: ${listaHoras} · Clúster Mañana: ${datosManana.clusterStats.llenos}/9 espacios listos`,
+      texto: `Horas libres: ${listaHoras} · Día: ${dLlenos}/2 · Clúster: ${mLlenos}/7`,
     });
   }
 
@@ -231,7 +248,7 @@ export function construirPoolNoticias(params: BuildNewsParams): NewsItem[] {
   }
 
   if (cfg.clusterDia !== false) {
-    const cHoy = dailyClusters[fechaDiaActivo.isoDate] || {};
+    const cHoy = resolveClusterForDate(dailyClusters, fechaDiaActivo.isoDate);
     const stHoy = contarCamposCluster(cHoy);
     if (stHoy.llenos > 0) {
       const partes = CLUSTER_FIELDS.filter((fl) => (cHoy[fl.key] || '').trim())
@@ -240,14 +257,14 @@ export function construirPoolNoticias(params: BuildNewsParams): NewsItem[] {
       items.push({
         tipo: `🧠 Clúster (${fechaDiaActivo.etiquetaCorta})`,
         color: '#c084fc',
-        texto: `[${stHoy.llenos}/9] ${partes}`,
+        texto: `[Día ${stHoy.dailyLlenos}/2 · Mes ${stHoy.monthlyLlenos}/7] ${partes}`,
       });
     }
     if (!datosManana.clusterStats.completo) {
       items.push({
         tipo: `🧠 Clúster Mañana (${datosManana.info.etiquetaCorta})`,
         color: '#fb923c',
-        texto: `Faltan ${datosManana.clusterStats.faltantes.length} espacio(s) por definir para mañana: ${datosManana.clusterStats.faltantes.join(', ')}`,
+        texto: `Pendiente para mañana: ${datosManana.clusterStats.faltantes.join(', ')}`,
       });
     }
   }

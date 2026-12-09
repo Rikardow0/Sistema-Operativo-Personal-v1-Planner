@@ -59,7 +59,16 @@ interface DiaryViewProps {
   onChangeClusterTargetIso: (iso: string) => void;
   datosManana: {
     info: { isoDate: string; etiquetaCorta: string };
-    clusterStats: { llenos: number; total: number; faltantes: string[]; completo: boolean };
+    clusterStats: {
+      llenos: number;
+      total: number;
+      faltantes: string[];
+      completo: boolean;
+      dailyLlenos: number;
+      dailyTotal: number;
+      monthlyLlenos: number;
+      monthlyTotal: number;
+    };
   };
   dailyClusters: DailyClusters;
   schedulesByDate: SchedulesByDate;
@@ -573,7 +582,7 @@ export function DiaryView({
         <CanvasDrawingBoard
           onSaveDrawing={(dataUrl) => {
             setImg(dataUrl);
-            showToast('Dibujo adjuntado (comprimido para IndexedDB)');
+            showToast('Dibujo adjuntado');
           }}
         />
 

@@ -125,7 +125,7 @@ export function AiSettingsModal({
 
     saveGeminiSessionConfig(cfg);
     onConfigSaved(loadGeminiSessionConfig());
-    setCfgSavedBanner('Configuración guardada en sessionStorage para esta pestaña.');
+    setCfgSavedBanner('Configuración guardada para esta sesión.');
   };
 
   const handleClearConfig = () => {
@@ -211,9 +211,6 @@ export function AiSettingsModal({
               <h2 id="ai-settings-title" className="text-sm font-bold text-white truncate">
                 Configuración IA · Google Gemini
               </h2>
-              <p className="text-[11px] text-slate-400 truncate">
-                Compatible con GitHub Pages · Guardado solo en sessionStorage
-              </p>
             </div>
           </div>
           <button
@@ -395,13 +392,12 @@ export function AiSettingsModal({
                   className="w-full resize-none rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-indigo-500 leading-relaxed"
                 />
                 <p className="text-[11px] text-slate-500">
-                  Se suma automáticamente al contexto vivo de tu agenda, proyecto activo y tareas de S.O.P. V6.
+                  Se combina con tu agenda, proyecto activo y tareas.
                 </p>
               </div>
 
-              {/* Aviso sessionStorage */}
               <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-[11px] text-slate-600 leading-relaxed">
-                <strong className="text-slate-800">Privacidad de sesión:</strong> esta configuración se guarda exclusivamente en <code>sessionStorage</code> y se elimina automáticamente al cerrar la pestaña.
+                <strong className="text-slate-800">Privacidad:</strong> esta configuración solo vive durante esta pestaña y se borra al cerrarla.
               </div>
 
               {cfgError && (

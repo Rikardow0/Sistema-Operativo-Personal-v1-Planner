@@ -12,7 +12,14 @@ import type {
   ToolsSubTab,
 } from '../types/sop';
 import type { CloudProfile, CloudUser, GoogleAuthMethod } from '../utils/cloudSync';
-import { getRecommendedGoogleAuthMethod, isEmbeddedIframe, isFirebaseConfigured } from '../utils/cloudSync';
+import {
+  getFirestoreUpgradeUrl,
+  getFirestoreWriteQuotaEstimate,
+  getRecommendedGoogleAuthMethod,
+  isCloudQuotaPaused,
+  isEmbeddedIframe,
+  isFirebaseConfigured,
+} from '../utils/cloudSync';
 
 interface ToolsViewProps {
   activeTab: ToolsSubTab;
@@ -597,6 +604,78 @@ export function ToolsView(props: ToolsViewProps) {
               <span className="text-xs font-semibold text-slate-600">{props.cloudSyncStatus}</span>
             </div>
 
+            {firebaseEnabled && (() => {
+              const q = getFirestoreWriteQuotaEstimate();
+              const pctRemaining = Math.round((q.remainingUnits / q.dailyLimitUnits) * 100);
+              return (
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-700">
+                      Escritos diarios estimados restantes (Firestore)
+                    </span>
+                    <span className="font-mono-num font-bold text-slate-900">
+                      ~{q.remainingUnits.toLocaleString('es-CO')} / {q.dailyLimitUnits.toLocaleString('es-CO')} uds
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all ${
+                        q.quotaExhausted
+                          ? 'bg-rose-500'
+                          : pctRemaining < 20
+                            ? 'bg-amber-500'
+                            : 'bg-emerald-500'
+                      }`}
+                      style={{ width: `${Math.max(0, Math.min(100, pctRemaining))}%` }}
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                    <span>
+                      Guardados hoy: <strong className="font-mono-num text-slate-700">{q.savesToday}</strong>
+                      {q.estimatedRemainingSaves !== null
+                        ? ` · ~${q.estimatedRemainingSaves.toLocaleString('es-CO')} guardados aprox. (${q.lastWriteKiB} KiB c/u)`
+                        : ''}
+                    </span>
+                    <span>Reinicio diario: medianoche Pacífico</span>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {(isCloudQuotaPaused() || props.cloudSyncStatus.toLowerCase().includes('cuota')) && (
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900 space-y-1.5">
+                <div className="font-bold">
+                  Cuota diaria gratuita de escrituras de Firestore alcanzada
+                </div>
+                <p className="leading-relaxed">
+                  Todos tus cambios se guardan en este navegador.
+                  La cuota gratuita se reinicia mañana a medianoche (hora del Pacífico) y puedes
+                  reintentar con <span className="font-semibold">Guardar ahora</span> o ampliar el
+                  plan de tu base de datos.
+                </p>
+                <div className="flex flex-wrap gap-3 pt-0.5">
+                  {getFirestoreUpgradeUrl() && (
+                    <a
+                      href={getFirestoreUpgradeUrl() || '#'}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-semibold text-indigo-700 hover:underline"
+                    >
+                      Abrir opciones de actualización en Firebase Console ↗
+                    </a>
+                  )}
+                  <a
+                    href="https://firebase.google.com/pricing#cloud-firestore"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-semibold text-amber-800 hover:underline"
+                  >
+                    Ver límites del plan Spark (Enterprise) ↗
+                  </a>
+                </div>
+              </div>
+            )}
+
             {!firebaseEnabled ? (
               <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl p-3">
                 Modo local activo (IndexedDB). Para habilitar sincronización en la nube, define{' '}
@@ -830,7 +909,7 @@ export function ToolsView(props: ToolsViewProps) {
             </div>
 
             <label className="block text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-xl p-3">
-              Importar respaldo .json (con validación de esquema y migración automática V6.4 → V6.5 ISO)
+              Importar respaldo .json
               <input
                 type="file"
                 accept=".json,application/json"

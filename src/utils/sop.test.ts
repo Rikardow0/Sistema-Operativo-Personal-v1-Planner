@@ -12,9 +12,14 @@ import {
   sumarDiasAFechaIso,
 } from './dates';
 import {
+  applyClusterFieldUpdate,
   calcularMetricasCumplimientoSemana,
   contarCamposCluster,
   escanearRadarVacios,
+  getClusterMonthKey,
+  isMonthlyClusterField,
+  resolveClusterForDate,
+  resolveClusterMonthlyValues,
 } from './metrics';
 import { construirPoolNoticias } from './news';
 import { validarSnapshotImportado } from './validation';
@@ -844,6 +849,179 @@ test('minuteBlocks supports up to 4 overlapping colors per minute and preserves 
   assert.equal(rebuilt[10]?.estado, 'Cumplido');
   assert.equal(rebuilt[11]?.categoria, '🧘 Flex');
 });
+
+test('cloudSync detects Firestore quota errors, deduplicates unchanged snapshots, and pauses retries', async () => {
+  const {
+    clearCloudQuotaPause,
+    computeSnapshotContentKey,
+    formatCloudErrorForUi,
+    getFirestoreUpgradeUrl,
+    isCloudQuotaPaused,
+    isFirestoreQuotaError,
+    pauseCloudSyncForQuota,
+  } = await import('./cloudSync');
+
+  const quotaErr = new Error(
+    "FirebaseError: [code=resource-exhausted]: Quota limit exceeded. Cause - Quota exceeded for quota metric 'Free daily write units per project (free tier database)'"
+  );
+  assert.equal(isFirestoreQuotaError(quotaErr), true);
+  assert.match(formatCloudErrorForUi(quotaErr), /cuota diaria/i);
+
+  const upgradeUrl = getFirestoreUpgradeUrl();
+  assert.ok(
+    upgradeUrl &&
+      upgradeUrl.includes('console.firebase.google.com/project/') &&
+      upgradeUrl.includes('openUpgradeDialog=true')
+  );
+
+  // Content key must ignore volatile export timestamps and Drive sync status
+  const baseSnap = {
+    version: '6.5.0',
+    exportado: '2026-12-08T10:00:00.000Z',
+    cicloConfig: { anioBase: 2026 },
+    schedulesByDate: { '2026-12-08': { 6: { actividad: 'Enfoque' } } },
+    driveBridgeCfg: { webhookUrl: '', token: 'secret', autoSync: false, lastSync: '10:00', lastStatus: 'ok' },
+  };
+  const sameContentDifferentMeta = {
+    ...baseSnap,
+    exportado: '2026-12-08T10:05:00.000Z',
+    driveBridgeCfg: { webhookUrl: '', token: 'other', autoSync: false, lastSync: '10:05', lastStatus: 'error' },
+  };
+  const changedContent = {
+    ...baseSnap,
+    schedulesByDate: { '2026-12-08': { 6: { actividad: 'Nuevo bloque' } } },
+  };
+
+  assert.equal(computeSnapshotContentKey(baseSnap), computeSnapshotContentKey(sameContentDifferentMeta));
+  assert.notEqual(computeSnapshotContentKey(baseSnap), computeSnapshotContentKey(changedContent));
+
+  // Circuit breaker pauses and clears cleanly
+  await clearCloudQuotaPause();
+  assert.equal(isCloudQuotaPaused(), false);
+  pauseCloudSyncForQuota(120_000);
+  assert.equal(isCloudQuotaPaused(), true);
+  await clearCloudQuotaPause();
+  assert.equal(isCloudQuotaPaused(), false);
+});
+
+test('cloudSync tracks estimated daily Firestore write units, remaining saves, and Pacific midnight reset', async () => {
+  const {
+    FIRESTORE_FREE_DAILY_WRITE_UNITS,
+    clearCloudQuotaPause,
+    estimateWriteUnitsForPayload,
+    formatCompactWriteCount,
+    getFirestoreWriteQuotaEstimate,
+    markFirestoreWriteQuotaExhausted,
+    recordFirestoreWriteUsage,
+    resetFirestoreWriteMeterForTests,
+  } = await import('./cloudSync');
+
+  await clearCloudQuotaPause();
+  resetFirestoreWriteMeterForTests();
+
+  const day1 = new Date('2026-12-09T18:00:00Z'); // 10:00 AM Pacific on 2026-12-09
+  const day2 = new Date('2026-12-10T09:00:00Z'); // 01:00 AM Pacific on 2026-12-10
+
+  // 20 KiB payload -> 20 + 2 metadata units = 22 write units
+  assert.equal(estimateWriteUnitsForPayload(20 * 1024, 10 * 1024), 22);
+  assert.equal(formatCompactWriteCount(40000), '40k');
+  assert.equal(formatCompactWriteCount(39500), '39.5k');
+  assert.equal(formatCompactWriteCount(850), '850');
+
+  const initial = getFirestoreWriteQuotaEstimate(undefined, day1);
+  assert.equal(initial.remainingUnits, FIRESTORE_FREE_DAILY_WRITE_UNITS);
+  assert.equal(initial.savesToday, 0);
+
+  const afterSave = recordFirestoreWriteUsage(100, 98, day1);
+  assert.equal(afterSave.usedUnits, 100);
+  assert.equal(afterSave.remainingUnits, FIRESTORE_FREE_DAILY_WRITE_UNITS - 100);
+  assert.equal(afterSave.savesToday, 1);
+  assert.equal(afterSave.estimatedRemainingSaves, Math.floor((FIRESTORE_FREE_DAILY_WRITE_UNITS - 100) / 100));
+
+  const exhausted = markFirestoreWriteQuotaExhausted(day1);
+  assert.equal(exhausted.remainingUnits, 0);
+  assert.equal(exhausted.quotaExhausted, true);
+
+  // Next Pacific day resets automatically to 40,000 remaining units
+  const nextDay = getFirestoreWriteQuotaEstimate(undefined, day2);
+  assert.equal(nextDay.remainingUnits, FIRESTORE_FREE_DAILY_WRITE_UNITS);
+  assert.equal(nextDay.savesToday, 0);
+  assert.equal(nextDay.quotaExhausted, false);
+
+  resetFirestoreWriteMeterForTests();
+});
+
+test('cluster skill panel keeps Section 1 per-day and configures Sections 2 & 3 per-month', () => {
+  assert.equal(isMonthlyClusterField('tema'), false);
+  assert.equal(isMonthlyClusterField('logro'), false);
+  assert.equal(isMonthlyClusterField('pildoras'), true);
+  assert.equal(isMonthlyClusterField('podcast'), true);
+  assert.equal(isMonthlyClusterField('audiolibro'), true);
+  assert.equal(isMonthlyClusterField('libro'), true);
+  assert.equal(isMonthlyClusterField('cursos'), true);
+  assert.equal(isMonthlyClusterField('documental'), true);
+  assert.equal(isMonthlyClusterField('teoria'), true);
+  assert.equal(getClusterMonthKey('2026-12-09'), '2026-12');
+  assert.equal(getClusterMonthKey('2026-12'), '2026-12');
+
+  let clusters = {};
+  // Section 1 saved per day
+  clusters = applyClusterFieldUpdate(clusters, '2026-12-09', 'tema', 'Arquitectura del Día');
+  clusters = applyClusterFieldUpdate(clusters, '2026-12-09', 'logro', 'Cerrar sprint');
+
+  // Sections 2 & 3 saved for the month (works with either YYYY-MM or YYYY-MM-DD)
+  clusters = applyClusterFieldUpdate(clusters, '2026-12', 'pildoras', 'Cápsulas de síntesis');
+  clusters = applyClusterFieldUpdate(clusters, '2026-12', 'podcast', 'Podcast Estoico');
+  clusters = applyClusterFieldUpdate(clusters, '2026-12', 'audiolibro', 'Hábitos Atómicos');
+  clusters = applyClusterFieldUpdate(clusters, '2026-12-09', 'libro', 'Meditaciones');
+  clusters = applyClusterFieldUpdate(clusters, '2026-12', 'cursos', 'Curso de Sistemas');
+  clusters = applyClusterFieldUpdate(clusters, '2026-12', 'documental', 'Cosmos');
+  clusters = applyClusterFieldUpdate(clusters, '2026-12', 'teoria', 'Principio de Pareto');
+
+  // Day 2026-12-09 has 2 daily + 7 monthly = 9/9 completo
+  const dec09 = resolveClusterForDate(clusters, '2026-12-09');
+  const dec09Stats = contarCamposCluster(dec09);
+  assert.equal(dec09Stats.llenos, 9);
+  assert.equal(dec09Stats.dailyLlenos, 2);
+  assert.equal(dec09Stats.dailyTotal, 2);
+  assert.equal(dec09Stats.monthlyLlenos, 7);
+  assert.equal(dec09Stats.monthlyTotal, 7);
+  assert.equal(dec09Stats.completo, true);
+  assert.equal(dec09.tema, 'Arquitectura del Día');
+  assert.equal(dec09.libro, 'Meditaciones');
+
+  // Another day in the same month inherits all 7 monthly fields, but Section 1 stays isolated per day
+  const dec10 = resolveClusterForDate(clusters, '2026-12-10');
+  const dec10Stats = contarCamposCluster(dec10);
+  assert.equal(dec10Stats.llenos, 7);
+  assert.equal(dec10Stats.dailyLlenos, 0);
+  assert.equal(dec10Stats.monthlyLlenos, 7);
+  assert.equal(dec10Stats.dailyCompleto, false);
+  assert.equal(dec10Stats.monthlyCompleto, true);
+  assert.equal(dec10Stats.completo, false);
+  assert.deepEqual(dec10Stats.faltantes, ['Tema', 'Logro']);
+  assert.equal(dec10.tema, undefined);
+  assert.equal(dec10.podcast, 'Podcast Estoico');
+  assert.equal(dec10.teoria, 'Principio de Pareto');
+
+  // Next month stays completely clean (no bleed across months)
+  const jan01 = resolveClusterForDate(clusters, '2027-01-01');
+  assert.equal(contarCamposCluster(jan01).llenos, 0);
+
+  // Legacy per-day monthly field fallback + clean clearing
+  const legacyClusters = {
+    '2026-11-15': { tema: 'Día legado', podcast: 'Podcast legado' },
+  };
+  assert.equal(resolveClusterForDate(legacyClusters, '2026-11-15').podcast, 'Podcast legado');
+  assert.equal(
+    resolveClusterMonthlyValues(legacyClusters, '2026-11', '2026-11-15').podcast,
+    'Podcast legado'
+  );
+  const clearedLegacy = applyClusterFieldUpdate(legacyClusters, '2026-11', 'podcast', '');
+  assert.equal(resolveClusterForDate(clearedLegacy, '2026-11-15').podcast, undefined);
+  assert.equal(resolveClusterForDate(clearedLegacy, '2026-11-15').tema, 'Día legado');
+});
+
 
 
 

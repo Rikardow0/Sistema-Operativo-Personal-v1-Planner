@@ -143,7 +143,7 @@ export function HourCommandCenter({
           aria-label="Enfoque del día"
           className={`${INP} mt-1`}
           rows={2}
-          placeholder="Enfoque del día (se guarda por fecha ISO)"
+          placeholder="Enfoque del día"
           value={enfoqueDiaValor}
           onChange={(e) => onChangeEnfoqueDia(e.target.value)}
         />

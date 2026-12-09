@@ -91,7 +91,7 @@ function buildInitialGreeting(params: {
   return {
     id: 'greeting',
     role: 'assistant',
-    content: `Hola, soy tu copiloto conversacional de S.O.P. V6.\n\n${contextLine}\n\nCuéntame en qué estás trabajando hoy (tus horarios fijos, nivel de energía o prioridades) y armamos tu agenda juntos paso a paso.`,
+    content: `Hola, soy tu copiloto de agenda.\n\n${contextLine}\n\nCuéntame en qué estás trabajando hoy (tus horarios fijos, nivel de energía o prioridades) y armamos tu agenda juntos paso a paso.`,
     preguntasRapidas: [
       'Te cuento en qué proyecto estoy trabajando hoy',
       'Quiero organizar mi jornada laboral, estudio y descanso',
@@ -499,7 +499,7 @@ export function AgendaAiModal({
             </div>
             <div className="min-w-0">
               <h2 id="agenda-ai-title" className="text-sm font-bold text-white truncate">
-                Copiloto IA de Agenda · S.O.P. V6
+                Copiloto IA de Agenda
               </h2>
               <p className="text-[11px] text-slate-400 truncate">
                 {configReady

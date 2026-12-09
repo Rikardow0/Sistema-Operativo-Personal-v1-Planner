@@ -286,7 +286,7 @@ export const CLUSTER_FIELDS = [
   { key: 'tema', label: '🎯 Tema del Día', short: 'Tema', group: 'sintesis', placeholder: 'Ej. Calibración emocional y cierre de arquitectura...' },
   { key: 'logro', label: '🏆 Logro del Día', short: 'Logro', group: 'sintesis', placeholder: 'Ej. Desplegar módulo base sin fricción...' },
   { key: 'pildoras', label: '💊 Píldoras de Información (10-15m)', short: 'Píldoras', group: 'audio_lectura', placeholder: 'Ej. Cápsula táctica sobre comunicación efectiva...' },
-  { key: 'podcast', label: '🎙️ Podcast del Día', short: 'Podcast', group: 'audio_lectura', placeholder: 'Ej. Episodio sobre estoicismo o negociación...' },
+  { key: 'podcast', label: '🎙️ Podcast', short: 'Podcast', group: 'audio_lectura', placeholder: 'Ej. Episodio o serie del mes sobre estoicismo o negociación...' },
   { key: 'audiolibro', label: '🎧 Audiolibro', short: 'Audiolibro', group: 'audio_lectura', placeholder: 'Ej. Hábitos Atómicos / Inteligencia Emocional...' },
   { key: 'libro', label: '📖 Libro', short: 'Libro', group: 'audio_lectura', placeholder: 'Ej. El Programador Pragmático / Meditaciones...' },
   { key: 'cursos', label: '🎓 Cursos', short: 'Cursos', group: 'visual_tecnico', placeholder: 'Ej. Curso técnico de automatización o certificación...' },
