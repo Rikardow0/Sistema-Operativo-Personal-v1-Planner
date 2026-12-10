@@ -271,26 +271,28 @@ export function DiaryView({
       />
 
       {/* Panel discreto de conexión WhatsApp para el Diario */}
-      <div className={`${CARD} space-y-3 border-emerald-200/80`}>
+      <div className={`${CARD} space-y-3 border-emerald-200/80 dark:border-emerald-900/60`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <div
               className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
-                waConnected ? 'bg-emerald-600 text-white' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                waConnected
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/70'
               }`}
             >
               <MessageCircle className="w-4 h-4" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <div className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+              <div className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
                 <span>WhatsApp del Diario</span>
                 {waConnected && (
-                  <span className="text-[10px] font-bold bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded">
+                  <span className="text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 px-1.5 py-0.5 rounded">
                     Conectado
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-slate-500 truncate">{waSummaryLabel}</p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{waSummaryLabel}</p>
             </div>
           </div>
 
@@ -301,7 +303,7 @@ export function DiaryView({
               setWaCfgError(null);
               setShowWaPanel((v) => !v);
             }}
-            className="text-xs font-semibold px-3 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+            className="text-xs font-semibold px-3 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
           >
             <Settings2 className="w-3.5 h-3.5" aria-hidden="true" />
             <span>{showWaPanel ? 'Ocultar' : waConnected ? 'Configurar WhatsApp' : 'Conectar WhatsApp'}</span>
@@ -309,7 +311,7 @@ export function DiaryView({
         </div>
 
         {showWaPanel && (
-          <div className="border-t border-slate-100 pt-3 space-y-3">
+          <div className="border-t border-slate-100 dark:border-slate-800 pt-3 space-y-3">
             {/* Selector de destino: Número / Comunidad / Webhook */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               {(
@@ -351,15 +353,15 @@ export function DiaryView({
                     }}
                     className={`p-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
                       active
-                        ? 'bg-emerald-50 border-emerald-400 text-emerald-950'
-                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                        ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-400 dark:border-emerald-700 text-emerald-950 dark:text-emerald-100'
+                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
                     }`}
                   >
                     <div className="text-xs font-bold flex items-center gap-1.5">
-                      <Icon className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
+                      <Icon className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
                       <span>{opt.title}</span>
                     </div>
-                    <p className="text-[11px] text-slate-500 mt-1 leading-snug">{opt.desc}</p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-snug">{opt.desc}</p>
                   </button>
                 );
               })}
@@ -367,7 +369,7 @@ export function DiaryView({
 
             {waDraft.mode === 'numero' && (
               <div className="space-y-1.5">
-                <label htmlFor="wa-phone-input" className="text-xs font-bold text-slate-700 block">
+                <label htmlFor="wa-phone-input" className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
                   Número de WhatsApp (con código de país, sin espacios ni +)
                 </label>
                 <input
@@ -381,7 +383,7 @@ export function DiaryView({
                     setWaDraft((prev) => ({ ...prev, phone: sanitizeWhatsAppPhone(e.target.value) }))
                   }
                 />
-                <p className="text-[11px] text-slate-500">
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   Al guardar o pulsar WhatsApp en cualquier nota, se abrirá el chat directo con{' '}
                   <strong>{waDraft.phone ? `+${waDraft.phone}` : 'tu número conectado'}</strong> con el texto listo para enviar.
                 </p>
@@ -392,7 +394,7 @@ export function DiaryView({
               <div className="space-y-2.5">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div>
-                    <label htmlFor="wa-community-name" className="text-xs font-bold text-slate-700 block mb-1">
+                    <label htmlFor="wa-community-name" className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
                       Nombre de tu Comunidad / Grupo
                     </label>
                     <input
@@ -408,7 +410,7 @@ export function DiaryView({
                     />
                   </div>
                   <div>
-                    <label htmlFor="wa-community-url" className="text-xs font-bold text-slate-700 block mb-1">
+                    <label htmlFor="wa-community-url" className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
                       Enlace de invitación de la comunidad (opcional)
                     </label>
                     <input
@@ -423,7 +425,7 @@ export function DiaryView({
                     />
                   </div>
                 </div>
-                <p className="text-[11px] text-slate-500 leading-relaxed">
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
                   WhatsApp no permite preseleccionar un grupo/comunidad por URL pública; con este modo podrás{' '}
                   <strong>elegir tu comunidad directo en el selector de WhatsApp</strong> en 1 toque o{' '}
                   <strong>copiar la nota y abrir tu enlace de comunidad</strong> al instante. Si buscas envío 100% automático sin abrir WhatsApp, usa la pestaña <strong>Automático (Bot/API)</strong>.
@@ -435,7 +437,7 @@ export function DiaryView({
               <div className="space-y-2.5">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div>
-                    <label htmlFor="wa-webhook-url" className="text-xs font-bold text-slate-700 block mb-1">
+                    <label htmlFor="wa-webhook-url" className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
                       URL del Webhook / Bot (POST HTTPS)
                     </label>
                     <input
@@ -450,7 +452,7 @@ export function DiaryView({
                     />
                   </div>
                   <div>
-                    <label htmlFor="wa-webhook-target" className="text-xs font-bold text-slate-700 block mb-1">
+                    <label htmlFor="wa-webhook-target" className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
                       Número o ID de Comunidad/Grupo (opcional)
                     </label>
                     <input
@@ -467,8 +469,8 @@ export function DiaryView({
                   </div>
                 </div>
                 <div>
-                  <label htmlFor="wa-webhook-token" className="text-xs font-bold text-slate-700 block mb-1">
-                    Token Bearer opcional (guardado solo en sessionStorage)
+                  <label htmlFor="wa-webhook-token" className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                    Token Bearer opcional (solo en esta sesión)
                   </label>
                   <input
                     id="wa-webhook-token"
@@ -483,7 +485,7 @@ export function DiaryView({
               </div>
             )}
 
-            <div className="flex flex-wrap gap-4 text-xs text-slate-700">
+            <div className="flex flex-wrap gap-4 text-xs text-slate-700 dark:text-slate-300">
               <label className="inline-flex items-center gap-1.5 font-semibold cursor-pointer">
                 <input
                   type="checkbox"
@@ -511,7 +513,7 @@ export function DiaryView({
             </div>
 
             {waCfgError && (
-              <div role="alert" className="bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-xl p-2.5">
+              <div role="alert" className="bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs rounded-xl p-2.5">
                 {waCfgError}
               </div>
             )}
@@ -542,24 +544,27 @@ export function DiaryView({
       </div>
 
       <div className={`${CARD} space-y-3`}>
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-slate-600 bg-slate-50 border border-slate-200 rounded-xl p-2.5">
+        <div
+          data-spy-sensitive="true"
+          className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl p-2.5"
+        >
           <span>
             {fechaDiaActivo.etiquetaCompleta} · Guardando en{' '}
-            <strong className="text-slate-900">{dpHoy.diario}</strong>
+            <strong className="text-slate-900 dark:text-slate-100">{dpHoy.diario}</strong>
           </span>
           <span>
-            Proyecto: <strong className="text-slate-900">{dpHoy.proyecto}</strong>
+            Proyecto: <strong className="text-slate-900 dark:text-slate-100">{dpHoy.proyecto}</strong>
           </span>
         </div>
 
         <textarea
           aria-label="Texto de la nota del diario"
-          className={INP}
+          className={`${INP} ${bgSubrayado(color) ? 'dark:text-slate-900 dark:placeholder:text-slate-600' : ''}`}
           rows={3}
           placeholder="Escribe una reflexión, aprendizaje o nota del día..."
           value={nota}
           onChange={(e) => setNota(e.target.value)}
-          style={{ backgroundColor: bgSubrayado(color) }}
+          style={bgSubrayado(color) ? { backgroundColor: bgSubrayado(color) } : undefined}
         />
 
         <div className="grid grid-cols-2 gap-2">
@@ -588,11 +593,16 @@ export function DiaryView({
 
         {img && (
           <div className="flex items-center gap-3">
-            <img src={img} alt="Vista previa del dibujo adjunto" className="h-20 rounded-lg border border-slate-200" />
+            <img
+              data-spy-sensitive="true"
+              src={img}
+              alt="Vista previa del dibujo adjunto"
+              className="h-20 rounded-lg border border-slate-200 dark:border-slate-700"
+            />
             <button
               type="button"
               onClick={() => setImg(null)}
-              className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
+              className="text-xs font-semibold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
             >
               Quitar dibujo
             </button>
@@ -600,7 +610,7 @@ export function DiaryView({
         )}
 
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <label className="text-xs font-semibold text-slate-700 flex items-center gap-2">
+          <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-2">
             <input type="checkbox" checked={notificar} onChange={(e) => setNotificar(e.target.checked)} />
             Incluir en la Barra de Noticias
           </label>
@@ -613,7 +623,7 @@ export function DiaryView({
 
         {/* Estado de envío automático (Modo Webhook) */}
         {sendingWebhookId === 'latest' && (
-          <div role="status" className="bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs rounded-xl p-3 flex items-center gap-2">
+          <div role="status" className="bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200 text-xs rounded-xl p-3 flex items-center gap-2">
             <Loader2 className="w-4 h-4 animate-spin text-emerald-600 shrink-0" aria-hidden="true" />
             <span>Enviando nota automáticamente a WhatsApp…</span>
           </div>
@@ -623,8 +633,8 @@ export function DiaryView({
             role="status"
             className={`text-xs rounded-xl p-3 border ${
               webhookStatus.ok
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                : 'bg-rose-50 border-rose-200 text-rose-800'
+                ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                : 'bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
             }`}
           >
             {webhookStatus.text}
@@ -633,8 +643,8 @@ export function DiaryView({
 
         {/* Acción directa lista para enviar tras guardar (Modo Número o Comunidad) */}
         {pendingWaNote && waConnected && waCfg.mode !== 'webhook' && (
-          <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs text-emerald-950 font-semibold">
+          <div className="bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs text-emerald-950 dark:text-emerald-200 font-semibold">
               Nota guardada y lista para enviar a WhatsApp:
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
@@ -734,7 +744,7 @@ export function DiaryView({
       </div>
 
       {lista.length === 0 ? (
-        <div className="bg-slate-50 border border-dashed border-slate-300 rounded-2xl p-6 text-center text-xs text-slate-500">
+        <div className="bg-slate-50 dark:bg-slate-900/60 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-6 text-center text-xs text-slate-500 dark:text-slate-400">
           No hay notas que coincidan con el filtro actual.
         </div>
       ) : (
@@ -750,8 +760,8 @@ export function DiaryView({
           const shareHref = buildWhatsAppShareUrl(entryPayload, waCfg);
           return (
             <article key={n.id} className={CARD}>
-              <div className="flex flex-wrap justify-between items-center gap-2 text-xs text-slate-500">
-                <span>
+              <div className="flex flex-wrap justify-between items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                <span data-spy-sensitive="true">
                   {n.fecha} · {n.diarioTipo} · {n.proyecto} · {n.canon}
                 </span>
                 <div className="flex flex-wrap items-center gap-2.5">
@@ -760,7 +770,7 @@ export function DiaryView({
                       type="button"
                       disabled={sendingWebhookId === n.id}
                       onClick={() => void triggerWebhookSend(entryPayload, n.id)}
-                      className="text-emerald-700 hover:text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 font-semibold px-2 py-0.5 rounded-lg inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      className="text-emerald-700 dark:text-emerald-300 hover:text-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-800/70 font-semibold px-2 py-0.5 rounded-lg inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                     >
                       {sendingWebhookId === n.id ? (
                         <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
@@ -779,7 +789,7 @@ export function DiaryView({
                           ? `Enviar esta nota a +${waCfg.phone} por WhatsApp`
                           : 'Compartir esta nota en WhatsApp (elige tu comunidad o contacto)'
                       }
-                      className="text-emerald-700 hover:text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 font-semibold px-2 py-0.5 rounded-lg inline-flex items-center gap-1"
+                      className="text-emerald-700 dark:text-emerald-300 hover:text-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-800/70 font-semibold px-2 py-0.5 rounded-lg inline-flex items-center gap-1"
                     >
                       <MessageCircle className="w-3 h-3" aria-hidden="true" />
                       <span>WhatsApp</span>
@@ -793,14 +803,14 @@ export function DiaryView({
                       rel="noopener noreferrer"
                       onClick={() => void copyFormattedToClipboard(entryPayload)}
                       title={`Copiar nota y abrir ${waCfg.communityName || 'tu comunidad'}`}
-                      className="text-slate-700 hover:text-emerald-800 hover:underline font-semibold inline-flex items-center gap-1"
+                      className="text-slate-700 dark:text-slate-300 hover:text-emerald-800 dark:hover:text-emerald-300 hover:underline font-semibold inline-flex items-center gap-1"
                     >
                       <ExternalLink className="w-3 h-3" aria-hidden="true" />
                       <span>Comunidad</span>
                     </a>
                   )}
 
-                  <label className="flex items-center gap-1 cursor-pointer text-indigo-700 font-semibold">
+                  <label className="flex items-center gap-1 cursor-pointer text-indigo-700 dark:text-indigo-300 font-semibold">
                     <input
                       type="checkbox"
                       checked={n.notificar !== false}
@@ -811,19 +821,32 @@ export function DiaryView({
                   <button
                     type="button"
                     onClick={() => onDeleteEntry(n.id)}
-                    className="text-rose-600 font-semibold hover:underline cursor-pointer"
+                    className="text-rose-600 dark:text-rose-400 font-semibold hover:underline cursor-pointer"
                   >
                     Eliminar
                   </button>
                 </div>
               </div>
               {n.texto && (
-                <p className="text-sm font-medium text-slate-900 mt-2 px-2 py-1 rounded" style={{ backgroundColor: bgSubrayado(n.color) }}>
+                <p
+                  data-spy-sensitive="true"
+                  className={`text-sm font-medium mt-2 px-2 py-1 rounded ${
+                    bgSubrayado(n.color)
+                      ? 'text-slate-900'
+                      : 'text-slate-900 dark:text-slate-100'
+                  }`}
+                  style={bgSubrayado(n.color) ? { backgroundColor: bgSubrayado(n.color) } : undefined}
+                >
                   {n.texto}
                 </p>
               )}
               {n.img && (
-                <img src={n.img} alt="Dibujo adjunto a la nota" className="mt-2 h-28 rounded-lg border border-slate-200" />
+                <img
+                  data-spy-sensitive="true"
+                  src={n.img}
+                  alt="Dibujo adjunto a la nota"
+                  className="mt-2 h-28 rounded-lg border border-slate-200 dark:border-slate-700"
+                />
               )}
             </article>
           );

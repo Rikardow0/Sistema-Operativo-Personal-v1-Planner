@@ -374,9 +374,10 @@ export const FINANZAS_DEFAULT: FinanzasData = {
 };
 
 export const INP =
-  'w-full border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-medium bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500';
+  'w-full border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-medium bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500';
 export const BTN =
   'bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs px-3.5 py-2 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer';
-export const CARD = 'bg-white border border-slate-200 rounded-2xl p-4';
+export const CARD =
+  'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4';
 export const SEL =
-  'bg-white border border-slate-200 text-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500/30';
+  'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-lg px-2.5 py-1.5 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500/30';

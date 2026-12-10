@@ -90,28 +90,28 @@ export function CanvasDrawingBoard({ onSaveDrawing }: CanvasDrawingBoardProps) {
   };
 
   return (
-    <div className="bg-slate-50/70 border border-slate-200 rounded-2xl p-3.5">
+    <div className="bg-slate-50/70 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 rounded-2xl p-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-        <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-          <Brush className="w-3.5 h-3.5 text-indigo-600" aria-hidden="true" />
+        <span className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+          <Brush className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
           Pizarra táctil (Canvas)
         </span>
         <div className="flex items-center gap-2">
-          <label className="flex items-center gap-1 text-[11px] font-medium text-slate-600">
+          <label className="flex items-center gap-1 text-[11px] font-medium text-slate-600 dark:text-slate-300">
             <span className="sr-only">Color del trazo</span>
             <input
               type="color"
               aria-label="Color del trazo"
               value={strokeColor}
               onChange={(e) => setStrokeColor(e.target.value)}
-              className="w-7 h-7 rounded cursor-pointer border border-slate-200 bg-white"
+              className="w-7 h-7 rounded cursor-pointer border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
             />
           </label>
           <select
             aria-label="Grosor del trazo"
             value={strokeWidth}
             onChange={(e) => setStrokeWidth(Number(e.target.value))}
-            className="text-xs border border-slate-200 rounded-lg px-2 py-1 font-semibold bg-white"
+            className="text-xs border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 font-semibold bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200"
           >
             <option value={2}>Fino</option>
             <option value={4}>Medio</option>
@@ -120,7 +120,7 @@ export function CanvasDrawingBoard({ onSaveDrawing }: CanvasDrawingBoardProps) {
           <button
             type="button"
             onClick={clearCanvas}
-            className="text-xs bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-semibold px-2.5 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer"
+            className="text-xs bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-semibold px-2.5 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Limpiar</span>
@@ -135,7 +135,10 @@ export function CanvasDrawingBoard({ onSaveDrawing }: CanvasDrawingBoardProps) {
           </button>
         </div>
       </div>
-      <div className="border border-dashed border-slate-300 rounded-xl overflow-hidden touch-none bg-white">
+      <div
+        data-spy-sensitive="true"
+        className="border border-dashed border-slate-300 dark:border-slate-700 rounded-xl overflow-hidden touch-none bg-white"
+      >
         <canvas
           ref={canvasRef}
           width={600}

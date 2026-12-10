@@ -109,15 +109,17 @@ export function ClusterSkillPanel({
 
   return (
     <section className={`${CARD} space-y-4`} aria-label="Clúster de habilidad">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
         <div>
-          <p className="text-xs font-semibold text-purple-700">
+          <p className="text-xs font-semibold text-purple-700 dark:text-purple-400">
             Clúster de Habilidad ·{' '}
             <span className="tabular-nums">
               Día {dailyStats.llenos}/{dailyStats.total} · Mes {monthlyStats.llenos}/{monthlyStats.total}
             </span>
           </p>
-          <h3 className="text-sm font-bold text-indigo-600 mt-0.5">{infoTarget.etiquetaCompleta}</h3>
+          <h3 className="text-sm font-bold text-indigo-600 dark:text-indigo-400 mt-0.5">
+            {infoTarget.etiquetaCompleta}
+          </h3>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           <button
@@ -126,7 +128,7 @@ export function ClusterSkillPanel({
             className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
               esHoyActivo
                 ? 'bg-indigo-600 text-white border-indigo-600'
-                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
             }`}
           >
             Hoy ({fechaDiaActivo.etiquetaCorta})
@@ -137,7 +139,7 @@ export function ClusterSkillPanel({
             className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
               esManana
                 ? 'bg-purple-600 text-white border-purple-600'
-                : 'bg-purple-50 text-purple-800 border-purple-200 hover:bg-purple-100'
+                : 'bg-purple-50 dark:bg-purple-950/50 text-purple-800 dark:text-purple-300 border-purple-200 dark:border-purple-800/70 hover:bg-purple-100 dark:hover:bg-purple-900/50'
             }`}
           >
             Mañana ({datosManana.info.etiquetaCorta}) · {datosManana.clusterStats.dailyLlenos}/
@@ -148,7 +150,7 @@ export function ClusterSkillPanel({
             aria-label="Fecha del clúster de habilidad"
             value={activeIso}
             onChange={(e) => e.target.value && onChangeTargetIso(e.target.value)}
-            className="border border-slate-200 rounded-lg px-2 py-1.5 text-xs font-semibold bg-white text-slate-700"
+            className="border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-xs font-semibold bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-200"
           />
         </div>
       </div>
@@ -165,8 +167,8 @@ export function ClusterSkillPanel({
               onClick={() => onChangeTargetIso(fDia.isoDate)}
               className={`shrink-0 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors flex items-center gap-1.5 cursor-pointer ${
                 active
-                  ? 'bg-slate-900 text-white border-slate-900'
-                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                  ? 'bg-slate-900 dark:bg-indigo-600 text-white border-slate-900 dark:border-indigo-500'
+                  : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
               }`}
             >
               <span>
@@ -183,8 +185,8 @@ export function ClusterSkillPanel({
       <div
         className={`rounded-xl p-3 border text-xs flex flex-wrap items-center justify-between gap-2 ${
           hvTarget.length > 0
-            ? 'bg-rose-50/70 border-rose-200 text-rose-900'
-            : 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+            ? 'bg-rose-50/70 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900/70 text-rose-900 dark:text-rose-200'
+            : 'bg-emerald-50/70 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900/70 text-emerald-900 dark:text-emerald-200'
         }`}
       >
         <div className="font-semibold flex items-center gap-2">
@@ -211,15 +213,22 @@ export function ClusterSkillPanel({
       {/* Punto 1: Diario */}
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h4 className="text-xs font-bold text-indigo-700">1. Síntesis y Dirección del Día</h4>
-          <span className="text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-md tabular-nums">
+          <h4 className="text-xs font-bold text-indigo-700 dark:text-indigo-400">
+            1. Síntesis y Dirección del Día
+          </h4>
+          <span className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800/70 px-2 py-0.5 rounded-md tabular-nums">
             {dailyStats.llenos}/{dailyStats.total}
           </span>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
           {grupoSintesis.map((fl) => (
-            <label key={fl.key} className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 block">
-              <span className="text-[11px] font-semibold text-slate-700 block mb-1">{fl.label}</span>
+            <label
+              key={fl.key}
+              className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 rounded-xl p-2.5 block"
+            >
+              <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 block mb-1">
+                {fl.label}
+              </span>
               <input
                 type="text"
                 className={INP}
@@ -233,12 +242,12 @@ export function ClusterSkillPanel({
       </div>
 
       {/* Clúster Mensual (7 espacios) */}
-      <div className="rounded-xl border border-cyan-200/80 bg-cyan-50/25 p-3.5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-cyan-200/70 pb-2.5">
-          <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
-            <Calendar className="w-3.5 h-3.5 text-cyan-700 shrink-0" aria-hidden="true" />
+      <div className="rounded-xl border border-cyan-200/80 dark:border-cyan-900/60 bg-cyan-50/25 dark:bg-slate-950/50 p-3.5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-cyan-200/70 dark:border-slate-800 pb-2.5">
+          <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-slate-100">
+            <Calendar className="w-3.5 h-3.5 text-cyan-700 dark:text-cyan-400 shrink-0" aria-hidden="true" />
             <span>Clúster Mensual</span>
-            <span className="text-[11px] font-semibold text-cyan-800 bg-white border border-cyan-200 px-1.5 py-0.5 rounded-md tabular-nums">
+            <span className="text-[11px] font-semibold text-cyan-800 dark:text-cyan-300 bg-white dark:bg-slate-900 border border-cyan-200 dark:border-cyan-800/70 px-1.5 py-0.5 rounded-md tabular-nums">
               {monthlyStats.llenos}/{monthlyStats.total}
             </span>
           </div>
@@ -249,7 +258,7 @@ export function ClusterSkillPanel({
               onClick={() => setSelectedMonthKey((prev) => shiftMonthKey(prev, -1))}
               title="Mes anterior"
               aria-label="Mes anterior del clúster"
-              className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer"
+              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 cursor-pointer"
             >
               <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
@@ -258,14 +267,14 @@ export function ClusterSkillPanel({
               aria-label="Mes del clúster"
               value={selectedMonthKey}
               onChange={(e) => e.target.value && setSelectedMonthKey(e.target.value)}
-              className="border border-slate-200 rounded-lg px-2 py-1 text-xs font-semibold bg-white text-slate-700"
+              className="border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-semibold bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200"
             />
             <button
               type="button"
               onClick={() => setSelectedMonthKey((prev) => shiftMonthKey(prev, 1))}
               title="Mes siguiente"
               aria-label="Mes siguiente del clúster"
-              className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer"
+              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 cursor-pointer"
             >
               <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
@@ -282,11 +291,18 @@ export function ClusterSkillPanel({
         </div>
 
         <div className="space-y-2">
-          <h4 className="text-xs font-bold text-cyan-700">2. Inputs de Audio, Lectura y Cápsulas</h4>
+          <h4 className="text-xs font-bold text-cyan-700 dark:text-cyan-400">
+            2. Inputs de Audio, Lectura y Cápsulas
+          </h4>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2.5">
             {grupoAudioLectura.map((fl) => (
-              <label key={fl.key} className="bg-white border border-slate-200 rounded-xl p-2.5 block">
-                <span className="text-[11px] font-semibold text-slate-700 block mb-1">{fl.label}</span>
+              <label
+                key={fl.key}
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-2.5 block"
+              >
+                <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 block mb-1">
+                  {fl.label}
+                </span>
                 <input
                   type="text"
                   className={INP}
@@ -300,11 +316,18 @@ export function ClusterSkillPanel({
         </div>
 
         <div className="space-y-2">
-          <h4 className="text-xs font-bold text-purple-700">3. Inputs Visuales, Cursos y Marco Teórico</h4>
+          <h4 className="text-xs font-bold text-purple-700 dark:text-purple-400">
+            3. Inputs Visuales, Cursos y Marco Teórico
+          </h4>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
             {grupoVisualTecnico.map((fl) => (
-              <label key={fl.key} className="bg-white border border-slate-200 rounded-xl p-2.5 block">
-                <span className="text-[11px] font-semibold text-slate-700 block mb-1">{fl.label}</span>
+              <label
+                key={fl.key}
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-2.5 block"
+              >
+                <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 block mb-1">
+                  {fl.label}
+                </span>
                 <input
                   type="text"
                   className={INP}

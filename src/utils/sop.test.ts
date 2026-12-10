@@ -1022,8 +1022,39 @@ test('cluster skill panel keeps Section 1 per-day and configures Sections 2 & 3 
   assert.equal(resolveClusterForDate(clearedLegacy, '2026-11-15').tema, 'Día legado');
 });
 
+test('antiSpy defaults, document title masking, and safe storage fallback behave deterministically', async () => {
+  const {
+    DEFAULT_ANTI_SPY_SETTINGS,
+    getDocumentTitleForAntiSpy,
+    loadAntiSpySettings,
+  } = await import('./antiSpy');
 
+  assert.equal(DEFAULT_ANTI_SPY_SETTINGS.enabled, false);
+  assert.equal(DEFAULT_ANTI_SPY_SETTINGS.blurSensitive, true);
+  assert.equal(DEFAULT_ANTI_SPY_SETTINGS.mutedColors, true);
+  assert.equal(DEFAULT_ANTI_SPY_SETTINGS.spotlight, false);
+  assert.equal(DEFAULT_ANTI_SPY_SETTINGS.autoCamouflageOnBlur, false);
 
+  // Normal mode title
+  assert.equal(
+    getDocumentTitleForAntiSpy(DEFAULT_ANTI_SPY_SETTINGS, false),
+    'Sistema Operativo Planificador'
+  );
+  // Anti-Spy active title
+  assert.equal(
+    getDocumentTitleForAntiSpy({ ...DEFAULT_ANTI_SPY_SETTINGS, enabled: true }, false),
+    'Panel de Operaciones'
+  );
+  // Camouflage screen overrides title regardless of enabled flag
+  assert.equal(
+    getDocumentTitleForAntiSpy(DEFAULT_ANTI_SPY_SETTINGS, true),
+    'Control de Operaciones · Matriz Q4'
+  );
+  assert.equal(
+    getDocumentTitleForAntiSpy({ ...DEFAULT_ANTI_SPY_SETTINGS, enabled: true }, true),
+    'Control de Operaciones · Matriz Q4'
+  );
 
-
-
+  // Node environment without localStorage returns clean defaults
+  assert.deepEqual(loadAntiSpySettings(), DEFAULT_ANTI_SPY_SETTINGS);
+});

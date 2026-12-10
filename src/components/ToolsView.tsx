@@ -102,17 +102,20 @@ export function ToolsView(props: ToolsViewProps) {
     const dia = props.fechaDiaActivo.isoDate;
     return (
       <div key={tipo} className={`${CARD} space-y-2.5`}>
-        <h3 className="text-xs font-bold text-slate-700">{tipo}s</h3>
+        <h3 className="text-xs font-bold text-slate-700 dark:text-slate-200">{tipo}s</h3>
         {items.length === 0 && (
-          <p className="text-xs text-slate-500">Aún no hay {tipo.toLowerCase()}s registradas.</p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">Aún no hay {tipo.toLowerCase()}s registradas.</p>
         )}
         {items.map((x) => {
           const meta = x.vecesDia || 1;
           const hecho = Number((x.cumplimiento || {})[dia]) || 0;
           return (
-            <div key={x.id} className="text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 space-y-1.5">
+            <div
+              key={x.id}
+              className="text-xs bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-xl px-3 py-2 space-y-1.5"
+            >
               <div className="flex justify-between items-center gap-2 font-semibold">
-                <span>
+                <span data-spy-sensitive="true">
                   {x.nombre}
                   {tipo === 'Rutina' && x.cantidad
                     ? ` · ${x.cantidad} ${x.unidad === 'seg' ? 'seg' : 'reps'} × ${meta}/día`
@@ -121,7 +124,7 @@ export function ToolsView(props: ToolsViewProps) {
                 <button
                   type="button"
                   aria-label={`Eliminar ${x.nombre}`}
-                  className="text-rose-600 font-bold cursor-pointer"
+                  className="text-rose-600 dark:text-rose-400 font-bold cursor-pointer"
                   onClick={() => props.onDeleteCHR(x.id)}
                 >
                   ✕
@@ -130,7 +133,7 @@ export function ToolsView(props: ToolsViewProps) {
               {tipo === 'Rutina' && (
                 <div className="space-y-1">
                   <div className="flex items-center gap-2">
-                    <span className={`font-mono-num font-bold ${hecho >= meta ? 'text-emerald-700' : 'text-slate-600'}`}>
+                    <span className={`font-mono-num font-bold ${hecho >= meta ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-600 dark:text-slate-300'}`}>
                       {dia}: {hecho}/{meta} {hecho >= meta ? '(cumplida)' : ''}
                     </span>
                     <button type="button" className={BTN} onClick={() => props.onMarkRoutine(x.id, 1)}>
@@ -139,7 +142,7 @@ export function ToolsView(props: ToolsViewProps) {
                     <button
                       type="button"
                       aria-label={`Restar cumplimiento de ${x.nombre}`}
-                      className="bg-slate-200 hover:bg-slate-300 font-bold text-xs px-2.5 py-1.5 rounded-lg cursor-pointer"
+                      className="bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-100 font-bold text-xs px-2.5 py-1.5 rounded-lg cursor-pointer"
                       onClick={() => props.onMarkRoutine(x.id, -1)}
                     >
                       −
@@ -218,7 +221,7 @@ export function ToolsView(props: ToolsViewProps) {
 
   return (
     <div className="space-y-4 animate-fade-in">
-      <div role="tablist" aria-label="Herramientas del S.O.P." className="flex items-center gap-1.5 bg-slate-100 p-1.5 rounded-xl border border-slate-200 overflow-x-auto no-scrollbar">
+      <div role="tablist" aria-label="Herramientas del S.O.P." className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800/80 p-1.5 rounded-xl border border-slate-200 dark:border-slate-700 overflow-x-auto no-scrollbar">
         {tabs.map(({ id, label, Icon }) => (
           <button
             key={id}
@@ -229,7 +232,7 @@ export function ToolsView(props: ToolsViewProps) {
             className={`shrink-0 flex-1 px-3 py-2 rounded-lg text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
               activeTab === id
                 ? 'bg-indigo-600 text-white shadow-sm'
-                : 'bg-white text-slate-700 hover:bg-slate-50 border border-slate-200/80'
+                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200/80 dark:border-slate-700'
             }`}
           >
             <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -241,17 +244,17 @@ export function ToolsView(props: ToolsViewProps) {
       {activeTab === 'pinceles' && (
         <div className="space-y-4">
           <div className={`${CARD} space-y-2`}>
-            <h3 className="text-xs font-bold text-slate-700 mb-2">Cánones y metas semanales (horas)</h3>
+            <h3 className="text-xs font-bold text-slate-700 dark:text-slate-200 mb-2">Cánones y metas semanales (horas)</h3>
             {Object.keys(props.categorias).map((k) => {
               const c = props.categorias[k];
               return (
-                <div key={k} className="flex items-center gap-2 text-xs font-semibold">
+                <div key={k} className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
                   <input
                     type="color"
                     aria-label={`Color de ${c.nombre}`}
                     value={c.color}
                     onChange={(e) => props.onUpdateCategoria(k, { color: e.target.value })}
-                    className="w-7 h-7 rounded cursor-pointer border border-slate-200"
+                    className="w-7 h-7 rounded cursor-pointer border border-slate-200 dark:border-slate-700"
                   />
                   <span className="flex-1 truncate">{c.nombre}</span>
                   <input
@@ -261,12 +264,12 @@ export function ToolsView(props: ToolsViewProps) {
                     value={c.meta}
                     onChange={(e) => props.onUpdateCategoria(k, { meta: Number(e.target.value) || 0 })}
                   />
-                  <span className="text-slate-500">h</span>
+                  <span className="text-slate-500 dark:text-slate-400">h</span>
                   {k !== 'Sin Asignar' ? (
                     <button
                       type="button"
                       aria-label={`Eliminar canon ${c.nombre}`}
-                      className="text-rose-600 font-bold w-6 text-center cursor-pointer"
+                      className="text-rose-600 dark:text-rose-400 font-bold w-6 text-center cursor-pointer"
                       onClick={() => props.onDeleteCategoria(k)}
                     >
                       ✕
@@ -333,8 +336,8 @@ export function ToolsView(props: ToolsViewProps) {
         <div className="space-y-4">
           <div className={`${CARD} space-y-3`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-xs font-bold text-slate-800">Configuración de la Barra de Noticias</h3>
-              <label className="text-xs font-semibold flex items-center gap-2 text-indigo-700">
+              <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100">Configuración de la Barra de Noticias</h3>
+              <label className="text-xs font-semibold flex items-center gap-2 text-indigo-700 dark:text-indigo-300">
                 <input
                   type="checkbox"
                   checked={!!props.newsConfig.mostrarBarra}
@@ -346,7 +349,7 @@ export function ToolsView(props: ToolsViewProps) {
               </label>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              <label className="text-xs font-semibold text-slate-600">
+              <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
                 Modo de selección
                 <select
                   className={`${INP} mt-1`}
@@ -359,7 +362,7 @@ export function ToolsView(props: ToolsViewProps) {
                   <option value="orden">Secuencial en orden</option>
                 </select>
               </label>
-              <label className="text-xs font-semibold text-slate-600">
+              <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
                 Velocidad base (seg)
                 <input
                   type="number"
@@ -375,7 +378,7 @@ export function ToolsView(props: ToolsViewProps) {
                   }
                 />
               </label>
-              <label className="text-xs font-semibold text-slate-600">
+              <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
                 Ventana de eventos próximos (días)
                 <input
                   type="number"
@@ -413,7 +416,7 @@ export function ToolsView(props: ToolsViewProps) {
               ).map(([k, label]) => (
                 <label
                   key={k}
-                  className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl p-2 cursor-pointer"
+                  className="flex items-center gap-2 bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-xl p-2 cursor-pointer"
                 >
                   <input
                     type="checkbox"
@@ -432,7 +435,7 @@ export function ToolsView(props: ToolsViewProps) {
           </div>
 
           <div className={`${CARD} space-y-2.5`}>
-            <h4 className="text-xs font-bold text-slate-700">Avisos personalizados</h4>
+            <h4 className="text-xs font-bold text-slate-700 dark:text-slate-200">Avisos personalizados</h4>
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -460,13 +463,13 @@ export function ToolsView(props: ToolsViewProps) {
             {props.newsConfig.mensajesCustom.map((m) => (
               <div
                 key={m.id}
-                className="flex items-center justify-between text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5"
+                className="flex items-center justify-between text-xs font-medium bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-lg px-3 py-1.5"
               >
-                <span>{m.texto}</span>
+                <span data-spy-sensitive="true">{m.texto}</span>
                 <button
                   type="button"
                   aria-label={`Eliminar aviso ${m.texto}`}
-                  className="text-rose-600 font-bold cursor-pointer"
+                  className="text-rose-600 dark:text-rose-400 font-bold cursor-pointer"
                   onClick={() =>
                     props.onChangeNewsConfig((prev) => ({
                       ...prev,
@@ -493,7 +496,7 @@ export function ToolsView(props: ToolsViewProps) {
                 ['llegadoEnElMes', 'Llegado en el Mes'],
               ] as const
             ).map(([k, n]) => (
-              <label key={k} className="text-xs font-semibold text-slate-600">
+              <label key={k} className="text-xs font-semibold text-slate-600 dark:text-slate-300">
                 {n}
                 <input
                   type="number"
@@ -504,10 +507,11 @@ export function ToolsView(props: ToolsViewProps) {
               </label>
             ))}
             <div
+              data-spy-sensitive="true"
               className={`sm:col-span-2 rounded-xl p-3 text-center font-bold font-mono-num border ${
                 balance >= 0
-                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                  : 'bg-rose-50 text-rose-800 border-rose-200'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-800/70'
+                  : 'bg-rose-50 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 border-rose-200 dark:border-rose-800/70'
               }`}
             >
               Balance Neto: {balance.toLocaleString('es-CO')}
@@ -515,7 +519,7 @@ export function ToolsView(props: ToolsViewProps) {
           </div>
 
           <div className={`${CARD} space-y-3`}>
-            <h3 className="text-xs font-bold text-slate-700">
+            <h3 className="text-xs font-bold text-slate-700 dark:text-slate-200">
               Ingresos de {MESES[props.selectedMonthIdx]} {props.selectedYear}
             </h3>
             <form
@@ -554,12 +558,13 @@ export function ToolsView(props: ToolsViewProps) {
             </form>
 
             {ingresosMes.length === 0 ? (
-              <p className="text-xs text-slate-500">Sin ingresos registrados en este mes.</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Sin ingresos registrados en este mes.</p>
             ) : (
               ingresosMes.map((i) => (
                 <div
                   key={i.id}
-                  className="flex justify-between items-center text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg px-3 py-2"
+                  data-spy-sensitive="true"
+                  className="flex justify-between items-center text-xs font-semibold bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-lg px-3 py-2"
                 >
                   <span>
                     {i.fecha} · {i.concepto}
@@ -569,7 +574,7 @@ export function ToolsView(props: ToolsViewProps) {
                     <button
                       type="button"
                       aria-label={`Eliminar ingreso ${i.concepto}`}
-                      className="text-rose-600 font-bold cursor-pointer"
+                      className="text-rose-600 dark:text-rose-400 font-bold cursor-pointer"
                       onClick={() => props.onDeleteIngreso(i.id)}
                     >
                       ✕
@@ -578,7 +583,7 @@ export function ToolsView(props: ToolsViewProps) {
                 </div>
               ))
             )}
-            <div className="text-right text-xs font-bold font-mono-num text-emerald-700">
+            <div data-spy-sensitive="true" className="text-right text-xs font-bold font-mono-num text-emerald-700 dark:text-emerald-400">
               Total del mes: {totalIngMes.toLocaleString('es-CO')}
             </div>
           </div>
@@ -591,33 +596,33 @@ export function ToolsView(props: ToolsViewProps) {
           <div className={`${CARD} space-y-3`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-indigo-600 shrink-0" aria-hidden="true" />
+                <ShieldCheck className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                     Respaldo en Firebase (Autenticado por usuario)
                   </h3>
-                  <p className="text-xs text-slate-500">
-                    Se guarda únicamente bajo <code className="font-mono-num">users/&#123;uid&#125;/sop/estado</code>.
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Sincronización privada protegida para tu cuenta.
                   </p>
                 </div>
               </div>
-              <span className="text-xs font-semibold text-slate-600">{props.cloudSyncStatus}</span>
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">{props.cloudSyncStatus}</span>
             </div>
 
             {firebaseEnabled && (() => {
               const q = getFirestoreWriteQuotaEstimate();
               const pctRemaining = Math.round((q.remainingUnits / q.dailyLimitUnits) * 100);
               return (
-                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs space-y-1.5">
+                <div className="bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-xl p-3 text-xs space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-700">
+                    <span className="font-semibold text-slate-700 dark:text-slate-200">
                       Escritos diarios estimados restantes (Firestore)
                     </span>
-                    <span className="font-mono-num font-bold text-slate-900">
+                    <span className="font-mono-num font-bold text-slate-900 dark:text-slate-100">
                       ~{q.remainingUnits.toLocaleString('es-CO')} / {q.dailyLimitUnits.toLocaleString('es-CO')} uds
                     </span>
                   </div>
-                  <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
+                  <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
                     <div
                       className={`h-full rounded-full transition-all ${
                         q.quotaExhausted
@@ -629,9 +634,9 @@ export function ToolsView(props: ToolsViewProps) {
                       style={{ width: `${Math.max(0, Math.min(100, pctRemaining))}%` }}
                     />
                   </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
                     <span>
-                      Guardados hoy: <strong className="font-mono-num text-slate-700">{q.savesToday}</strong>
+                      Guardados hoy: <strong className="font-mono-num text-slate-700 dark:text-slate-200">{q.savesToday}</strong>
                       {q.estimatedRemainingSaves !== null
                         ? ` · ~${q.estimatedRemainingSaves.toLocaleString('es-CO')} guardados aprox. (${q.lastWriteKiB} KiB c/u)`
                         : ''}
@@ -643,7 +648,7 @@ export function ToolsView(props: ToolsViewProps) {
             })()}
 
             {(isCloudQuotaPaused() || props.cloudSyncStatus.toLowerCase().includes('cuota')) && (
-              <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900 space-y-1.5">
+              <div className="bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/70 rounded-xl p-3 text-xs text-amber-900 dark:text-amber-200 space-y-1.5">
                 <div className="font-bold">
                   Cuota diaria gratuita de escrituras de Firestore alcanzada
                 </div>
@@ -659,7 +664,7 @@ export function ToolsView(props: ToolsViewProps) {
                       href={getFirestoreUpgradeUrl() || '#'}
                       target="_blank"
                       rel="noreferrer"
-                      className="font-semibold text-indigo-700 hover:underline"
+                      className="font-semibold text-indigo-700 dark:text-indigo-300 hover:underline"
                     >
                       Abrir opciones de actualización en Firebase Console ↗
                     </a>
@@ -668,7 +673,7 @@ export function ToolsView(props: ToolsViewProps) {
                     href="https://firebase.google.com/pricing#cloud-firestore"
                     target="_blank"
                     rel="noreferrer"
-                    className="font-semibold text-amber-800 hover:underline"
+                    className="font-semibold text-amber-800 dark:text-amber-300 hover:underline"
                   >
                     Ver límites del plan Spark (Enterprise) ↗
                   </a>
@@ -677,13 +682,11 @@ export function ToolsView(props: ToolsViewProps) {
             )}
 
             {!firebaseEnabled ? (
-              <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl p-3">
-                Modo local activo (IndexedDB). Para habilitar sincronización en la nube, define{' '}
-                <code className="font-mono-num">VITE_FIREBASE_*</code> en <code className="font-mono-num">.env.local</code> y despliega{' '}
-                <code className="font-mono-num">docs/firestore.rules</code>.
+              <p className="text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-xl p-3">
+                Modo local activo en este navegador.
               </p>
             ) : props.cloudUser ? (
-              <div className="space-y-3 bg-emerald-50/70 border border-emerald-200 rounded-xl p-3.5 text-xs">
+              <div className="space-y-3 bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 rounded-xl p-3.5 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5">
                     {props.cloudUser.photoURL ? (
@@ -700,11 +703,11 @@ export function ToolsView(props: ToolsViewProps) {
                           .toUpperCase()}
                       </div>
                     )}
-                    <div>
-                      <div className="font-bold text-slate-900">
+                    <div data-spy-sensitive="true">
+                      <div className="font-bold text-slate-900 dark:text-slate-100">
                         {props.cloudProfile?.displayName || props.cloudUser.displayName || 'Perfil S.O.P.'}
                       </div>
-                      <div className="text-[11px] text-slate-600">{props.cloudUser.email}</div>
+                      <div className="text-[11px] text-slate-600 dark:text-slate-400">{props.cloudUser.email}</div>
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -718,7 +721,7 @@ export function ToolsView(props: ToolsViewProps) {
                     <button
                       type="button"
                       onClick={props.onCloudPull}
-                      className="bg-white hover:bg-slate-50 border border-emerald-300 text-emerald-800 font-semibold px-3 py-1.5 rounded-lg cursor-pointer"
+                      className="bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300 font-semibold px-3 py-1.5 rounded-lg cursor-pointer"
                     >
                       Restaurar desde nube
                     </button>
@@ -741,7 +744,7 @@ export function ToolsView(props: ToolsViewProps) {
                     props.onUpdateProfileName(trimmed.slice(0, 120));
                     setProfileNameDraft('');
                   }}
-                  className="flex flex-wrap items-center gap-2 pt-2 border-t border-emerald-200/80"
+                  className="flex flex-wrap items-center gap-2 pt-2 border-t border-emerald-200/80 dark:border-emerald-800/60"
                 >
                   <input
                     type="text"
@@ -750,11 +753,11 @@ export function ToolsView(props: ToolsViewProps) {
                     placeholder={`Cambiar nombre del perfil (${props.cloudProfile?.displayName || props.cloudUser.displayName || 'Actual'})`}
                     value={profileNameDraft}
                     onChange={(e) => setProfileNameDraft(e.target.value)}
-                    className={`${INP} flex-1 min-w-[200px] bg-white`}
+                    className={`${INP} flex-1 min-w-[200px]`}
                   />
                   <button
                     type="submit"
-                    className="bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 font-semibold px-3 py-2 rounded-lg cursor-pointer"
+                    className="bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 font-semibold px-3 py-2 rounded-lg cursor-pointer"
                   >
                     Actualizar nombre
                   </button>
@@ -765,7 +768,7 @@ export function ToolsView(props: ToolsViewProps) {
                 {props.authError && (
                   <div
                     role="alert"
-                    className="text-xs font-medium text-rose-800 bg-rose-50 border border-rose-200 rounded-xl p-2.5 space-y-2"
+                    className="text-xs font-medium text-rose-800 dark:text-rose-200 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 rounded-xl p-2.5 space-y-2"
                   >
                     <p>{props.authError}</p>
                     {props.authSuggestRedirect && !isEmbeddedIframe() && (
@@ -799,7 +802,7 @@ export function ToolsView(props: ToolsViewProps) {
                       onClick={() =>
                         props.onCloudSignIn(getRecommendedGoogleAuthMethod() === 'popup' ? 'redirect' : 'popup')
                       }
-                      className="text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 px-3 py-2 rounded-lg cursor-pointer"
+                      className="text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 px-3 py-2 rounded-lg cursor-pointer"
                     >
                       {getRecommendedGoogleAuthMethod() === 'popup'
                         ? 'En esta pestaña (sin ventana)'
@@ -810,7 +813,7 @@ export function ToolsView(props: ToolsViewProps) {
                     <button
                       type="button"
                       onClick={props.onCancelAuth}
-                      className="text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                      className="text-xs font-semibold bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-100 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1 cursor-pointer"
                     >
                       <X className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>Cancelar</span>
@@ -820,7 +823,7 @@ export function ToolsView(props: ToolsViewProps) {
                     <button
                       type="button"
                       onClick={props.onOpenAuthGate}
-                      className="text-xs font-semibold text-slate-600 hover:text-slate-900 underline px-2 py-1.5 cursor-pointer"
+                      className="text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 underline px-2 py-1.5 cursor-pointer"
                     >
                       Volver a pantalla de acceso
                     </button>
@@ -834,22 +837,22 @@ export function ToolsView(props: ToolsViewProps) {
           <div className={`${CARD} space-y-3`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 className="text-sm font-bold text-slate-900">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                   Sincronización con Google Sheets (Apps Script con Token)
                 </h3>
-                <p className="text-xs text-slate-500">
-                  Usa el script seguro incluido en <code className="font-mono-num">docs/google-apps-script.gs</code> con validación de <code className="font-mono-num">SOP_WEBHOOK_TOKEN</code>.
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Conecta tu hoja de cálculo externa usando tu URL y token secreto.
                 </p>
               </div>
               {props.driveBridgeCfg.lastSync && (
-                <span className="text-xs font-mono-num text-emerald-700 font-semibold">
+                <span className="text-xs font-mono-num text-emerald-700 dark:text-emerald-400 font-semibold">
                   Última sinc: {props.driveBridgeCfg.lastSync}
                 </span>
               )}
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-              <label className="text-xs font-semibold text-slate-600">
+              <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
                 URL de la Web App (HTTPS)
                 <input
                   type="url"
@@ -859,12 +862,12 @@ export function ToolsView(props: ToolsViewProps) {
                   onChange={(e) => props.onChangeDriveBridge({ webhookUrl: e.target.value })}
                 />
               </label>
-              <label className="text-xs font-semibold text-slate-600">
+              <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
                 Token Secreto (mín. 12 caracteres)
                 <input
                   type="password"
                   className={`${INP} mt-1`}
-                  placeholder="Tu SOP_WEBHOOK_TOKEN"
+                  placeholder="Tu token secreto"
                   value={props.driveBridgeCfg.token}
                   onChange={(e) => props.onChangeDriveBridge({ token: e.target.value })}
                 />
@@ -872,13 +875,13 @@ export function ToolsView(props: ToolsViewProps) {
             </div>
 
             {props.driveBridgeCfg.lastStatus === 'error' && props.driveBridgeCfg.lastError && (
-              <div role="alert" className="text-xs font-semibold text-rose-800 bg-rose-50 border border-rose-200 rounded-xl p-2.5">
+              <div role="alert" className="text-xs font-semibold text-rose-800 dark:text-rose-200 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 rounded-xl p-2.5">
                 {props.driveBridgeCfg.lastError}
               </div>
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="text-xs font-semibold text-slate-700 flex items-center gap-2">
+              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-2">
                 <input
                   type="checkbox"
                   checked={!!props.driveBridgeCfg.autoSync}
@@ -898,7 +901,7 @@ export function ToolsView(props: ToolsViewProps) {
 
           {/* Exportación / Importación validada / Cierre de ciclo */}
           <div className={`${CARD} space-y-3`}>
-            <h3 className="text-sm font-bold text-slate-900">Respaldos locales y cierre de ciclo</h3>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">Respaldos locales y cierre de ciclo</h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <button type="button" className={BTN} onClick={props.onExportJSON}>
                 Descargar respaldo .json
@@ -908,7 +911,7 @@ export function ToolsView(props: ToolsViewProps) {
               </button>
             </div>
 
-            <label className="block text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-xl p-3">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-xl p-3">
               Importar respaldo .json
               <input
                 type="file"

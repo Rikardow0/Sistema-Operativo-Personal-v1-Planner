@@ -38,18 +38,18 @@ export function CloseCycleModal({
       aria-labelledby="close-cycle-title"
       className="fixed inset-0 bg-slate-950/70 z-[110] flex items-center justify-center p-4"
     >
-      <div className="bg-white rounded-2xl max-w-sm w-full p-6 space-y-4 animate-zoom-in border border-slate-200">
-        <h3 id="close-cycle-title" className="text-base font-bold text-slate-900">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-sm w-full p-6 space-y-4 animate-zoom-in border border-slate-200 dark:border-slate-800">
+        <h3 id="close-cycle-title" className="text-base font-bold text-slate-900 dark:text-slate-100">
           ¿Cerrar el ciclo actual?
         </h3>
-        <p className="text-xs text-slate-600 leading-relaxed">
+        <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
           Se descargarán el respaldo .json y el libro Excel de 9 hojas con todo tu ciclo. Después se
-          limpiarán los datos locales (IndexedDB) y volverás a definir un nuevo año base.
+          limpiarán los datos locales y volverás a definir un nuevo año base.
         </p>
         <div className="flex gap-2">
           <button
             type="button"
-            className="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-xs py-2.5 rounded-xl cursor-pointer"
+            className="flex-1 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-semibold text-xs py-2.5 rounded-xl cursor-pointer"
             onClick={onCancel}
           >
             Cancelar
@@ -85,11 +85,11 @@ export function RangeStartModal({
       aria-labelledby="range-modal-title"
       className="fixed inset-0 bg-slate-950/75 z-[110] flex items-center justify-center p-4"
     >
-      <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl space-y-4 animate-zoom-in border border-slate-200">
-        <div className="flex items-start justify-between border-b border-slate-100 pb-3">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full p-6 shadow-xl space-y-4 animate-zoom-in border border-slate-200 dark:border-slate-800">
+        <div className="flex items-start justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
           <div>
-            <p className="text-xs font-semibold text-indigo-600">Programación de Rango de Tiempo</p>
-            <h3 id="range-modal-title" className="text-base font-bold text-slate-900">
+            <p className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">Programación de Rango de Tiempo</p>
+            <h3 id="range-modal-title" className="text-base font-bold text-slate-900 dark:text-slate-100">
               ¿Desde qué fecha inicia el conteo?
             </h3>
           </div>
@@ -97,21 +97,21 @@ export function RangeStartModal({
             type="button"
             aria-label="Cerrar diálogo de rango"
             onClick={onCancel}
-            className="p-1 text-slate-500 hover:text-slate-900 cursor-pointer"
+            className="p-1 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs space-y-1">
-          <div className="font-bold text-slate-900">{draft.titulo}</div>
-          <div className="text-slate-600">
+        <div className="bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl p-3 text-xs space-y-1">
+          <div className="font-bold text-slate-900 dark:text-slate-100">{draft.titulo}</div>
+          <div className="text-slate-600 dark:text-slate-400">
             {draft.clasificacion} · {draft.canon} · Prioridad {draft.prioridad}
           </div>
         </div>
 
         <div className="grid grid-cols-2 gap-3">
-          <label className="text-xs font-semibold text-slate-600">
+          <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
             Fecha de Inicio (Día 1)
             <input
               type="date"
@@ -122,7 +122,7 @@ export function RangeStartModal({
               }}
             />
           </label>
-          <label className="text-xs font-semibold text-slate-600">
+          <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
             Días programados
             <input
               type="number"
@@ -137,13 +137,13 @@ export function RangeStartModal({
           </label>
         </div>
 
-        <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-3 text-xs text-indigo-950 space-y-1 font-mono-num">
+        <div className="bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-900/70 rounded-xl p-3 text-xs text-indigo-950 dark:text-indigo-200 space-y-1 font-mono-num">
           <div>Conteo: {draft.diasRango} día(s)</div>
           <div>Inicio (Día 1): {draft.fechaInicio}</div>
           <div>Fin (Día {draft.diasRango}): {sumarDiasAFechaIso(draft.fechaInicio, draft.diasRango)}</div>
         </div>
 
-        <div className="space-y-2 text-xs font-medium text-slate-700">
+        <div className="space-y-2 text-xs font-medium text-slate-700 dark:text-slate-300">
           <label className="flex items-center gap-2 cursor-pointer">
             <input
               type="checkbox"
@@ -182,7 +182,7 @@ export function RangeStartModal({
           <button
             type="button"
             onClick={onCancel}
-            className="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs py-2.5 rounded-xl cursor-pointer"
+            className="flex-1 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-xs py-2.5 rounded-xl cursor-pointer"
           >
             Cancelar
           </button>
@@ -235,16 +235,16 @@ export function SundayWizardModal({
       aria-labelledby="sunday-wizard-title"
       className="fixed inset-0 bg-slate-950/75 z-[110] flex items-center justify-center p-4 overflow-y-auto"
     >
-      <div className="bg-white rounded-2xl max-w-xl w-full max-h-[90vh] overflow-y-auto p-5 shadow-2xl space-y-4 animate-zoom-in border border-slate-200">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-xl w-full max-h-[90vh] overflow-y-auto p-5 shadow-2xl space-y-4 animate-zoom-in border border-slate-200 dark:border-slate-800">
         <div className="flex items-center justify-between">
-          <h3 id="sunday-wizard-title" className="text-base font-bold text-slate-900">
+          <h3 id="sunday-wizard-title" className="text-base font-bold text-slate-900 dark:text-slate-100">
             Planificación Dominical · Paso {step}/4
           </h3>
           <button
             type="button"
             aria-label="Cerrar asistente dominical"
             onClick={onClose}
-            className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center cursor-pointer"
+            className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -257,7 +257,9 @@ export function SundayWizardModal({
               type="button"
               onClick={() => onChangeStep(i + 1)}
               className={`flex-1 text-xs font-semibold py-1.5 rounded-lg cursor-pointer ${
-                step === i + 1 ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600'
+                step === i + 1
+                  ? 'bg-indigo-600 text-white'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
               }`}
             >
               {i + 1}. {p}
@@ -266,22 +268,22 @@ export function SundayWizardModal({
         </div>
 
         {step === 1 && (
-          <div className="space-y-3 text-sm text-slate-700">
+          <div className="space-y-3 text-sm text-slate-700 dark:text-slate-300">
             <div className="grid grid-cols-3 gap-2 text-center">
               {[
                 ['24h', metrics.pct24hSemana],
                 ['Objetivos', metrics.pctObjetivosSemana],
                 ['Índice', metrics.pctGlobalSemana],
               ].map(([tt, p]) => (
-                <div key={String(tt)} className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-                  <div className="text-xs text-slate-500">{tt}</div>
+                <div key={String(tt)} className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 p-3">
+                  <div className="text-xs text-slate-500 dark:text-slate-400">{tt}</div>
                   <div className="text-xl font-bold font-mono-num" style={{ color: colorPct(Number(p)) }}>
                     {p}%
                   </div>
                 </div>
               ))}
             </div>
-            <p className="text-xs text-slate-600">
+            <p className="text-xs text-slate-600 dark:text-slate-400">
               Tareas sin asignar: <strong className="font-mono-num">{pendingTasksCount}</strong> · Horas
               cumplidas (X): <strong className="font-mono-num">{metrics.totalHorasMarcadasSem}</strong>
             </p>
@@ -297,14 +299,14 @@ export function SundayWizardModal({
               <button
                 type="button"
                 onClick={() => onGoBotMatrixTab('enfoques')}
-                className="bg-slate-100 hover:bg-slate-200 rounded-xl py-2.5 text-xs font-semibold text-slate-800 cursor-pointer"
+                className="bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl py-2.5 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer"
               >
                 Enfoque semanal
               </button>
               <button
                 type="button"
                 onClick={() => onGoBotMatrixTab('diarioCfg')}
-                className="bg-slate-100 hover:bg-slate-200 rounded-xl py-2.5 text-xs font-semibold text-slate-800 cursor-pointer"
+                className="bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl py-2.5 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer"
               >
                 Diario y proyecto
               </button>
@@ -320,7 +322,7 @@ export function SundayWizardModal({
             <button
               type="button"
               onClick={onClonePrevWeek}
-              className="w-full bg-slate-100 hover:bg-slate-200 rounded-xl py-2.5 text-xs font-semibold text-slate-800 cursor-pointer"
+              className="w-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl py-2.5 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer"
             >
               Clonar horas fijas de la semana anterior
             </button>
@@ -331,7 +333,7 @@ export function SundayWizardModal({
           <div className="space-y-3">
             <div className="max-h-48 overflow-y-auto space-y-1.5">
               {dailyObjectives.map((o) => (
-                <label key={o.id} className="flex items-center gap-2 text-xs font-medium text-slate-700">
+                <label key={o.id} className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300">
                   <input
                     type="checkbox"
                     checked={o.activo !== false}
@@ -347,12 +349,12 @@ export function SundayWizardModal({
           </div>
         )}
 
-        <div className="flex justify-between pt-2 border-t border-slate-100">
+        <div className="flex justify-between pt-2 border-t border-slate-100 dark:border-slate-800">
           <button
             type="button"
             disabled={step === 1}
             onClick={() => onChangeStep(Math.max(1, step - 1))}
-            className="px-4 py-2 rounded-lg bg-slate-100 text-xs font-semibold disabled:opacity-40 cursor-pointer"
+            className="px-4 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-semibold disabled:opacity-40 cursor-pointer"
           >
             Anterior
           </button>
@@ -592,11 +594,11 @@ export function DayMiniReportModal({
       aria-labelledby="mini-report-title"
       className="fixed inset-0 bg-slate-950/75 z-[105] flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
     >
-      <div className="bg-white rounded-2xl max-w-3xl w-full max-h-[90vh] overflow-y-auto p-5 sm:p-6 shadow-2xl space-y-4 animate-zoom-in border border-slate-200">
-        <div className="flex items-center justify-between border-b border-slate-200 pb-3 sticky top-0 bg-white z-10">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-3xl w-full max-h-[90vh] overflow-y-auto p-5 sm:p-6 shadow-2xl space-y-4 animate-zoom-in border border-slate-200 dark:border-slate-800">
+        <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3 sticky top-0 bg-white dark:bg-slate-900 z-10">
           <div>
-            <p className="text-xs font-semibold text-indigo-600">Mini Informe Operativo del Día</p>
-            <h3 id="mini-report-title" className="text-lg font-bold text-slate-900">
+            <p className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">Mini Informe Operativo del Día</p>
+            <h3 id="mini-report-title" className="text-lg font-bold text-slate-900 dark:text-slate-100">
               {fInfo.etiquetaCompleta} ({fInfo.isoDate})
             </h3>
           </div>
@@ -604,7 +606,7 @@ export function DayMiniReportModal({
             type="button"
             aria-label="Cerrar mini informe"
             onClick={onClose}
-            className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center cursor-pointer"
+            className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -617,12 +619,12 @@ export function DayMiniReportModal({
               ['Objetivos X', mcDia.pctObjetivos, `${mcDia.objCumplidos}/${mcDia.objActivos}`],
               ['Índice del día', mcDia.pctCombinado, '50% / 50%'],
             ].map(([tt, p, s]) => (
-              <div key={String(tt)} className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
-                <div className="text-xs text-slate-500">{tt}</div>
+              <div key={String(tt)} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 p-2.5">
+                <div className="text-xs text-slate-500 dark:text-slate-400">{tt}</div>
                 <div className="text-lg font-bold font-mono-num" style={{ color: colorPct(Number(p)) }}>
                   {p}%
                 </div>
-                <div className="text-[11px] font-mono-num text-slate-500">{s}</div>
+                <div className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400">{s}</div>
               </div>
             ))}
           </div>
@@ -637,7 +639,7 @@ export function DayMiniReportModal({
               className={`shrink-0 px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
                 dName === dia
                   ? 'bg-indigo-600 text-white border-indigo-600'
-                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                  : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
               }`}
             >
               {fechasSemanaActiva[dName].etiquetaCorta}
@@ -645,18 +647,18 @@ export function DayMiniReportModal({
           ))}
         </div>
 
-        <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2">
+        <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5 space-y-2">
           <div className="flex items-center justify-between">
-            <h4 className="text-xs font-bold text-slate-800">1. Rangos de Tiempo Activos ({rgsHoy.length})</h4>
-            <button type="button" onClick={onGoRanges} className="text-xs font-semibold text-indigo-600 hover:underline cursor-pointer">
+            <h4 className="text-xs font-bold text-slate-800 dark:text-slate-100">1. Rangos de Tiempo Activos ({rgsHoy.length})</h4>
+            <button type="button" onClick={onGoRanges} className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer">
               Configurar rangos
             </button>
           </div>
           {rgsHoy.length === 0 ? (
-            <p className="text-xs text-slate-500">Sin rangos activos en esta fecha.</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">Sin rangos activos en esta fecha.</p>
           ) : (
             rgsHoy.map((rg) => (
-              <div key={rg.id} className="bg-white border border-slate-200 rounded-lg p-2.5 text-xs">
+              <div key={rg.id} data-spy-sensitive="true" className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-lg p-2.5 text-xs">
                 <span
                   className="px-2 py-0.5 rounded text-white font-semibold mr-2"
                   style={{ backgroundColor: rg.color }}
@@ -664,7 +666,7 @@ export function DayMiniReportModal({
                   {rg.etiquetaConteo}
                 </span>
                 <strong>[{rg.clasificacion}] {rg.titulo}</strong>
-                <div className="text-[11px] text-slate-500 mt-0.5">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                   {rg.canon} · {rg.fechaInicio} → {rg.fechaFin} (
                   {rg.diasRestantes === 0 ? 'Último día' : `Quedan ${rg.diasRestantes}d`})
                 </div>
@@ -673,15 +675,15 @@ export function DayMiniReportModal({
           )}
         </div>
 
-        <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2">
-          <h4 className="text-xs font-bold text-slate-800">2. Enfoques Activos</h4>
+        <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5 space-y-2">
+          <h4 className="text-xs font-bold text-slate-800 dark:text-slate-100">2. Enfoques Activos</h4>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
             {listaEnfoques.map(([nom, sub, val]) => (
-              <div key={String(nom)} className="bg-white border border-slate-200 rounded-lg p-2">
-                <div className="text-[11px] font-semibold text-indigo-600">
+              <div key={String(nom)} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2">
+                <div className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
                   {nom} ({sub})
                 </div>
-                <div className={`mt-0.5 ${val ? 'text-slate-800 font-medium' : 'text-slate-400 italic'}`}>
+                <div data-spy-sensitive="true" className={`mt-0.5 ${val ? 'text-slate-800 dark:text-slate-100 font-medium' : 'text-slate-400 dark:text-slate-500 italic'}`}>
                   {val || 'Sin definir'}
                 </div>
               </div>
@@ -689,52 +691,52 @@ export function DayMiniReportModal({
           </div>
         </div>
 
-        <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2">
+        <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5 space-y-2">
           <div className="flex flex-wrap justify-between gap-2 text-xs">
-            <h4 className="font-bold text-slate-800">3. Diario y Proyecto</h4>
-            <span className="text-slate-600 font-medium">
+            <h4 className="font-bold text-slate-800 dark:text-slate-100">3. Diario y Proyecto</h4>
+            <span data-spy-sensitive="true" className="text-slate-600 dark:text-slate-300 font-medium">
               {dpHoy.diario} · {dpHoy.proyecto}
             </span>
           </div>
-          {configObjetivoSemana && <p className="text-xs text-slate-700">Consigna: {configObjetivoSemana}</p>}
+          {configObjetivoSemana && <p data-spy-sensitive="true" className="text-xs text-slate-700 dark:text-slate-300">Consigna: {configObjetivoSemana}</p>}
           {notasDelDia.length === 0 ? (
-            <p className="text-xs text-slate-500">Sin notas registradas en esta fecha.</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">Sin notas registradas en esta fecha.</p>
           ) : (
             notasDelDia.map((n) => (
-              <div key={n.id} className="bg-white border border-slate-200 rounded-lg p-2 text-xs text-slate-800">
-                <strong className="text-indigo-700 mr-1">[{n.canon}]</strong>
+              <div key={n.id} data-spy-sensitive="true" className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2 text-xs text-slate-800 dark:text-slate-100">
+                <strong className="text-indigo-700 dark:text-indigo-300 mr-1">[{n.canon}]</strong>
                 {n.texto}
               </div>
             ))
           )}
         </div>
 
-        <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2">
+        <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5 space-y-2">
           <div className="flex items-center justify-between">
-            <h4 className="text-xs font-bold text-slate-800">
+            <h4 className="text-xs font-bold text-slate-800 dark:text-slate-100">
               4. Síntesis ({stCluster.dailyLlenos}/{stCluster.dailyTotal}) y Clúster ({stCluster.monthlyLlenos}/
               {stCluster.monthlyTotal})
             </h4>
             <button
               type="button"
               onClick={() => onGoClusterMatrix(fInfo.isoDate)}
-              className="text-xs font-semibold text-purple-700 hover:underline cursor-pointer"
+              className="text-xs font-semibold text-purple-700 dark:text-purple-300 hover:underline cursor-pointer"
             >
               Editar en Matrix
             </button>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             {CLUSTER_FIELDS.map((fl) => (
-              <label key={fl.key} className="bg-white border border-slate-200 rounded-lg p-2 block">
-                <span className="text-[11px] font-semibold text-purple-700 flex items-center justify-between gap-1">
+              <label key={fl.key} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2 block">
+                <span className="text-[11px] font-semibold text-purple-700 dark:text-purple-300 flex items-center justify-between gap-1">
                   <span className="truncate">{fl.label}</span>
-                  <span className="text-[10px] font-medium text-slate-400 shrink-0">
+                  <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500 shrink-0">
                     {isMonthlyClusterField(fl.key) ? 'Mes' : 'Día'}
                   </span>
                 </span>
                 <input
                   type="text"
-                  className="w-full text-xs text-slate-800 bg-transparent border-b border-transparent focus:border-purple-400 focus:outline-none mt-1"
+                  className="w-full text-xs text-slate-800 dark:text-slate-100 bg-transparent border-b border-transparent focus:border-purple-400 focus:outline-none mt-1"
                   placeholder="Sin definir..."
                   value={cHoy[fl.key] || ''}
                   onChange={(e) => onSetCampoCluster(fInfo.isoDate, fl.key, e.target.value)}
@@ -744,24 +746,24 @@ export function DayMiniReportModal({
           </div>
         </div>
 
-        <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2">
+        <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5 space-y-2">
           <div className="flex items-center justify-between">
-            <h4 className="text-xs font-bold text-slate-800">
+            <h4 className="text-xs font-bold text-slate-800 dark:text-slate-100">
               5. Tareas Pendientes sin Asignar ({tareasSinAsignar.length})
             </h4>
-            <button type="button" onClick={onGoTasks} className="text-xs font-semibold text-indigo-600 hover:underline cursor-pointer">
+            <button type="button" onClick={onGoTasks} className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer">
               Ir a Tareas
             </button>
           </div>
           {tareasSinAsignar.length === 0 ? (
-            <p className="text-xs text-emerald-700">No tienes tareas pendientes en la cola.</p>
+            <p className="text-xs text-emerald-700 dark:text-emerald-400">No tienes tareas pendientes en la cola.</p>
           ) : (
             tareasSinAsignar.map((t) => (
               <div
                 key={t.id}
-                className="bg-white border border-slate-200 rounded-lg p-2 flex items-center justify-between gap-2 text-xs"
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-lg p-2 flex items-center justify-between gap-2 text-xs"
               >
-                <span>
+                <span data-spy-sensitive="true">
                   <strong>{t.titulo}</strong> ({t.prioridad} · {t.categoria})
                 </span>
                 <button

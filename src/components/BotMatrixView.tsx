@@ -211,12 +211,12 @@ export function BotMatrixView(props: BotMatrixViewProps) {
 
   return (
     <div className="space-y-4 animate-fade-in">
-      <div className="flex items-center gap-1.5 bg-slate-100 p-1.5 rounded-xl border border-slate-200">
+      <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800/80 p-1.5 rounded-xl border border-slate-200 dark:border-slate-700">
         <button
           type="button"
           onClick={() => scrollTabs(-1)}
           aria-label="Desplazar pestañas a la izquierda"
-          className="w-8 h-8 rounded-lg bg-white hover:bg-slate-50 text-slate-600 border border-slate-200 flex items-center justify-center shrink-0 cursor-pointer"
+          className="w-8 h-8 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0 cursor-pointer"
         >
           <ChevronLeft className="w-4 h-4" aria-hidden="true" />
         </button>
@@ -236,7 +236,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
               className={`shrink-0 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors flex items-center gap-1 whitespace-nowrap cursor-pointer ${
                 activeTab === id
                   ? 'bg-indigo-600 text-white shadow-sm'
-                  : 'bg-white text-slate-700 hover:bg-slate-50 border border-slate-200/80'
+                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200/80 dark:border-slate-700'
               }`}
             >
               <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -248,7 +248,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
           type="button"
           onClick={() => scrollTabs(1)}
           aria-label="Desplazar pestañas a la derecha"
-          className="w-8 h-8 rounded-lg bg-white hover:bg-slate-50 text-slate-600 border border-slate-200 flex items-center justify-center shrink-0 cursor-pointer"
+          className="w-8 h-8 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0 cursor-pointer"
         >
           <ChevronRight className="w-4 h-4" aria-hidden="true" />
         </button>
@@ -258,8 +258,8 @@ export function BotMatrixView(props: BotMatrixViewProps) {
         <div className="grid gap-3 lg:grid-cols-2">
           {props.nivelesEnfoque.map(([nivel, nombre, key]) => (
             <div key={nivel} className={CARD}>
-              <label className="block text-xs font-bold text-slate-600 mb-1.5">
-                {nombre} · <span className="font-mono-num text-slate-500">{String(key).replace('-T', '-Q')}</span>
+              <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1.5">
+                {nombre} · <span className="font-mono-num text-slate-500 dark:text-slate-400">{String(key).replace('-T', '-Q')}</span>
                 <textarea
                   className={`${INP} mt-1.5`}
                   rows={2}
@@ -292,10 +292,10 @@ export function BotMatrixView(props: BotMatrixViewProps) {
           <div className={`${CARD} space-y-3`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <p className="text-xs font-semibold text-cyan-700">
+                <p className="text-xs font-semibold text-cyan-700 dark:text-cyan-400">
                   Semana {props.selectedWeekNum} · {MESES[props.selectedMonthIdx]} {props.selectedYear}
                 </p>
-                <h3 className="text-sm font-bold text-slate-900">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                   Diario y Proyecto asociado de la semana
                 </h3>
               </div>
@@ -305,7 +305,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              <label className="text-xs font-semibold text-slate-600">
+              <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
                 Diario de la semana
                 <select
                   className={`${INP} mt-1`}
@@ -319,7 +319,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
                   ))}
                 </select>
               </label>
-              <label className="text-xs font-semibold text-slate-600">
+              <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
                 Proyecto asociado
                 <select
                   className={`${INP} mt-1`}
@@ -333,7 +333,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
                   ))}
                 </select>
               </label>
-              <label className="text-xs font-semibold text-slate-600">
+              <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
                 Consigna / Meta semanal
                 <input
                   className={`${INP} mt-1`}
@@ -342,7 +342,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
                   onChange={(e) => props.onSetDiarioSemana({ objetivo: e.target.value })}
                 />
               </label>
-              <label className="text-xs font-semibold text-slate-600">
+              <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
                 Tipo de semana operativa
                 <select
                   className={`${INP} mt-1`}
@@ -356,7 +356,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
                   ))}
                 </select>
               </label>
-              <label className="text-xs font-semibold text-slate-600">
+              <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
                 Modo dominante
                 <select
                   className={`${INP} mt-1`}
@@ -374,20 +374,23 @@ export function BotMatrixView(props: BotMatrixViewProps) {
           </div>
 
           <div className={`${CARD} space-y-3`}>
-            <h3 className="text-xs font-bold text-slate-700">Ajuste por día (opcional)</h3>
+            <h3 className="text-xs font-bold text-slate-700 dark:text-slate-200">Ajuste por día (opcional)</h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
               {DIAS.map((dName) => {
                 const fDia = props.fechasSemanaActiva[dName];
                 const ov = props.configDiarioSemanaActiva.porDia[dName] || {};
                 return (
-                  <div key={dName} className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 space-y-1.5">
-                    <div className="text-xs font-bold text-slate-800 flex justify-between">
+                  <div
+                    key={dName}
+                    className="bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-xl p-2.5 space-y-1.5"
+                  >
+                    <div className="text-xs font-bold text-slate-800 dark:text-slate-100 flex justify-between">
                       <span>{fDia.etiquetaCorta}</span>
                       {(ov.diario || ov.proyecto) && (
                         <button
                           type="button"
                           onClick={() => props.onSetDiarioDiaSemana(dName, { diario: '', proyecto: '' })}
-                          className="text-[11px] text-rose-600 font-semibold cursor-pointer"
+                          className="text-[11px] text-rose-600 dark:text-rose-400 font-semibold cursor-pointer"
                         >
                           Reset
                         </button>
@@ -427,7 +430,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className={`${CARD} space-y-2.5`}>
-              <h4 className="text-xs font-bold text-slate-700">Catálogo de Diarios</h4>
+              <h4 className="text-xs font-bold text-slate-700 dark:text-slate-200">Catálogo de Diarios</h4>
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -452,13 +455,13 @@ export function BotMatrixView(props: BotMatrixViewProps) {
                 {props.diarioMatrix.catalogoDiarios.map((dName) => (
                   <span
                     key={dName}
-                    className="bg-slate-50 border border-slate-200 text-slate-800 text-xs font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1.5"
+                    className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1.5"
                   >
                     {dName}
                     <button
                       type="button"
                       aria-label={`Eliminar diario ${dName}`}
-                      className="text-rose-600 font-bold cursor-pointer"
+                      className="text-rose-600 dark:text-rose-400 font-bold cursor-pointer"
                       onClick={() => props.onRemoveDiarioCatalogo(dName)}
                     >
                       ✕
@@ -469,7 +472,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
             </div>
 
             <div className={`${CARD} space-y-2.5`}>
-              <h4 className="text-xs font-bold text-slate-700">Catálogo de Proyectos</h4>
+              <h4 className="text-xs font-bold text-slate-700 dark:text-slate-200">Catálogo de Proyectos</h4>
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -494,13 +497,13 @@ export function BotMatrixView(props: BotMatrixViewProps) {
                 {props.diarioMatrix.catalogoProyectos.map((pName) => (
                   <span
                     key={pName}
-                    className="bg-slate-50 border border-slate-200 text-slate-800 text-xs font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1.5"
+                    className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1.5"
                   >
                     {pName}
                     <button
                       type="button"
                       aria-label={`Eliminar proyecto ${pName}`}
-                      className="text-rose-600 font-bold cursor-pointer"
+                      className="text-rose-600 dark:text-rose-400 font-bold cursor-pointer"
                       onClick={() => props.onRemoveProyectoCatalogo(pName)}
                     >
                       ✕
@@ -515,13 +518,13 @@ export function BotMatrixView(props: BotMatrixViewProps) {
 
       {activeTab === 'bloques' && (
         <div className={`${CARD} space-y-3`}>
-          <div className="grid grid-cols-3 gap-2 text-xs font-bold text-slate-500">
+          <div className="grid grid-cols-3 gap-2 text-xs font-bold text-slate-500 dark:text-slate-400">
             <span>Bloque</span>
             <span>Inicio (0–23)</span>
             <span>Fin (0–23)</span>
           </div>
           {props.bloquesDia.map((b) => (
-            <div key={b.id} className="grid grid-cols-3 gap-2 items-center text-xs font-semibold">
+            <div key={b.id} className="grid grid-cols-3 gap-2 items-center text-xs font-semibold text-slate-800 dark:text-slate-200">
               <span>{b.nombre}</span>
               <input
                 type="number"
@@ -543,7 +546,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
               />
             </div>
           ))}
-          <div className="text-xs text-slate-500 font-mono-num">
+          <div className="text-xs text-slate-500 dark:text-slate-400 font-mono-num">
             Cambios registrados en historial: {props.historialBloques.length}
           </div>
         </div>
@@ -597,15 +600,15 @@ export function BotMatrixView(props: BotMatrixViewProps) {
           </form>
 
           {props.tasks.length === 0 ? (
-            <div className="bg-slate-50 border border-dashed border-slate-300 rounded-2xl p-6 text-center text-xs text-slate-500">
+            <div className="bg-slate-50 dark:bg-slate-900/60 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-6 text-center text-xs text-slate-500 dark:text-slate-400">
               No tienes tareas en la cola. Crea una arriba para asignarla automáticamente en un hueco libre.
             </div>
           ) : (
             props.tasks.map((t) => (
               <div key={t.id} className={`${CARD} flex flex-wrap items-center justify-between gap-2`}>
-                <div>
-                  <div className="text-sm font-bold text-slate-900">{t.titulo}</div>
-                  <div className="text-xs text-slate-500">
+                <div data-spy-sensitive="true">
+                  <div className="text-sm font-bold text-slate-900 dark:text-slate-100">{t.titulo}</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
                     {t.prioridad} · {t.categoria}
                     {t.asignada ? ` · Asignada: ${t.asignada}` : ''}
                   </div>
@@ -619,7 +622,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
                   <button
                     type="button"
                     aria-label={`Eliminar tarea ${t.titulo}`}
-                    className="text-rose-600 font-bold text-xs px-2 py-1 cursor-pointer"
+                    className="text-rose-600 dark:text-rose-400 font-bold text-xs px-2 py-1 cursor-pointer"
                     onClick={() => props.onDeleteTask(t.id)}
                   >
                     ✕
@@ -636,8 +639,8 @@ export function BotMatrixView(props: BotMatrixViewProps) {
           <div className={`${CARD} space-y-3`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <p className="text-xs font-semibold text-cyan-700">Rangos de Tiempo Personalizados</p>
-                <h3 className="text-sm font-bold text-slate-900">
+                <p className="text-xs font-semibold text-cyan-700 dark:text-cyan-400">Rangos de Tiempo Personalizados</p>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                   Crea tareas por N días o añade nuevas cajas fijas
                 </h3>
               </div>
@@ -650,7 +653,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
                     className={`px-2 py-1 rounded-lg text-xs font-mono-num font-semibold border cursor-pointer ${
                       rLibreDias === dPreset
                         ? 'bg-cyan-600 text-white border-cyan-600'
-                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
                     }`}
                   >
                     {dPreset}d
@@ -682,7 +685,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
               </button>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-6 gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200 items-center">
+            <div className="grid grid-cols-1 md:grid-cols-6 gap-2 bg-slate-50 dark:bg-slate-800/70 p-3 rounded-xl border border-slate-200 dark:border-slate-700 items-center">
               <input
                 aria-label="Título del rango personalizado"
                 className={`${INP} md:col-span-2`}
@@ -690,13 +693,13 @@ export function BotMatrixView(props: BotMatrixViewProps) {
                 value={rLibreTitulo}
                 onChange={(e) => setRLibreTitulo(e.target.value)}
               />
-              <label className="text-xs font-semibold text-slate-600 flex items-center gap-1.5 bg-white border border-slate-200 rounded-lg px-2 py-1">
+              <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1">
                 <span>Días:</span>
                 <input
                   type="number"
                   min={1}
                   max={3650}
-                  className="w-full font-mono-num font-bold text-xs text-slate-900 focus:outline-none"
+                  className="w-full font-mono-num font-bold text-xs text-slate-900 dark:text-slate-100 bg-transparent focus:outline-none"
                   value={rLibreDias}
                   onChange={(e) => setRLibreDias(Number(e.target.value))}
                 />
@@ -754,8 +757,8 @@ export function BotMatrixView(props: BotMatrixViewProps) {
               </div>
             </div>
 
-            <div className="bg-cyan-50/50 border border-cyan-200/70 rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-cyan-900">
+            <div className="bg-cyan-50/50 dark:bg-cyan-950/30 border border-cyan-200/70 dark:border-cyan-900/60 rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-cyan-900 dark:text-cyan-200">
                 Crear nueva caja fija de N días (como las de 10d y 15d):
               </span>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -778,7 +781,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
                 <input
                   type="color"
                   aria-label="Color de la nueva caja"
-                  className="w-8 h-8 rounded border border-slate-200 cursor-pointer"
+                  className="w-8 h-8 rounded border border-slate-200 dark:border-slate-700 cursor-pointer"
                   value={nuevoEspacioColor}
                   onChange={(e) => setNuevoEspacioColor(e.target.value)}
                 />
@@ -804,9 +807,9 @@ export function BotMatrixView(props: BotMatrixViewProps) {
                   .map((t) => (
                     <div
                       key={t.id}
-                      className="bg-white border border-slate-200 rounded-xl p-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                      className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 rounded-xl p-2 flex flex-wrap items-center justify-between gap-2 text-xs"
                     >
-                      <label className="flex items-center gap-2 font-semibold flex-1">
+                      <label data-spy-sensitive="true" className="flex items-center gap-2 font-semibold flex-1">
                         <input
                           type="checkbox"
                           checked={!!t.hecha}
@@ -818,9 +821,9 @@ export function BotMatrixView(props: BotMatrixViewProps) {
                         >
                           {t.diasRango}d
                         </span>
-                        <span className={t.hecha ? 'line-through text-slate-400' : 'text-slate-800'}>
+                        <span className={t.hecha ? 'line-through text-slate-400' : 'text-slate-800 dark:text-slate-100'}>
                           [{t.clasificacion}] {t.titulo}{' '}
-                          <span className="text-[11px] text-slate-500">
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400">
                             ({t.canon}
                             {t.fechaInicio ? ` · ${t.fechaInicio} → ${t.fechaFin}` : ''})
                           </span>
@@ -830,14 +833,14 @@ export function BotMatrixView(props: BotMatrixViewProps) {
                         <button
                           type="button"
                           onClick={() => props.onRequestSaveRange({ ...t, idExistente: t.id, destino: 'custom' })}
-                          className="bg-slate-100 text-slate-700 font-semibold text-[11px] px-2 py-1 rounded cursor-pointer"
+                          className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold text-[11px] px-2 py-1 rounded cursor-pointer"
                         >
                           Fecha
                         </button>
                         <button
                           type="button"
                           onClick={() => props.onAssignRangeToday(t, `${t.diasRango}d`)}
-                          className="bg-indigo-50 text-indigo-700 font-semibold text-[11px] px-2 py-1 rounded cursor-pointer"
+                          className="bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-semibold text-[11px] px-2 py-1 rounded cursor-pointer"
                         >
                           Hoy
                         </button>
@@ -852,7 +855,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
                           type="button"
                           aria-label={`Eliminar rango ${t.titulo}`}
                           onClick={() => props.onDeleteRange('custom', t.id)}
-                          className="text-rose-600 font-bold px-1.5 cursor-pointer"
+                          className="text-rose-600 dark:text-rose-400 font-bold px-1.5 cursor-pointer"
                         >
                           ✕
                         </button>
@@ -868,12 +871,12 @@ export function BotMatrixView(props: BotMatrixViewProps) {
             <div className={`${CARD} space-y-3`}>
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-xs font-semibold text-violet-700">Ciclo Cada 10 Días</p>
-                  <h3 className="text-sm font-bold text-slate-900">
+                  <p className="text-xs font-semibold text-violet-700 dark:text-violet-400">Ciclo Cada 10 Días</p>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                     Clasificador Decenal ({props.info10y15Activo.decenaLabel})
                   </h3>
                 </div>
-                <span className="text-xs font-mono-num text-slate-500">{props.tasks10d.length} reg.</span>
+                <span className="text-xs font-mono-num text-slate-500 dark:text-slate-400">{props.tasks10d.length} reg.</span>
               </div>
               <div className="flex gap-1.5">
                 <input
@@ -897,7 +900,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
                   + Clasif
                 </button>
               </div>
-              <div className="grid grid-cols-2 gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200">
+              <div className="grid grid-cols-2 gap-2 bg-slate-50 dark:bg-slate-800/70 p-3 rounded-xl border border-slate-200 dark:border-slate-700">
                 <input
                   aria-label="Tarea para ciclo de 10 días"
                   className={`${INP} col-span-2`}
@@ -953,17 +956,17 @@ export function BotMatrixView(props: BotMatrixViewProps) {
                 {props.tasks10d.map((t) => (
                   <div
                     key={t.id}
-                    className="bg-white border border-slate-200 rounded-lg p-2 flex items-center justify-between gap-2 text-xs"
+                    className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 rounded-lg p-2 flex items-center justify-between gap-2 text-xs"
                   >
-                    <label className="flex items-center gap-2 font-semibold flex-1">
+                    <label data-spy-sensitive="true" className="flex items-center gap-2 font-semibold flex-1">
                       <input
                         type="checkbox"
                         checked={!!t.hecha}
                         onChange={() => props.onToggleRangeDone('10d', t.id)}
                       />
-                      <span className={t.hecha ? 'line-through text-slate-400' : 'text-slate-800'}>
+                      <span className={t.hecha ? 'line-through text-slate-400' : 'text-slate-800 dark:text-slate-100'}>
                         [{t.clasificacion}] {t.titulo}{' '}
-                        <span className="text-[11px] text-slate-500">
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
                           ({t.fechaInicio ? `${t.fechaInicio} → ${t.fechaFin}` : t.canon})
                         </span>
                       </span>
@@ -972,7 +975,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
                       <button
                         type="button"
                         onClick={() => props.onAssignRangeToday(t, '10d')}
-                        className="bg-indigo-50 text-indigo-700 font-semibold text-[11px] px-2 py-1 rounded cursor-pointer"
+                        className="bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-semibold text-[11px] px-2 py-1 rounded cursor-pointer"
                       >
                         Hoy
                       </button>
@@ -987,7 +990,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
                         type="button"
                         aria-label={`Eliminar ${t.titulo}`}
                         onClick={() => props.onDeleteRange('10d', t.id)}
-                        className="text-rose-600 font-bold px-1 cursor-pointer"
+                        className="text-rose-600 dark:text-rose-400 font-bold px-1 cursor-pointer"
                       >
                         ✕
                       </button>
@@ -1001,12 +1004,12 @@ export function BotMatrixView(props: BotMatrixViewProps) {
             <div className={`${CARD} space-y-3`}>
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-xs font-semibold text-pink-700">Ciclo Cada 15 Días</p>
-                  <h3 className="text-sm font-bold text-slate-900">
+                  <p className="text-xs font-semibold text-pink-700 dark:text-pink-400">Ciclo Cada 15 Días</p>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                     Clasificador Quincenal ({props.info10y15Activo.quincenaLabel})
                   </h3>
                 </div>
-                <span className="text-xs font-mono-num text-slate-500">{props.tasks15d.length} reg.</span>
+                <span className="text-xs font-mono-num text-slate-500 dark:text-slate-400">{props.tasks15d.length} reg.</span>
               </div>
               <div className="flex gap-1.5">
                 <input
@@ -1030,7 +1033,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
                   + Clasif
                 </button>
               </div>
-              <div className="grid grid-cols-2 gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200">
+              <div className="grid grid-cols-2 gap-2 bg-slate-50 dark:bg-slate-800/70 p-3 rounded-xl border border-slate-200 dark:border-slate-700">
                 <input
                   aria-label="Tarea para ciclo de 15 días"
                   className={`${INP} col-span-2`}
@@ -1086,17 +1089,17 @@ export function BotMatrixView(props: BotMatrixViewProps) {
                 {props.tasks15d.map((t) => (
                   <div
                     key={t.id}
-                    className="bg-white border border-slate-200 rounded-lg p-2 flex items-center justify-between gap-2 text-xs"
+                    className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 rounded-lg p-2 flex items-center justify-between gap-2 text-xs"
                   >
-                    <label className="flex items-center gap-2 font-semibold flex-1">
+                    <label data-spy-sensitive="true" className="flex items-center gap-2 font-semibold flex-1">
                       <input
                         type="checkbox"
                         checked={!!t.hecha}
                         onChange={() => props.onToggleRangeDone('15d', t.id)}
                       />
-                      <span className={t.hecha ? 'line-through text-slate-400' : 'text-slate-800'}>
+                      <span className={t.hecha ? 'line-through text-slate-400' : 'text-slate-800 dark:text-slate-100'}>
                         [{t.clasificacion}] {t.titulo}{' '}
-                        <span className="text-[11px] text-slate-500">
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
                           ({t.fechaInicio ? `${t.fechaInicio} → ${t.fechaFin}` : t.canon})
                         </span>
                       </span>
@@ -1105,7 +1108,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
                       <button
                         type="button"
                         onClick={() => props.onAssignRangeToday(t, '15d')}
-                        className="bg-indigo-50 text-indigo-700 font-semibold text-[11px] px-2 py-1 rounded cursor-pointer"
+                        className="bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-semibold text-[11px] px-2 py-1 rounded cursor-pointer"
                       >
                         Hoy
                       </button>
@@ -1120,7 +1123,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
                         type="button"
                         aria-label={`Eliminar ${t.titulo}`}
                         onClick={() => props.onDeleteRange('15d', t.id)}
-                        className="text-rose-600 font-bold px-1 cursor-pointer"
+                        className="text-rose-600 dark:text-rose-400 font-bold px-1 cursor-pointer"
                       >
                         ✕
                       </button>
@@ -1149,15 +1152,15 @@ export function BotMatrixView(props: BotMatrixViewProps) {
                       <p className="text-xs font-semibold" style={{ color: sp.color }}>
                         Espacio Cada {sp.dias} Días
                       </p>
-                      <h3 className="text-sm font-bold text-slate-900">{sp.nombre}</h3>
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">{sp.nombre}</h3>
                     </div>
                     <div className="flex items-center gap-2">
-                      <span className="text-xs font-mono-num text-slate-500">{itemsSp.length} reg.</span>
+                      <span className="text-xs font-mono-num text-slate-500 dark:text-slate-400">{itemsSp.length} reg.</span>
                       <button
                         type="button"
                         aria-label={`Eliminar caja ${sp.nombre}`}
                         onClick={() => props.onRemoveCustomSpace(sp.id)}
-                        className="text-rose-600 font-bold text-xs px-1 cursor-pointer"
+                        className="text-rose-600 dark:text-rose-400 font-bold text-xs px-1 cursor-pointer"
                       >
                         ✕
                       </button>
@@ -1182,7 +1185,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
                       + Clasif
                     </button>
                   </div>
-                  <div className="grid grid-cols-2 gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200">
+                  <div className="grid grid-cols-2 gap-2 bg-slate-50 dark:bg-slate-800/70 p-3 rounded-xl border border-slate-200 dark:border-slate-700">
                     <input
                       className={`${INP} col-span-2`}
                       placeholder={`Tarea cada ${sp.dias} días...`}
@@ -1238,15 +1241,15 @@ export function BotMatrixView(props: BotMatrixViewProps) {
                     {itemsSp.map((t) => (
                       <div
                         key={t.id}
-                        className="bg-white border border-slate-200 rounded-lg p-2 flex items-center justify-between gap-2 text-xs"
+                        className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 rounded-lg p-2 flex items-center justify-between gap-2 text-xs"
                       >
-                        <label className="flex items-center gap-2 font-semibold flex-1">
+                        <label data-spy-sensitive="true" className="flex items-center gap-2 font-semibold flex-1">
                           <input
                             type="checkbox"
                             checked={!!t.hecha}
                             onChange={() => props.onToggleRangeDone('custom', t.id)}
                           />
-                          <span className={t.hecha ? 'line-through text-slate-400' : 'text-slate-800'}>
+                          <span className={t.hecha ? 'line-through text-slate-400' : 'text-slate-800 dark:text-slate-100'}>
                             [{t.clasificacion}] {t.titulo}
                           </span>
                         </label>
@@ -1254,7 +1257,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
                           <button
                             type="button"
                             onClick={() => props.onAssignRangeToday(t, `${sp.dias}d`)}
-                            className="bg-indigo-50 text-indigo-700 font-semibold text-[11px] px-2 py-1 rounded cursor-pointer"
+                            className="bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-semibold text-[11px] px-2 py-1 rounded cursor-pointer"
                           >
                             Hoy
                           </button>
@@ -1262,7 +1265,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
                             type="button"
                             aria-label={`Eliminar ${t.titulo}`}
                             onClick={() => props.onDeleteRange('custom', t.id)}
-                            className="text-rose-600 font-bold px-1 cursor-pointer"
+                            className="text-rose-600 dark:text-rose-400 font-bold px-1 cursor-pointer"
                           >
                             ✕
                           </button>
@@ -1280,7 +1283,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
       {activeTab === 'fechas' && (
         <div className="space-y-4">
           <div className={`${CARD} space-y-3`}>
-            <h3 className="text-xs font-bold text-slate-700">
+            <h3 className="text-xs font-bold text-slate-700 dark:text-slate-200">
               Días Festivos, Cumpleaños y Reglas de Calendario
             </h3>
             <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
@@ -1397,9 +1400,9 @@ export function BotMatrixView(props: BotMatrixViewProps) {
                     onChange={() => props.onToggleCalendarMarker(m.id)}
                   />
                   <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: m.color }} />
-                  <div>
-                    <div className="text-xs font-bold text-slate-800">{m.titulo}</div>
-                    <div className="text-[11px] text-slate-500">
+                  <div data-spy-sensitive="true">
+                    <div className="text-xs font-bold text-slate-800 dark:text-slate-100">{m.titulo}</div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
                       {m.tipo === 'diaMes' && `Cada mes el día ${m.diaNumero}`}
                       {m.tipo === 'diaSemanaNumero' && `Cada ${m.diaNombre} ${m.diaNumero}`}
                       {m.tipo === 'festivo' && `Festivo anual: ${m.diaNumero} de ${MESES[m.mes || 0]}`}
@@ -1412,7 +1415,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
                   type="button"
                   aria-label={`Eliminar regla ${m.titulo}`}
                   onClick={() => props.onDeleteCalendarMarker(m.id)}
-                  className="text-rose-600 text-xs font-bold px-1.5 cursor-pointer"
+                  className="text-rose-600 dark:text-rose-400 text-xs font-bold px-1.5 cursor-pointer"
                 >
                   ✕
                 </button>
@@ -1424,7 +1427,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
 
       {activeTab === 'analitica' && (
         <div className="space-y-4">
-          <h2 className="text-base font-bold text-slate-900">
+          <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
             {props.matrixAnalysis.periodLabel} vs. {props.matrixAnalysis.prevPeriodLabel}
           </h2>
           <AnalyticsChartsPanel analysisData={props.matrixAnalysis} categorias={props.categorias} />

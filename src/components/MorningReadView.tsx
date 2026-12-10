@@ -64,11 +64,11 @@ export function MorningReadView({
         <p className="text-xs font-semibold text-cyan-300">
           Brújula del Día · {fechaDiaActivo.etiquetaCompleta}
         </p>
-        <p className="text-sm font-bold text-white">
+        <p data-spy-sensitive="true" className="text-sm font-bold text-white">
           Enfoque{enfoqueVigente ? ` (${enfoqueVigente[0]})` : ''}:{' '}
           {enfoqueVigente ? enfoqueVigente[1] : 'sin definir'}
         </p>
-        <p className="text-xs text-slate-300">
+        <p data-spy-sensitive="true" className="text-xs text-slate-300">
           Tema: {clusterHoy.tema || 'sin definir'} · Logro: {clusterHoy.logro || 'sin definir'}
         </p>
         {rangosDiaActivo.length > 0 && (
@@ -76,6 +76,7 @@ export function MorningReadView({
             {rangosDiaActivo.map((r) => (
               <span
                 key={r.id}
+                data-spy-sensitive="true"
                 className="font-semibold px-2.5 py-0.5 rounded-md text-white"
                 style={{ backgroundColor: r.color }}
               >
@@ -132,7 +133,7 @@ export function MorningReadView({
                 <span className="font-mono-num font-bold text-sm w-12 shrink-0">
                   {String(h).padStart(2, '0')}:00
                 </span>
-                <span className="text-sm font-semibold truncate">
+                <span data-spy-sensitive="true" className="text-sm font-semibold truncate">
                   {cat.emoji} {c.actividad || 'Bloque libre'}
                 </span>
               </button>
@@ -165,7 +166,7 @@ export function MorningReadView({
                 >
                   {ok ? 'X' : ''}
                 </span>
-                <span className="truncate">{o.nombre}</span>
+                <span data-spy-sensitive="true" className="truncate">{o.nombre}</span>
               </button>
             );
           })}

@@ -169,8 +169,20 @@ import {
   type SopTemplateHourRule,
 } from './utils/sopTemplate';
 
+import {
+  applyAntiSpyToDocument,
+  loadAntiSpySettings,
+  saveAntiSpySettings,
+  type AntiSpySettings,
+} from './utils/antiSpy';
+
 import { AgendaAiModal } from './components/AgendaAiModal';
 import { AiSettingsModal, type AiSettingsInitialTab } from './components/AiSettingsModal';
+import {
+  AntiSpyHeaderControl,
+  CamouflageScreen,
+  ReadingSpotlightOverlay,
+} from './components/AntiSpyControls';
 import { AuthGate, AuthLoadingScreen } from './components/AuthGate';
 import { BotMatrixView } from './components/BotMatrixView';
 import { DiaryView } from './components/DiaryView';
@@ -345,6 +357,45 @@ export default function App() {
   const paintTargetRef = useRef<'Cumplido' | 'Pendiente'>('Cumplido');
   const agendaNavScrollRef = useRef<HTMLDivElement | null>(null);
   const [layoutMode, setLayoutMode] = useState<'auto' | 'pc' | 'mobile'>('auto');
+  const [antiSpy, setAntiSpy] = useState<AntiSpySettings>(() => loadAntiSpySettings());
+  const [camouflageActive, setCamouflageActive] = useState(false);
+
+  const updateAntiSpy = useCallback((patch: Partial<AntiSpySettings>) => {
+    setAntiSpy((prev) => {
+      const next = { ...prev, ...patch };
+      saveAntiSpySettings(next);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    applyAntiSpyToDocument(antiSpy, camouflageActive);
+  }, [antiSpy, camouflageActive]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        setCamouflageActive((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  useEffect(() => {
+    if (!antiSpy.enabled || !antiSpy.autoCamouflageOnBlur) return;
+    const onHide = () => {
+      if (document.hidden) setCamouflageActive(true);
+    };
+    const onWindowBlur = () => setCamouflageActive(true);
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('blur', onWindowBlur);
+    return () => {
+      document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('blur', onWindowBlur);
+    };
+  }, [antiSpy.enabled, antiSpy.autoCamouflageOnBlur]);
 
   // Firebase Auth + Perfil único en la nube por cuenta de Google
   const [authReady, setAuthReady] = useState(false);
@@ -2008,7 +2059,7 @@ export default function App() {
       <button
         type="button"
         onClick={() => setShowSopTemplateModal(true)}
-        className="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-semibold text-xs px-3 py-1.5 rounded-lg flex items-center gap-1 whitespace-nowrap cursor-pointer"
+        className="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 dark:text-indigo-300 dark:border-indigo-800/70 font-semibold text-xs px-3 py-1.5 rounded-lg flex items-center gap-1 whitespace-nowrap cursor-pointer"
       >
         <Zap className="w-3.5 h-3.5" aria-hidden="true" />
         <span>Plantilla S.O.P.</span>
@@ -2029,7 +2080,7 @@ export default function App() {
         }}
         title="Configuración IA (Modo Proxy / Directo, modelo y cuentas con permiso)"
         aria-label="Configuración IA"
-        className="bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 font-semibold text-xs p-1.5 rounded-lg inline-flex items-center justify-center cursor-pointer"
+        className="bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 dark:border-slate-700 font-semibold text-xs p-1.5 rounded-lg inline-flex items-center justify-center cursor-pointer"
       >
         <Settings className="w-3.5 h-3.5" aria-hidden="true" />
       </button>
@@ -2042,7 +2093,7 @@ export default function App() {
     const dpHoy = getDiarioProyectoDeDia(uiState.selectedDia);
     return (
       <div className="bg-slate-900 text-white rounded-2xl p-4 border border-slate-800 flex flex-wrap items-center justify-between gap-3">
-        <div className="space-y-1">
+        <div className="space-y-1" data-spy-sensitive="true">
           <div className="text-xs text-slate-300 flex flex-wrap items-center gap-2">
             <span className="font-semibold text-cyan-300">
               Semana {uiState.selectedWeekNum}
@@ -2081,15 +2132,15 @@ export default function App() {
   };
 
   const renderBarraVistasAgenda = () => (
-    <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1.5 rounded-xl border border-slate-200">
+    <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 dark:bg-slate-800/80 p-1.5 rounded-xl border border-slate-200 dark:border-slate-700">
       <button
         type="button"
         onClick={() => sincronizarConHoy(true, true)}
-        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-white whitespace-nowrap cursor-pointer"
+        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 dark:bg-slate-950 hover:bg-slate-800 text-white whitespace-nowrap cursor-pointer"
       >
         Ir a hoy
       </button>
-      <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 px-2 cursor-pointer">
+      <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 px-2 cursor-pointer">
         <input
           type="checkbox"
           checked={uiState.autoSyncHoy}
@@ -2112,7 +2163,7 @@ export default function App() {
           className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
             uiState.agendaViewMode === id
               ? 'bg-indigo-600 text-white shadow-sm'
-              : 'bg-white text-slate-700 hover:bg-slate-50 border border-slate-200/80'
+              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200/80 dark:border-slate-700'
           }`}
         >
           {label}
@@ -2139,7 +2190,7 @@ export default function App() {
               : activeBrushTool.kind === 'eraser'
                 ? 'bg-rose-600 text-white border-rose-700 shadow-xs'
                 : 'bg-indigo-600 text-white border-indigo-700 shadow-xs'
-            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
         }`}
       >
         <Paintbrush className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -2159,7 +2210,7 @@ export default function App() {
           setSundayStep(1);
           setShowSundayWizard(true);
         }}
-        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 whitespace-nowrap cursor-pointer"
+        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900/60 text-amber-900 dark:text-amber-200 border border-amber-200 dark:border-amber-800/70 whitespace-nowrap cursor-pointer"
       >
         Planificar Semana
       </button>
@@ -2171,16 +2222,18 @@ export default function App() {
       Object.values(matrixAnalysis.doneByCat).reduce((a, b) => a + b, 0) / 60;
     return (
       <div
-        className={`bg-white rounded-2xl border p-4 space-y-3 transition-colors ${
-          planBrushActive ? 'border-indigo-400 ring-2 ring-indigo-100' : 'border-slate-200'
+        className={`bg-white dark:bg-slate-900 rounded-2xl border p-4 space-y-3 transition-colors ${
+          planBrushActive
+            ? 'border-indigo-400 ring-2 ring-indigo-100 dark:ring-indigo-900/50'
+            : 'border-slate-200 dark:border-slate-800'
         }`}
       >
         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
-          <h2 className="text-xs font-bold text-slate-700 whitespace-nowrap flex items-center gap-1.5">
-            {planBrushActive && <Paintbrush className="w-3.5 h-3.5 text-indigo-600" aria-hidden="true" />}
+          <h2 className="text-xs font-bold text-slate-700 dark:text-slate-200 whitespace-nowrap flex items-center gap-1.5">
+            {planBrushActive && <Paintbrush className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />}
             <span>Progreso Sem {uiState.selectedWeekNum}</span>
           </h2>
-          <span className="text-[11px] font-mono-num font-bold text-indigo-600 whitespace-nowrap">
+          <span className="text-[11px] font-mono-num font-bold text-indigo-600 dark:text-indigo-400 whitespace-nowrap">
             {matrixAnalysis.totalCurrentHours.toFixed(0)}/168h · ✓ {doneTotalHours.toFixed(0)}h
           </span>
         </div>
@@ -2273,33 +2326,33 @@ export default function App() {
                   title={`Usar ${cat.shortLabel} como pincel para pintar horas en el calendario`}
                   className={`w-full text-left p-2 rounded-xl border transition-all cursor-pointer ${
                     isSelectedBrush
-                      ? 'bg-indigo-50/90 border-indigo-500 ring-2 ring-indigo-200/80 shadow-xs'
-                      : 'bg-slate-50 border-slate-200/70 hover:border-indigo-300 hover:bg-white'
+                      ? 'bg-indigo-50/90 dark:bg-indigo-950/60 border-indigo-500 ring-2 ring-indigo-200/80 dark:ring-indigo-900 shadow-xs'
+                      : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200/70 dark:border-slate-700/70 hover:border-indigo-300 dark:hover:border-indigo-500/60 hover:bg-white dark:hover:bg-slate-800'
                   }`}
                 >
                   <div className="flex justify-between items-center text-[11px] mb-1 gap-1">
-                    <span className="font-semibold text-slate-700 truncate">
+                    <span className="font-semibold text-slate-700 dark:text-slate-200 truncate">
                       {cat.emoji} {cat.shortLabel}
                     </span>
-                    <span className="font-mono-num font-semibold text-slate-600 shrink-0">
+                    <span className="font-mono-num font-semibold text-slate-600 dark:text-slate-400 shrink-0">
                       {isSelectedBrush ? 'Pincel · ' : ''}
                       {totalH.toFixed(1)}h/{cat.meta}h
                     </span>
                   </div>
-                  <div className="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden">
+                  <div className="w-full bg-slate-200 dark:bg-slate-700 h-1.5 rounded-full overflow-hidden">
                     <div
                       className="h-full rounded-full transition-all"
                       style={{ width: `${pct}%`, backgroundColor: cat.color }}
                     />
                   </div>
                   <div className="flex items-center gap-1.5 mt-1">
-                    <div className="flex-1 bg-slate-200 h-1 rounded-full overflow-hidden">
+                    <div className="flex-1 bg-slate-200 dark:bg-slate-700 h-1 rounded-full overflow-hidden">
                       <div
                         className="h-full rounded-full bg-emerald-500 transition-all"
                         style={{ width: `${donePct}%` }}
                       />
                     </div>
-                    <span className="text-[10px] font-mono-num text-emerald-700 font-semibold">
+                    <span className="text-[10px] font-mono-num text-emerald-700 dark:text-emerald-400 font-semibold">
                       {(doneMin / 60).toFixed(1)}h
                     </span>
                   </div>
@@ -2938,7 +2991,7 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen w-full bg-slate-50 text-slate-900">
+    <div className="min-h-screen w-full bg-slate-50 dark:bg-[#090e1a] text-slate-900 dark:text-slate-100 transition-colors">
       {/* Barra de Noticias */}
       <div className="sticky top-0 z-50">
         <NewsTicker
@@ -2987,24 +3040,24 @@ export default function App() {
               : 'hidden md:block pb-20'
         }
       >
-        <header className="bg-white/95 backdrop-blur-xs border-b border-slate-200 px-3 lg:px-4 py-2.5 flex items-center justify-between gap-2 lg:gap-3">
+        <header className="relative z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xs border-b border-slate-200 dark:border-slate-800 px-3 lg:px-4 py-2.5 flex items-center justify-between gap-2 lg:gap-3 transition-colors">
           <a
             href="#agenda"
             onClick={(e) => {
               e.preventDefault();
               updateUi({ mainTab: 'agenda', navSubView: 'semana' });
             }}
-            className="inline-flex items-center gap-2 text-slate-950 whitespace-nowrap shrink-0 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded-lg"
+            className="inline-flex items-center gap-2 text-slate-950 dark:text-slate-100 whitespace-nowrap shrink-0 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded-lg"
           >
             <InteractiveCompass size={32} className="shadow-xs rounded-[9px]" />
-            <span className="font-brand-italic text-lg lg:text-xl 2xl:text-2xl leading-tight font-bold tracking-normal text-slate-900 group-hover:text-indigo-700 transition-colors">
+            <span className="font-brand-italic text-lg lg:text-xl 2xl:text-2xl leading-tight font-bold tracking-normal text-slate-900 dark:text-slate-100 group-hover:text-indigo-700 dark:group-hover:text-indigo-300 transition-colors">
               Sistema Operativo Planificador
             </span>
           </a>
 
           <nav
             aria-label="Navegación principal"
-            className="flex items-center gap-0.5 bg-slate-100/90 border border-slate-200/80 p-1 rounded-xl text-xs 2xl:text-sm font-semibold"
+            className="flex items-center gap-0.5 bg-slate-100/90 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 p-1 rounded-xl text-xs 2xl:text-sm font-semibold"
           >
             {(
               [
@@ -3023,12 +3076,12 @@ export default function App() {
                   onClick={() => updateUi({ mainTab: tabId })}
                   className={`whitespace-nowrap shrink-0 px-2 lg:px-2.5 2xl:px-3 py-1.5 rounded-lg inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer ${
                     active
-                      ? 'bg-white text-indigo-700 shadow-xs ring-1 ring-slate-900/5'
-                      : 'text-slate-600 hover:text-slate-950 hover:bg-white/60'
+                      ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-xs ring-1 ring-slate-900/5 dark:ring-white/10'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-slate-100 hover:bg-white/60 dark:hover:bg-slate-700/50'
                   }`}
                 >
                   <Icon
-                    className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-indigo-600' : 'text-slate-400'}`}
+                    className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-400 dark:text-slate-500'}`}
                     aria-hidden="true"
                   />
                   <span>{label}</span>
@@ -3039,7 +3092,7 @@ export default function App() {
 
           <div className="shrink-0 flex items-center gap-1.5">
             {/* Botón de guardado rápido + contador discreto de escritos diarios restantes */}
-            <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50/90 overflow-hidden">
+            <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/90 dark:bg-slate-800/80 overflow-hidden">
               <button
                 type="button"
                 disabled={isSavingNow}
@@ -3052,10 +3105,10 @@ export default function App() {
                 aria-label="Guardar cambios"
                 className={`relative px-2 py-1.5 text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-60 ${
                   justSaved
-                    ? 'bg-emerald-50 text-emerald-700'
+                    ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
                     : hasUnsavedChanges
-                      ? 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
-                      : 'text-slate-700 hover:bg-white'
+                      ? 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/70'
+                      : 'text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700/70'
                 }`}
               >
                 {isSavingNow ? (
@@ -3089,12 +3142,12 @@ export default function App() {
                         } · Reinicia medianoche Pacífico`
                   }
                   aria-label={`Escritos diarios restantes estimados: ${writeQuota.remainingUnits}`}
-                  className={`border-l border-slate-200 px-2 py-1.5 text-[11px] font-mono-num font-semibold inline-flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
+                  className={`border-l border-slate-200 dark:border-slate-700 px-2 py-1.5 text-[11px] font-mono-num font-semibold inline-flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
                     writeQuota.quotaExhausted
-                      ? 'bg-rose-50 text-rose-700 hover:bg-rose-100'
+                      ? 'bg-rose-50 text-rose-700 hover:bg-rose-100 dark:bg-rose-950/60 dark:text-rose-300 dark:hover:bg-rose-900/60'
                       : writeQuota.remainingUnits < 6000
-                        ? 'bg-amber-50 text-amber-800 hover:bg-amber-100'
-                        : 'text-slate-500 hover:text-slate-800 hover:bg-white'
+                        ? 'bg-amber-50 text-amber-800 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-900/60'
+                        : 'text-slate-500 hover:text-slate-800 hover:bg-white dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-700/70'
                   }`}
                 >
                   <Database className="w-3 h-3 shrink-0 opacity-75" aria-hidden="true" />
@@ -3113,7 +3166,7 @@ export default function App() {
                   type="button"
                   onClick={() => updateUi({ mainTab: 'herramientas', toolsSubTab: 'respaldo' })}
                   title={`${cloudProfile?.displayName || cloudUser.displayName || cloudUser.email} · ${cloudSyncStatus}`}
-                  className="border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-semibold pl-1.5 pr-2 py-1 rounded-lg whitespace-nowrap flex items-center gap-1.5 cursor-pointer"
+                  className="border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-900 dark:text-emerald-200 text-xs font-semibold pl-1.5 pr-2 py-1 rounded-lg whitespace-nowrap flex items-center gap-1.5 cursor-pointer"
                 >
                   {cloudUser.photoURL ? (
                     <img
@@ -3139,18 +3192,23 @@ export default function App() {
                   disabled={cloudAuthBusy}
                   onClick={() => handleGoogleSignIn()}
                   title="Conectar Perfil Google"
-                  className="border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-semibold px-2 py-1.5 rounded-lg whitespace-nowrap flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  className="border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-indigo-800 dark:text-indigo-200 text-xs font-semibold px-2 py-1.5 rounded-lg whitespace-nowrap flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
                   <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
                   <span className="hidden 2xl:inline">{cloudAuthBusy ? 'Conectando…' : 'Perfil Google'}</span>
                 </button>
               ))}
+            <AntiSpyHeaderControl
+              settings={antiSpy}
+              onUpdate={updateAntiSpy}
+              onActivateCamouflage={() => setCamouflageActive(true)}
+            />
             <button
               type="button"
               onClick={() => setLayoutMode('mobile')}
               title="Cambiar a vista móvil"
               aria-label="Cambiar a vista móvil"
-              className="border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold px-2 py-1.5 rounded-lg whitespace-nowrap flex items-center gap-1.5 cursor-pointer"
+              className="border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold px-2 py-1.5 rounded-lg whitespace-nowrap flex items-center gap-1.5 cursor-pointer"
             >
               <Smartphone className="w-3.5 h-3.5" aria-hidden="true" />
               <span className="hidden 2xl:inline">Móvil</span>
@@ -3159,7 +3217,7 @@ export default function App() {
               type="button"
               onClick={() => setShowRadarPanel((prev) => !prev)}
               title="Abrir Radar de Vacíos"
-              className="bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold px-2.5 2xl:px-3.5 py-1.5 rounded-lg whitespace-nowrap flex items-center gap-1.5 cursor-pointer"
+              className="bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 border border-transparent dark:border-slate-700 text-white text-xs font-semibold px-2.5 2xl:px-3.5 py-1.5 rounded-lg whitespace-nowrap flex items-center gap-1.5 cursor-pointer"
             >
               <Radar className="w-3.5 h-3.5" aria-hidden="true" />
               <span className="hidden 2xl:inline">Radar de Vacíos</span>
@@ -3210,29 +3268,29 @@ export default function App() {
                 },
               ];
               return (
-                <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2.5">
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-2.5">
                   <div className="flex items-center justify-between">
-                    <h2 className="text-xs font-bold text-slate-700">Clúster de Habilidad</h2>
+                    <h2 className="text-xs font-bold text-slate-700 dark:text-slate-200">Clúster de Habilidad</h2>
                     <button
                       type="button"
                       onClick={() => {
                         setClusterTargetIso(fechaDiaActivo.isoDate);
                         updateUi({ mainTab: 'botmatrix', botMatrixTab: 'diarioCfg' });
                       }}
-                      className="text-xs font-semibold text-indigo-600 hover:underline cursor-pointer"
+                      className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
                     >
                       Abrir
                     </button>
                   </div>
                   {clusterRows.map((row) => (
-                    <div key={row.key} className="bg-slate-50 border border-slate-200/80 rounded-xl p-2.5 space-y-1">
-                      <div className="flex justify-between items-center text-xs font-semibold text-slate-800">
+                    <div key={row.key} className="bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/70 rounded-xl p-2.5 space-y-1">
+                      <div className="flex justify-between items-center text-xs font-semibold text-slate-800 dark:text-slate-200">
                         <span>{row.label}</span>
-                        <span className={`font-mono-num ${row.completo ? 'text-emerald-700' : 'text-purple-700'}`}>
+                        <span className={`font-mono-num ${row.completo ? 'text-emerald-700 dark:text-emerald-400' : 'text-purple-700 dark:text-purple-400'}`}>
                           {row.llenos}/{row.total}
                         </span>
                       </div>
-                      <div className="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden">
+                      <div className="w-full bg-slate-200 dark:bg-slate-700 h-1.5 rounded-full overflow-hidden">
                         <div
                           className={`h-full rounded-full ${row.completo ? 'bg-emerald-600' : 'bg-purple-600'}`}
                           style={{ width: `${(row.llenos / row.total) * 100}%` }}
@@ -3244,17 +3302,17 @@ export default function App() {
               );
             })()}
 
-            <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2">
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-2">
               <div className="flex items-center justify-between">
-                <h2 className="text-xs font-bold text-slate-700">
+                <h2 className="text-xs font-bold text-slate-700 dark:text-slate-200">
                   Mañana ({datosManana.info.etiquetaCorta})
                 </h2>
-                <span className="text-xs font-mono-num font-semibold text-slate-600">
+                <span className="text-xs font-mono-num font-semibold text-slate-600 dark:text-slate-400">
                   {datosManana.horasVacias.length}h libres
                 </span>
               </div>
               {datosManana.horasVacias.length === 0 ? (
-                <p className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl p-2.5">
+                <p className="text-xs text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/60 rounded-xl p-2.5">
                   Día siguiente 100% asignado.
                 </p>
               ) : (
@@ -3270,7 +3328,7 @@ export default function App() {
                           navSubView: 'hora',
                         })
                       }
-                      className="px-2 py-1 rounded-md bg-rose-50 hover:bg-rose-600 hover:text-white text-rose-800 border border-rose-200 text-[11px] font-mono-num font-semibold transition-colors cursor-pointer"
+                      className="px-2 py-1 rounded-md bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-600 hover:text-white text-rose-800 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60 text-[11px] font-mono-num font-semibold transition-colors cursor-pointer"
                     >
                       {String(h).padStart(2, '0')}:00
                     </button>
@@ -3281,17 +3339,17 @@ export default function App() {
           </aside>
 
           {/* Workspace Principal */}
-          <section className="bg-white border border-slate-200 rounded-2xl p-5 min-w-0 overflow-hidden">
+          <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 min-w-0 overflow-hidden transition-colors">
             {uiState.mainTab === 'agenda' ? (
               <div className="flex flex-col gap-4 animate-fade-in">
-                <div className="w-full max-w-full min-w-0 flex items-center gap-1.5 pb-2 border-b border-slate-100">
+                <div className="w-full max-w-full min-w-0 flex items-center gap-1.5 pb-2 border-b border-slate-100 dark:border-slate-800">
                   <button
                     type="button"
                     aria-label="Desplazar barra hacia la izquierda"
                     onClick={() =>
                       agendaNavScrollRef.current?.scrollBy({ left: -240, behavior: 'smooth' })
                     }
-                    className="shrink-0 w-7 h-7 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 flex items-center justify-center cursor-pointer"
+                    className="shrink-0 w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white flex items-center justify-center cursor-pointer"
                   >
                     <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
@@ -3299,7 +3357,7 @@ export default function App() {
                     ref={agendaNavScrollRef}
                     className="flex-1 min-w-0 overflow-x-auto sop-hscroll flex flex-nowrap items-center justify-between gap-3 pb-1.5"
                   >
-                    <span className="text-xs font-semibold text-slate-500 whitespace-nowrap shrink-0">
+                    <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
                       Ciclo {cicloConfig.anioBase}–{cicloConfig.anioBase + 15}
                     </span>
                     {renderNavegador(true)}
@@ -3310,7 +3368,7 @@ export default function App() {
                     onClick={() =>
                       agendaNavScrollRef.current?.scrollBy({ left: 240, behavior: 'smooth' })
                     }
-                    className="shrink-0 w-7 h-7 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 flex items-center justify-center cursor-pointer"
+                    className="shrink-0 w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white flex items-center justify-center cursor-pointer"
                   >
                     <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
@@ -3378,14 +3436,14 @@ export default function App() {
                     onToggleObjetivoFranklin={toggleObjetivoFranklin}
                   />
                 ) : (
-                  <div className="w-full overflow-x-auto rounded-xl border border-slate-200">
+                  <div className="w-full overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
                     <table
                       className={`w-full min-w-[760px] table-fixed text-left excel-table text-xs ${
                         planBrushActive ? 'select-none' : ''
                       }`}
                     >
                       <thead>
-                        <tr className="bg-slate-100 text-slate-700 font-bold">
+                        <tr className="bg-slate-100 dark:bg-slate-800/90 text-slate-700 dark:text-slate-200 font-bold">
                           <th className="p-1.5 w-[74px] text-center align-top">
                             <div>Hora</div>
                             <button
@@ -3409,16 +3467,19 @@ export default function App() {
                                     updateUi({ selectedDia: d });
                                     setMiniInformeDia(d);
                                   }}
-                                  className="font-bold text-[11px] text-slate-800 hover:text-indigo-600 inline-flex items-center gap-0.5 cursor-pointer max-w-full"
+                                  className="font-bold text-[11px] text-slate-800 dark:text-slate-100 hover:text-indigo-600 dark:hover:text-indigo-300 inline-flex items-center gap-0.5 cursor-pointer max-w-full"
                                 >
                                   <span className="truncate">{fInfo.etiquetaCorta}</span>
                                   <Info className="w-3 h-3 text-indigo-500 shrink-0" aria-hidden="true" />
                                 </button>
-                                <div className="text-[10px] font-medium text-slate-500 mt-0.5 truncate mx-auto">
+                                <div
+                                  data-spy-sensitive="true"
+                                  className="text-[10px] font-medium text-slate-500 dark:text-slate-400 mt-0.5 truncate mx-auto"
+                                >
                                   {getDiarioProyectoDeDia(d).diario} · {stCl.dailyLlenos}/{stCl.dailyTotal}
                                 </div>
                                 {(mks.length > 0 || rgsDia.length > 0) && (
-                                  <div className="flex flex-col items-center gap-1 mt-1">
+                                  <div data-spy-sensitive="true" className="flex flex-col items-center gap-1 mt-1">
                                     {mks.map((m) => (
                                       <span
                                         key={m.id}
@@ -3449,10 +3510,10 @@ export default function App() {
                           })}
                         </tr>
                       </thead>
-                      <tbody className="bg-white">
+                      <tbody className="bg-white dark:bg-slate-900">
                         {HORAS.map((h) => (
-                          <tr key={h} className="hover:bg-slate-50/70">
-                            <td className="p-2 text-center font-mono-num font-bold text-slate-500 bg-slate-50">
+                          <tr key={h} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                            <td className="p-2 text-center font-mono-num font-bold text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-950/70">
                               {String(h).padStart(2, '0')}:00
                             </td>
                             {DIAS.map((d) => {
@@ -3484,10 +3545,14 @@ export default function App() {
                                       pintarCeldaConPincel(d, h);
                                     }
                                   }}
-                                  className={`p-1.5 align-top relative min-h-[54px] transition-colors ${
+                                  className={`p-1.5 align-top relative min-h-[54px] transition-colors bg-white dark:bg-slate-900 ${
                                     cell.estado === 'Cumplido' ? 'cell-cumplida-ring' : ''
                                   } ${planBrushActive ? 'cursor-crosshair hover:ring-2 hover:ring-inset hover:ring-indigo-400/70' : ''}`}
-                                  style={{ backgroundColor: isAss ? `${cat.color}14` : '#ffffff' }}
+                                  style={
+                                    isAss
+                                      ? { backgroundColor: `${cat.color}${antiSpy.enabled ? '22' : '14'}` }
+                                      : undefined
+                                  }
                                 >
                                   <button
                                     type="button"
@@ -3509,7 +3574,9 @@ export default function App() {
                                     </div>
                                     <div
                                       className={`text-[11px] mt-0.5 truncate ${
-                                        isAss ? 'text-slate-800 font-medium' : 'text-slate-400 italic'
+                                        isAss
+                                          ? 'text-slate-800 dark:text-slate-200 font-medium'
+                                          : 'text-slate-400 dark:text-slate-500 italic'
                                       }`}
                                     >
                                       {cell.actividad || 'Bloque libre'}
@@ -3527,7 +3594,7 @@ export default function App() {
                                     className={`absolute top-1.5 right-1.5 w-5 h-5 rounded text-[10px] font-bold leading-none cursor-pointer ${
                                       cell.estado === 'Cumplido'
                                         ? 'bg-emerald-600 text-white'
-                                        : 'bg-slate-100 text-slate-500 hover:bg-emerald-100'
+                                        : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:bg-emerald-100 dark:hover:bg-emerald-900/60'
                                     }`}
                                   >
                                     {cell.estado === 'Cumplido' ? 'X' : ''}
@@ -3553,22 +3620,28 @@ export default function App() {
       <div
         className={
           layoutMode === 'mobile'
-            ? 'block pb-24 min-h-screen bg-slate-50'
+            ? 'block pb-24 min-h-screen bg-slate-50 dark:bg-[#090e1a]'
             : layoutMode === 'pc'
               ? 'hidden'
-              : 'block md:hidden pb-24 min-h-screen bg-slate-50'
+              : 'block md:hidden pb-24 min-h-screen bg-slate-50 dark:bg-[#090e1a]'
         }
       >
         {/* Barra superior persistente en modo teléfono con botón siempre visible para volver a PC */}
-        <div className="sticky top-0 z-40 h-11 bg-white/95 backdrop-blur-xs border-b border-slate-200 px-3 flex items-center justify-between gap-2">
+        <div className="sticky top-0 z-40 h-11 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xs border-b border-slate-200 dark:border-slate-800 px-3 flex items-center justify-between gap-2">
           <div className="inline-flex items-center gap-2 min-w-0">
             <InteractiveCompass size={22} className="rounded-md" />
-            <span className="font-brand-italic text-xs font-bold text-slate-900 truncate">
+            <span className="font-brand-italic text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
               Sistema Operativo Planificador
             </span>
           </div>
           <div className="inline-flex items-center gap-1.5 shrink-0">
-            <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 overflow-hidden">
+            <AntiSpyHeaderControl
+              settings={antiSpy}
+              onUpdate={updateAntiSpy}
+              onActivateCamouflage={() => setCamouflageActive(true)}
+              compact
+            />
+            <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 overflow-hidden">
               <button
                 type="button"
                 disabled={isSavingNow}
@@ -3577,16 +3650,16 @@ export default function App() {
                 title="Guardar ahora"
                 className={`px-2 py-1 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
                   justSaved
-                    ? 'bg-emerald-50 text-emerald-700'
+                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
                     : hasUnsavedChanges
-                      ? 'bg-indigo-50 text-indigo-700'
-                      : 'text-slate-700'
+                      ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                      : 'text-slate-700 dark:text-slate-200'
                 }`}
               >
                 {isSavingNow ? (
                   <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
                 ) : justSaved ? (
-                  <Check className="w-3 h-3 text-emerald-600" aria-hidden="true" />
+                  <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
                 ) : (
                   <Save className="w-3 h-3" aria-hidden="true" />
                 )}
@@ -3599,8 +3672,10 @@ export default function App() {
                   type="button"
                   onClick={() => updateUi({ mainTab: 'herramientas', toolsSubTab: 'respaldo' })}
                   title={`Escritos estimados restantes hoy: ~${writeQuota.remainingUnits.toLocaleString('es-CO')} / ${writeQuota.dailyLimitUnits.toLocaleString('es-CO')} uds`}
-                  className={`border-l border-slate-200 px-1.5 py-1 text-[10px] font-mono-num font-semibold cursor-pointer ${
-                    writeQuota.quotaExhausted ? 'bg-rose-50 text-rose-700' : 'text-slate-500'
+                  className={`border-l border-slate-200 dark:border-slate-700 px-1.5 py-1 text-[10px] font-mono-num font-semibold cursor-pointer ${
+                    writeQuota.quotaExhausted
+                      ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                      : 'text-slate-500 dark:text-slate-400'
                   }`}
                 >
                   {writeQuota.quotaExhausted
@@ -3731,23 +3806,23 @@ export default function App() {
                           key={dia}
                           type="button"
                           onClick={() => updateUi({ selectedDia: dia, mobileDrill: 'blocks' })}
-                          className="w-full text-left bg-white rounded-2xl p-3.5 border border-slate-200 flex items-center justify-between cursor-pointer"
+                          className="w-full text-left bg-white dark:bg-slate-900 rounded-2xl p-3.5 border border-slate-200 dark:border-slate-800 flex items-center justify-between cursor-pointer"
                         >
                           <div className="flex items-center gap-3">
-                            <div className="w-11 h-11 rounded-xl bg-slate-50 border border-slate-200 flex flex-col items-center justify-center font-mono-num font-bold">
+                            <div className="w-11 h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex flex-col items-center justify-center font-mono-num font-bold text-slate-900 dark:text-slate-100">
                               <span className="text-sm">{fInfo.diaNumero}</span>
-                              <span className="text-[10px] text-slate-500">{fInfo.mesCorto}</span>
+                              <span className="text-[10px] text-slate-500 dark:text-slate-400">{fInfo.mesCorto}</span>
                             </div>
                             <div>
-                              <span className="text-sm font-bold text-slate-900 block">
+                              <span className="text-sm font-bold text-slate-900 dark:text-slate-100 block">
                                 {fInfo.diaNombre}
                               </span>
-                              <span className="text-xs text-slate-500">
+                              <span className="text-xs text-slate-500 dark:text-slate-400" data-spy-sensitive="true">
                                 {getDiarioProyectoDeDia(dia).diario} · {rgsDia.length} rango(s)
                               </span>
                             </div>
                           </div>
-                          <ArrowRight className="w-4 h-4 text-slate-400" aria-hidden="true" />
+                          <ArrowRight className="w-4 h-4 text-slate-400 dark:text-slate-500" aria-hidden="true" />
                         </button>
                       );
                     })}
@@ -3763,22 +3838,22 @@ export default function App() {
                     type="button"
                     aria-label="Volver a días"
                     onClick={() => updateUi({ mobileDrill: 'days' })}
-                    className="w-10 h-10 rounded-full bg-white border border-slate-200 flex items-center justify-center cursor-pointer"
+                    className="w-10 h-10 rounded-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center cursor-pointer"
                   >
                     <ArrowLeft className="w-4 h-4" />
                   </button>
-                  <h2 className="text-base font-bold text-slate-900">{fechaDiaActivo.etiquetaCompleta}</h2>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">{fechaDiaActivo.etiquetaCompleta}</h2>
                 </div>
                 {bloquesDia.map((b) => (
                   <button
                     key={b.id}
                     type="button"
                     onClick={() => updateUi({ selectedBlockId: b.id, mobileDrill: 'hours' })}
-                    className={`w-full text-left ${b.cardBg} ${b.cardBorder} border rounded-2xl p-4 flex items-center justify-between cursor-pointer`}
+                    className={`w-full text-left ${b.cardBg} ${b.cardBorder} dark:bg-slate-900 dark:border-slate-800 border rounded-2xl p-4 flex items-center justify-between cursor-pointer`}
                   >
                     <div>
-                      <h3 className={`text-base font-bold ${b.titleColor}`}>{b.nombre}</h3>
-                      <p className="text-xs text-slate-600">
+                      <h3 className={`text-base font-bold ${b.titleColor} dark:text-slate-100`}>{b.nombre}</h3>
+                      <p className="text-xs text-slate-600 dark:text-slate-400">
                         {formatearSubtituloBloque(b.horaInicio, b.horaFin)}
                       </p>
                     </div>
@@ -3797,18 +3872,18 @@ export default function App() {
 
             {uiState.mobileDrill === 'hours' && (
               <div className="space-y-3">
-                <div className="flex items-center justify-between pb-2 border-b border-slate-200">
+                <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800">
                   <button
                     type="button"
                     aria-label="Volver a bloques"
                     onClick={() => updateUi({ mobileDrill: 'blocks' })}
-                    className="w-10 h-10 rounded-full bg-white border border-slate-200 flex items-center justify-center cursor-pointer"
+                    className="w-10 h-10 rounded-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center cursor-pointer"
                   >
                     <ArrowLeft className="w-4 h-4" />
                   </button>
                   <div className="text-center">
-                    <h2 className="text-sm font-bold text-slate-900">{fechaDiaActivo.etiquetaCompleta}</h2>
-                    <p className="text-xs font-semibold text-indigo-600">{activeBlockObj.nombre}</p>
+                    <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">{fechaDiaActivo.etiquetaCompleta}</h2>
+                    <p className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">{activeBlockObj.nombre}</p>
                   </div>
                   <div className="w-10" />
                 </div>
@@ -3818,21 +3893,21 @@ export default function App() {
                   return (
                     <div
                       key={h}
-                      className="bg-white rounded-xl p-3 border border-slate-200 flex items-center justify-between gap-2"
+                      className="bg-white dark:bg-slate-900 rounded-xl p-3 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2"
                     >
                       <button
                         type="button"
                         onClick={() => updateUi({ selectedHora: h, mobileDrill: 'hourCommand' })}
                         className="flex items-center gap-3 flex-1 text-left cursor-pointer"
                       >
-                        <span className="text-base font-mono-num font-bold text-slate-800 w-10 border-r border-slate-200">
+                        <span className="text-base font-mono-num font-bold text-slate-800 dark:text-slate-200 w-10 border-r border-slate-200 dark:border-slate-700">
                           {String(h).padStart(2, '0')}
                         </span>
                         <div className="min-w-0">
                           <div className="text-xs font-semibold" style={{ color: catObj.color }}>
                             {catObj.emoji} {catObj.shortLabel}
                           </div>
-                          <div className="text-sm font-semibold text-slate-800 truncate">
+                          <div className="text-sm font-semibold text-slate-800 dark:text-slate-100 truncate" data-spy-sensitive="true">
                             {cell.actividad || 'Bloque libre'}
                           </div>
                         </div>
@@ -3845,7 +3920,7 @@ export default function App() {
                         className={`w-9 h-9 rounded-lg font-bold text-sm cursor-pointer ${
                           cell.estado === 'Cumplido'
                             ? 'bg-emerald-600 text-white'
-                            : 'bg-slate-100 text-slate-500'
+                            : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
                         }`}
                       >
                         {cell.estado === 'Cumplido' ? 'X' : ''}
@@ -3866,7 +3941,7 @@ export default function App() {
         {/* Navegación inferior móvil (accesible, altura compacta) */}
         <nav
           aria-label="Navegación móvil"
-          className="fixed bottom-0 inset-x-0 h-15 bg-white border-t border-slate-200 z-50 flex items-center justify-around px-2"
+          className="fixed bottom-0 inset-x-0 h-15 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 z-50 flex items-center justify-around px-2"
         >
           {(
             [
@@ -3884,7 +3959,9 @@ export default function App() {
                 updateUi(id === 'agenda' ? { mainTab: 'agenda', mobileDrill: 'days' } : { mainTab: id })
               }
               className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold px-3 py-1.5 cursor-pointer ${
-                uiState.mainTab === id ? 'text-indigo-700' : 'text-slate-500'
+                uiState.mainTab === id
+                  ? 'text-indigo-700 dark:text-indigo-400'
+                  : 'text-slate-500 dark:text-slate-400'
               }`}
             >
               <Icon className="w-4 h-4" aria-hidden="true" />
@@ -4245,6 +4322,13 @@ export default function App() {
           onClose={() => setShowAiSettingsModal(false)}
         />
       )}
+      <ReadingSpotlightOverlay
+        active={antiSpy.enabled && antiSpy.spotlight && !camouflageActive}
+      />
+      <CamouflageScreen
+        active={camouflageActive}
+        onExit={() => setCamouflageActive(false)}
+      />
     </div>
   );
 }
