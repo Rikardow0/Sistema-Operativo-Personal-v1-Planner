@@ -1058,3 +1058,60 @@ test('antiSpy defaults, document title masking, and safe storage fallback behave
   // Node environment without localStorage returns clean defaults
   assert.deepEqual(loadAntiSpySettings(), DEFAULT_ANTI_SPY_SETTINGS);
 });
+
+test('weekly 7x24 template configures days independently, copies any week of the month, and applies only to chosen target week', async () => {
+  const {
+    applyWeeklyTemplateToFechas,
+    extractWeeklyTemplateFromSchedule,
+    getDefaultSopWeeklyTemplate,
+    getNextWeekTarget,
+  } = await import('./sopTemplate');
+
+  const tpl = getDefaultSopWeeklyTemplate();
+  // Modify Monday 09:00 independently from Tuesday 09:00
+  tpl.Lunes[9] = {
+    hora: 9,
+    categoria: '⚡ Productividad',
+    actividad: 'Revisión Lunes exclusiva',
+    prioridad: 'Alta',
+    incluirDomingo: true,
+  };
+  tpl.Martes[9] = {
+    hora: 9,
+    categoria: '💼 Prácticas',
+    actividad: 'Práctica Martes exclusiva',
+    prioridad: 'Media',
+    incluirDomingo: true,
+  };
+  assert.notEqual(tpl.Lunes[9].actividad, tpl.Martes[9].actividad);
+
+  // Next week rolls cleanly across weeks and across year boundary
+  assert.deepEqual(getNextWeekTarget(2026, 11, 2), { year: 2026, monthIdx: 11, weekNum: 3 });
+  assert.deepEqual(getNextWeekTarget(2026, 11, 5), { year: 2027, monthIdx: 0, weekNum: 1 });
+
+  // Apply to target Week 3 without touching Week 2
+  const fechasSem2 = getFechasDeSemana(2026, 11, 2);
+  const fechasSem3 = getFechasDeSemana(2026, 11, 3);
+  const initialSchedules: SchedulesByDate = {
+    [fechasSem2.Lunes.isoDate]: {
+      9: {
+        ...crearCeldaHoraDefault(),
+        categoria: '🏃 Rutina Física',
+        actividad: 'Semana 2 intacta',
+      },
+    },
+  };
+
+  const applied = applyWeeklyTemplateToFechas(initialSchedules, fechasSem3, tpl, { onlyEmpty: false });
+  // Week 2 remains completely untouched
+  assert.equal(applied.nextSchedules[fechasSem2.Lunes.isoDate]?.[9]?.actividad, 'Semana 2 intacta');
+  // Week 3 receives independent Monday and Tuesday rules
+  assert.equal(applied.nextSchedules[fechasSem3.Lunes.isoDate]?.[9]?.actividad, 'Revisión Lunes exclusiva');
+  assert.equal(applied.nextSchedules[fechasSem3.Martes.isoDate]?.[9]?.actividad, 'Práctica Martes exclusiva');
+
+  // Extracting Week 3 back into a 7x24 template preserves per-day entries
+  const copiedFromSem3 = extractWeeklyTemplateFromSchedule(fechasSem3, applied.nextSchedules);
+  assert.equal(copiedFromSem3.Lunes[9].actividad, 'Revisión Lunes exclusiva');
+  assert.equal(copiedFromSem3.Martes[9].actividad, 'Práctica Martes exclusiva');
+});
+
