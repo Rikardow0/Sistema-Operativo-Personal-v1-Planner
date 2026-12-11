@@ -199,6 +199,56 @@ export function mapearDateObjACalendarioSOP(dateObj: Date, anioBase = 2026) {
   };
 }
 
+/**
+ * Compara la fecha activa con el día real de hoy para evitar mostrar días que ya pasaron
+ * en los indicadores de "Hoy", "Mañana", Clúster de Habilidad y Radar.
+ */
+export function resolverFechasNoPasadas(
+  selectedDate: Date,
+  referenceNow: Date = new Date(),
+  anioBase = 2026
+) {
+  const hoyRealDate = new Date(
+    referenceNow.getFullYear(),
+    referenceNow.getMonth(),
+    referenceNow.getDate()
+  );
+  const selectedMidnight = new Date(
+    selectedDate.getFullYear(),
+    selectedDate.getMonth(),
+    selectedDate.getDate()
+  );
+
+  const hoyRealIso = formatIsoDate(hoyRealDate);
+  const selectedIso = formatIsoDate(selectedMidnight);
+
+  const esDiaPasado = selectedIso < hoyRealIso;
+  const esFuturo = selectedIso > hoyRealIso;
+
+  const baseDate = esDiaPasado ? hoyRealDate : selectedMidnight;
+  const nextDate = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate() + 1);
+
+  const hoyRealInfo = mapearDateObjACalendarioSOP(hoyRealDate, anioBase);
+  const diaReferenciaInfo = mapearDateObjACalendarioSOP(baseDate, anioBase);
+  const diaSiguienteInfo = mapearDateObjACalendarioSOP(nextDate, anioBase);
+
+  return {
+    hoyRealDate,
+    hoyRealIso,
+    hoyRealInfo,
+    esDiaPasado,
+    esFuturo,
+    diaReferenciaInfo,
+    diaSiguienteInfo,
+    etiquetaDiaReferencia: esFuturo
+      ? `Día (${diaReferenciaInfo.etiquetaCorta})`
+      : `Hoy (${diaReferenciaInfo.etiquetaCorta})`,
+    etiquetaDiaSiguiente: esFuturo
+      ? `Día siguiente (${diaSiguienteInfo.etiquetaCorta})`
+      : `Mañana (${diaSiguienteInfo.etiquetaCorta})`,
+  };
+}
+
 export function crearCeldaHoraDefault(): CeldaHora {
   return {
     categoria: 'Sin Asignar',

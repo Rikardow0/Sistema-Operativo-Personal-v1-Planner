@@ -101,6 +101,7 @@ import {
   mapearDateObjACalendarioSOP,
   obtenerHorasVaciasDeFecha,
   parseIsoDate,
+  resolverFechasNoPasadas,
   sumarDiasAFechaIso,
 } from './utils/dates';
 import {
@@ -356,6 +357,7 @@ export default function App() {
   const [brushActivityText, setBrushActivityText] = useState('');
   const paintTargetRef = useRef<'Cumplido' | 'Pendiente'>('Cumplido');
   const [layoutMode, setLayoutMode] = useState<'auto' | 'pc' | 'mobile'>('auto');
+  const [realTodayIso, setRealTodayIso] = useState<string>(() => formatIsoDate(new Date()));
   const [antiSpy, setAntiSpy] = useState<AntiSpySettings>(() => loadAntiSpySettings());
   const [camouflageActive, setCamouflageActive] = useState(false);
 
@@ -1113,11 +1115,22 @@ export default function App() {
   }, [hydrated, cicloConfig, uiState.autoSyncHoy, sincronizarConHoy]);
 
   useEffect(() => {
-    const alVolver = () => {
-      if (!document.hidden && uiState.autoSyncHoy) sincronizarConHoy(false, false);
+    const refreshToday = () => {
+      const isoNow = formatIsoDate(new Date());
+      setRealTodayIso((prev) => (prev === isoNow ? prev : isoNow));
     };
+    const alVolver = () => {
+      if (!document.hidden) {
+        refreshToday();
+        if (uiState.autoSyncHoy) sincronizarConHoy(false, false);
+      }
+    };
+    const timer = window.setInterval(refreshToday, 60_000);
     document.addEventListener('visibilitychange', alVolver);
-    return () => document.removeEventListener('visibilitychange', alVolver);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', alVolver);
+    };
   }, [uiState.autoSyncHoy, sincronizarConHoy]);
 
   // Métricas y analítica
@@ -1156,18 +1169,26 @@ export default function App() {
 
   const rangosDiaActivo = rangosSemanaActiva[uiState.selectedDia] || [];
 
+  const fechasNoPasadas = useMemo(() => {
+    const realTodayDate = parseIsoDate(realTodayIso);
+    return resolverFechasNoPasadas(
+      fechaDiaActivo.dateObj,
+      realTodayDate,
+      cicloConfig?.anioBase || realTodayDate.getFullYear()
+    );
+  }, [fechaDiaActivo.dateObj, realTodayIso, cicloConfig?.anioBase]);
+
   const datosManana = useMemo(() => {
-    const dNext = new Date(fechaDiaActivo.dateObj);
-    dNext.setDate(dNext.getDate() + 1);
+    const dNext = fechasNoPasadas.diaSiguienteInfo.dateObj;
     const { info, horasVacias } = obtenerHorasVaciasDeFecha(
       dNext,
       schedulesByDate,
-      cicloConfig?.anioBase || new Date().getFullYear()
+      cicloConfig?.anioBase || dNext.getFullYear()
     );
     const clusterObj = resolveClusterForDate(dailyClusters, info.isoDate);
     const clusterStats = contarCamposCluster(clusterObj);
     return { info, horasVacias, clusterObj, clusterStats };
-  }, [fechaDiaActivo, schedulesByDate, dailyClusters, cicloConfig]);
+  }, [fechasNoPasadas, schedulesByDate, dailyClusters, cicloConfig]);
 
   // Diario & Proyecto de la semana (indexado por semana ISO!)
   const configDiarioSemanaActiva = useMemo(() => {
@@ -2070,7 +2091,8 @@ export default function App() {
   };
 
   const renderBannerDiarioSemana = () => {
-    const stHoy = contarCamposCluster(resolveClusterForDate(dailyClusters, fechaDiaActivo.isoDate));
+    const refIso = fechasNoPasadas.diaReferenciaInfo.isoDate;
+    const stHoy = contarCamposCluster(resolveClusterForDate(dailyClusters, refIso));
     if (stHoy.completo) return null;
     const dpHoy = getDiarioProyectoDeDia(uiState.selectedDia);
     return (
@@ -2101,7 +2123,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => {
-              setClusterTargetIso(fechaDiaActivo.isoDate);
+              setClusterTargetIso(refIso);
               updateUi({ mainTab: 'botmatrix', botMatrixTab: 'diarioCfg' });
             }}
             className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 font-semibold text-xs px-3 py-1.5 rounded-lg whitespace-nowrap cursor-pointer"
@@ -3214,8 +3236,9 @@ export default function App() {
             {renderBarrasProgreso()}
 
             {(() => {
-              const stHoySide = contarCamposCluster(resolveClusterForDate(dailyClusters, fechaDiaActivo.isoDate));
-              const mesLabel = MESES[uiState.selectedMonthIdx];
+              const refInfo = fechasNoPasadas.diaReferenciaInfo;
+              const stHoySide = contarCamposCluster(resolveClusterForDate(dailyClusters, refInfo.isoDate));
+              const mesLabel = refInfo.mesNombre;
               const clusterRows: Array<{
                 key: string;
                 label: string;
@@ -3224,7 +3247,7 @@ export default function App() {
                 completo: boolean;
               }> = [
                 {
-                  key: `mes-${fechaDiaActivo.isoDate.slice(0, 7)}`,
+                  key: `mes-${refInfo.isoDate.slice(0, 7)}`,
                   label: `Mes (${mesLabel})`,
                   llenos: stHoySide.monthlyLlenos,
                   total: stHoySide.monthlyTotal,
@@ -3233,8 +3256,8 @@ export default function App() {
                 ...(!stHoySide.dailyCompleto
                   ? [
                       {
-                        key: `hoy-${fechaDiaActivo.isoDate}`,
-                        label: `Hoy (${fechaDiaActivo.etiquetaCorta})`,
+                        key: `hoy-${refInfo.isoDate}`,
+                        label: fechasNoPasadas.etiquetaDiaReferencia,
                         llenos: stHoySide.dailyLlenos,
                         total: stHoySide.dailyTotal,
                         completo: stHoySide.dailyCompleto,
@@ -3243,7 +3266,7 @@ export default function App() {
                   : []),
                 {
                   key: `manana-${datosManana.info.isoDate}`,
-                  label: `Mañana (${datosManana.info.etiquetaCorta})`,
+                  label: fechasNoPasadas.etiquetaDiaSiguiente,
                   llenos: datosManana.clusterStats.dailyLlenos,
                   total: datosManana.clusterStats.dailyTotal,
                   completo: datosManana.clusterStats.dailyCompleto,
@@ -3256,7 +3279,9 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => {
-                        setClusterTargetIso(fechaDiaActivo.isoDate);
+                        setClusterTargetIso(
+                          stHoySide.dailyCompleto ? datosManana.info.isoDate : refInfo.isoDate
+                        );
                         updateUi({ mainTab: 'botmatrix', botMatrixTab: 'diarioCfg' });
                       }}
                       className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
@@ -3287,7 +3312,7 @@ export default function App() {
             <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-2">
               <div className="flex items-center justify-between">
                 <h2 className="text-xs font-bold text-slate-700 dark:text-slate-200">
-                  Mañana ({datosManana.info.etiquetaCorta})
+                  {fechasNoPasadas.etiquetaDiaSiguiente}
                 </h2>
                 <span className="text-xs font-mono-num font-semibold text-slate-600 dark:text-slate-400">
                   {datosManana.horasVacias.length}h libres
@@ -4104,7 +4129,7 @@ export default function App() {
 
       {showRadarPanel && (
         <RadarPanel
-          baseDate={fechaDiaActivo.dateObj}
+          baseDate={fechasNoPasadas.diaReferenciaInfo.dateObj}
           schedulesByDate={schedulesByDate}
           dailyClusters={dailyClusters}
           anioBase={cicloConfig.anioBase}

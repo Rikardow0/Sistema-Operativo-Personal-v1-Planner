@@ -1115,3 +1115,35 @@ test('weekly 7x24 template configures days independently, copies any week of the
   assert.equal(copiedFromSem3.Martes[9].actividad, 'Práctica Martes exclusiva');
 });
 
+test('resolverFechasNoPasadas clamps past selected dates to real today and tomorrow without showing passed days', async () => {
+  const { resolverFechasNoPasadas } = await import('./dates');
+
+  const realNow = new Date(2026, 11, 11, 11, 20, 0); // Viernes 11 Dic 2026
+
+  // Past selected day (Lunes 7 Dic 2026) must NEVER display Martes 8 Dic as "Mañana"
+  const pastRes = resolverFechasNoPasadas(new Date(2026, 11, 7), realNow, 2026);
+  assert.equal(pastRes.esDiaPasado, true);
+  assert.equal(pastRes.diaReferenciaInfo.isoDate, '2026-12-11');
+  assert.equal(pastRes.diaSiguienteInfo.isoDate, '2026-12-12');
+  assert.equal(pastRes.etiquetaDiaReferencia, 'Hoy (Viernes 11 · Dic)');
+  assert.equal(pastRes.etiquetaDiaSiguiente, 'Mañana (Sábado 12 · Dic)');
+
+  // Exact real today (Viernes 11 Dic 2026)
+  const todayRes = resolverFechasNoPasadas(new Date(2026, 11, 11), realNow, 2026);
+  assert.equal(todayRes.esDiaPasado, false);
+  assert.equal(todayRes.esFuturo, false);
+  assert.equal(todayRes.diaReferenciaInfo.isoDate, '2026-12-11');
+  assert.equal(todayRes.diaSiguienteInfo.isoDate, '2026-12-12');
+  assert.equal(todayRes.etiquetaDiaSiguiente, 'Mañana (Sábado 12 · Dic)');
+
+  // Future selected day (Martes 15 Dic 2026) keeps future target and labels cleanly
+  const futureRes = resolverFechasNoPasadas(new Date(2026, 11, 15), realNow, 2026);
+  assert.equal(futureRes.esDiaPasado, false);
+  assert.equal(futureRes.esFuturo, true);
+  assert.equal(futureRes.diaReferenciaInfo.isoDate, '2026-12-15');
+  assert.equal(futureRes.diaSiguienteInfo.isoDate, '2026-12-16');
+  assert.equal(futureRes.etiquetaDiaReferencia, 'Día (Martes 15 · Dic)');
+  assert.equal(futureRes.etiquetaDiaSiguiente, 'Día siguiente (Miércoles 16 · Dic)');
+});
+
+
