@@ -1311,5 +1311,87 @@ test('googleCalendar validates 15-30 min spacing, 7,000-token rolling cycles, lo
   assert.equal(pulled.nextSchedules[monIso]?.[15]?.actividad, '[NOTICIA] Regulación IA LATAM');
 });
 
+test('googleTasks formats due dates, deduplicates push plans, and merges remote tasks into S.O.P. cleanly', async () => {
+  const {
+    formatDueDateForGoogleTasks,
+    mergeGoogleTasksIntoSopTasks,
+    parseDueDateFromGoogleTasks,
+    planPushSopTasksToGoogleTasks,
+  } = await import('./googleTasks');
+  const { GOOGLE_WORKSPACE_SCOPES, trackAnalyticsEvent } = await import('./cloudSync');
+
+  // Workspace scopes must preserve Calendar scopes AND include Tasks scope
+  assert.ok(GOOGLE_WORKSPACE_SCOPES.includes('https://www.googleapis.com/auth/calendar.events'));
+  assert.ok(GOOGLE_WORKSPACE_SCOPES.includes('https://www.googleapis.com/auth/tasks'));
+
+  // Analytics event logger must never throw in non-browser / blocked environments
+  assert.doesNotThrow(() => trackAnalyticsEvent('app_abierta', { origen: 'Tetascomoplanes' }));
+
+  assert.equal(formatDueDateForGoogleTasks('2026-12-20'), '2026-12-20T00:00:00.000Z');
+  assert.equal(parseDueDateFromGoogleTasks('2026-12-20T00:00:00.000Z'), '2026-12-20');
+
+  const sopTasks = [
+    {
+      id: 't1',
+      titulo: 'Revisar métricas semanales',
+      prioridad: 'Alta' as const,
+      categoria: '⚡ Productividad',
+      asignada: null,
+      gtaskId: 'gt_1',
+    },
+    {
+      id: 't2',
+      titulo: 'Enviar propuesta comercial',
+      prioridad: 'Media' as const,
+      categoria: '💼 Prácticas',
+      asignada: null,
+    },
+  ];
+
+  const remoteTasks = [
+    {
+      id: 'gt_1',
+      title: 'Revisar métricas semanales',
+      status: 'completed' as const,
+      due: '2026-12-18T00:00:00.000Z',
+    },
+    {
+      id: 'gt_2',
+      title: 'Preparar presentación trimestral',
+      notes: 'Incluir gráficas de avance',
+      status: 'needsAction' as const,
+      due: '2026-12-22T00:00:00.000Z',
+    },
+    {
+      id: 'gt_3',
+      title: 'Tarea vieja ya completada',
+      status: 'completed' as const,
+    },
+  ];
+
+  // Push plan should create t2 (missing remotely) and update t1 (status diff)
+  const pushPlan = planPushSopTasksToGoogleTasks({
+    sopTasks,
+    existingRemoteTasks: remoteTasks,
+  });
+  assert.equal(pushPlan.items.length, 2);
+  assert.equal(pushPlan.items.find((i) => i.sopTaskId === 't1')?.action, 'update');
+  assert.equal(pushPlan.items.find((i) => i.sopTaskId === 't2')?.action, 'create');
+
+  // Pull merge updates linked t1 to completed, imports pending gt_2, and skips unlinked completed gt_3
+  const merged = mergeGoogleTasksIntoSopTasks({
+    sopTasks,
+    remoteTasks,
+    taskListId: 'list_default',
+    defaultCategory: '⚡ Productividad',
+  });
+  assert.equal(merged.updatedCount, 1);
+  assert.equal(merged.importedCount, 1);
+  assert.equal(merged.skippedCompletedCount, 1);
+  assert.equal(merged.nextTasks.find((t) => t.id === 't1')?.gtaskStatus, 'completed');
+  assert.equal(merged.nextTasks.find((t) => t.gtaskId === 'gt_2')?.gtaskDue, '2026-12-22');
+});
+
+
 
 

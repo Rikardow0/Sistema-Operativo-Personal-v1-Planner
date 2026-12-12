@@ -49,6 +49,7 @@ import type { WeekComplianceMetrics, WeeklyAnalysisData } from '../utils/metrics
 import { AnalyticsChartsPanel, ComplianceLineChart } from './ChartsPanel';
 import { ClusterSkillPanel } from './ClusterSkillPanel';
 import { DualBoardView } from './DualBoardView';
+import { GoogleTasksPanel } from './GoogleTasksPanel';
 
 interface BotMatrixViewProps {
   activeTab: BotMatrixTab;
@@ -108,6 +109,12 @@ interface BotMatrixViewProps {
   onAddTask: (titulo: string, prioridad: Prioridad, categoria: string) => void;
   onDeleteTask: (id: string) => void;
   onAssignTaskWithBot: (t: TaskItem) => void;
+  onReplaceTasks?: (nextTasks: TaskItem[], toastMsg: string) => void;
+  googleAccessToken?: string | null;
+  connectingGoogle?: boolean;
+  googleConnectError?: string | null;
+  onConnectGoogle?: () => void;
+  onNotify?: (msg: string) => void;
   tasks10d: RangeTaskItem[];
   tasks15d: RangeTaskItem[];
   customRanges: RangeTaskItem[];
@@ -553,7 +560,20 @@ export function BotMatrixView(props: BotMatrixViewProps) {
       )}
 
       {activeTab === 'tareas' && (
-        <div className="space-y-3">
+        <div className="space-y-4">
+          {props.onConnectGoogle && props.onReplaceTasks && props.onNotify && (
+            <GoogleTasksPanel
+              sopTasks={props.tasks}
+              defaultCategory={catKeysNonEmpty[0] || '⚡ Productividad'}
+              accessToken={props.googleAccessToken ?? null}
+              connectingGoogle={Boolean(props.connectingGoogle)}
+              connectError={props.googleConnectError ?? null}
+              onConnectGoogle={props.onConnectGoogle}
+              onReplaceSopTasks={props.onReplaceTasks}
+              onNotify={props.onNotify}
+            />
+          )}
+
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -607,14 +627,36 @@ export function BotMatrixView(props: BotMatrixViewProps) {
             props.tasks.map((t) => (
               <div key={t.id} className={`${CARD} flex flex-wrap items-center justify-between gap-2`}>
                 <div data-spy-sensitive="true">
-                  <div className="text-sm font-bold text-slate-900 dark:text-slate-100">{t.titulo}</div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span
+                      className={`text-sm font-bold ${
+                        t.gtaskStatus === 'completed'
+                          ? 'line-through text-slate-400 dark:text-slate-500'
+                          : 'text-slate-900 dark:text-slate-100'
+                      }`}
+                    >
+                      {t.titulo}
+                    </span>
+                    {t.gtaskId && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                          t.gtaskStatus === 'completed'
+                            ? 'bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                            : 'bg-sky-50 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800'
+                        }`}
+                      >
+                        {t.gtaskStatus === 'completed' ? 'GTasks ✓' : 'Google Tasks'}
+                      </span>
+                    )}
+                  </div>
                   <div className="text-xs text-slate-500 dark:text-slate-400">
                     {t.prioridad} · {t.categoria}
+                    {t.gtaskDue ? ` · Vence: ${t.gtaskDue}` : ''}
                     {t.asignada ? ` · Asignada: ${t.asignada}` : ''}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
-                  {!t.asignada && (
+                  {!t.asignada && t.gtaskStatus !== 'completed' && (
                     <button type="button" className={BTN} onClick={() => props.onAssignTaskWithBot(t)}>
                       Asignar con Bot
                     </button>

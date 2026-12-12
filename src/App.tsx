@@ -155,6 +155,7 @@ import {
   subscribeToGoogleCalendarToken,
   subscribeToWriteQuota,
   syncSnapshotToDriveWebhook,
+  trackAnalyticsEvent,
   updateUserProfile,
   type CloudProfile,
   type CloudUser,
@@ -629,11 +630,16 @@ export default function App() {
     [cloudAuthBusy, guestMode, cicloConfig, showToast]
   );
 
-  // Suscripción al token en memoria de Google Calendar (nunca se guarda en localStorage)
+  // Suscripción al token en memoria de Google Workspace (Calendar + Tasks, nunca se guarda en localStorage)
   useEffect(() => {
     return subscribeToGoogleCalendarToken((token) => {
       setGcalAccessToken(token);
     });
+  }, []);
+
+  // Registrar evento inicial app_abierta en Google Analytics de Firebase al cargar la página
+  useEffect(() => {
+    trackAnalyticsEvent('app_abierta', { origen: 'Tetascomoplanes' });
   }, []);
 
   const handleConnectGoogleCalendar = useCallback(() => {
@@ -1365,6 +1371,7 @@ export default function App() {
       else delete next[isoDate];
       return next;
     });
+    trackAnalyticsEvent('hora_modificada', { categoria: cell.categoria });
   }, []);
 
   const toggleCumplimientoHora = useCallback(
@@ -1381,6 +1388,7 @@ export default function App() {
         else delete next[iso];
         return next;
       });
+      trackAnalyticsEvent('hora_cumplimiento_cambiado', { dia });
     },
     [fechasSemanaActiva]
   );
@@ -2678,14 +2686,31 @@ export default function App() {
           }}
           categorias={categorias}
           tasks={tasks}
-          onAddTask={(titulo, prioridad, categoria) =>
+          onAddTask={(titulo, prioridad, categoria) => {
             setTasks((prev) => [
               ...prev,
               { id: `task_${Date.now()}`, titulo, prioridad, categoria, asignada: null },
-            ])
-          }
-          onDeleteTask={(id) => setTasks((prev) => prev.filter((x) => x.id !== id))}
+            ]);
+            trackAnalyticsEvent('tarea_creada', { prioridad, categoria });
+          }}
+          onDeleteTask={(id) => {
+            setTasks((prev) => prev.filter((x) => x.id !== id));
+            trackAnalyticsEvent('tarea_eliminada');
+          }}
           onAssignTaskWithBot={(t) => asignarTareaConBot(t)}
+          onReplaceTasks={(nextTasks, toastMsg) => {
+            setTasks(nextTasks);
+            void savePersistedSnapshot(
+              { ...buildSnapshot(), tasks: nextTasks },
+              cloudUser?.uid || null
+            );
+            showToast(toastMsg);
+          }}
+          googleAccessToken={gcalAccessToken}
+          connectingGoogle={gcalConnecting}
+          googleConnectError={gcalConnectError}
+          onConnectGoogle={handleConnectGoogleCalendar}
+          onNotify={showToast}
           tasks10d={tasks10d}
           tasks15d={tasks15d}
           customRanges={customRanges}
@@ -2884,6 +2909,7 @@ export default function App() {
               },
               ...prev,
             ]);
+            trackAnalyticsEvent('nota_diario_creada', { canon });
             showToast(`Nota guardada en ${dpHoy.diario}`);
           }}
           onToggleNotify={(id) =>
@@ -4395,6 +4421,7 @@ export default function App() {
               { ...buildSnapshot(), schedulesByDate: nextSchedules },
               cloudUser?.uid || null
             );
+            trackAnalyticsEvent('google_calendar_sincronizado');
             showToast(toastMsg);
           }}
           onNotify={(msg) => showToast(msg)}

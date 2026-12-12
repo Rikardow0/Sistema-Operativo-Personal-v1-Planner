@@ -155,6 +155,13 @@ export interface TaskItem {
   prioridad: Prioridad;
   categoria: string;
   asignada: string | null;
+  /** Metadatos opcionales de sincronización bidireccional con Google Tasks. */
+  gtaskId?: string;
+  gtaskListId?: string;
+  gtaskStatus?: 'needsAction' | 'completed';
+  gtaskDue?: string;
+  gtaskNotes?: string;
+  gtaskLastSync?: string;
 }
 
 export interface RangeTaskItem {

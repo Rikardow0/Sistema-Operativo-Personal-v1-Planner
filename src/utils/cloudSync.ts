@@ -1,4 +1,5 @@
 import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
+import { getAnalytics, isSupported, logEvent, type Analytics } from 'firebase/analytics';
 import {
   browserLocalPersistence,
   browserPopupRedirectResolver,
@@ -449,11 +450,70 @@ export function selectHydrationSource(params: {
 // 2. CONFIGURACIÓN E INICIALIZACIÓN DE FIREBASE (PERSISTENCIA + RESOLVER LISTOS)
 // ============================================================================
 
+const DEFAULT_MEASUREMENT_ID = 'G-GTSF0MDZX7';
+
+let analyticsInstance: Analytics | null = null;
+let analyticsInitPromise: Promise<Analytics | null> | null = null;
+
+function initFirebaseAnalytics(app: FirebaseApp): Promise<Analytics | null> {
+  if (analyticsInstance) return Promise.resolve(analyticsInstance);
+  if (analyticsInitPromise) return analyticsInitPromise;
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return Promise.resolve(null);
+  }
+
+  analyticsInitPromise = isSupported()
+    .then((supported) => {
+      if (!supported) return null;
+      try {
+        analyticsInstance = getAnalytics(app);
+        return analyticsInstance;
+      } catch {
+        return null;
+      }
+    })
+    .catch(() => null);
+
+  return analyticsInitPromise;
+}
+
+/**
+ * Registra un evento en Google Analytics de Firebase de forma 100% segura.
+ * Nunca lanza excepciones si el navegador bloquea anuncios o Analytics no es soportado.
+ */
+export function trackAnalyticsEvent(
+  eventName: string,
+  params?: Record<string, string | number | boolean>
+): void {
+  if (typeof window === 'undefined') return;
+  const rt = getFirebaseRuntime();
+  if (!rt) return;
+
+  if (analyticsInstance) {
+    try {
+      logEvent(analyticsInstance, eventName, params);
+    } catch {
+      // Silencioso si el navegador bloquea telemetría
+    }
+    return;
+  }
+
+  void initFirebaseAnalytics(rt.app).then((instance) => {
+    if (!instance) return;
+    try {
+      logEvent(instance, eventName, params);
+    } catch {
+      // Silencioso si el navegador bloquea telemetría
+    }
+  });
+}
+
 function resolveFirebaseConfig(): {
   apiKey: string;
   authDomain: string;
   projectId: string;
   appId?: string;
+  measurementId?: string;
   firestoreDatabaseId?: string;
 } | null {
   const envApiKey = import.meta.env?.VITE_FIREBASE_API_KEY;
@@ -466,6 +526,9 @@ function resolveFirebaseConfig(): {
       authDomain: String(envAuthDomain),
       projectId: String(envProjectId),
       appId: import.meta.env?.VITE_FIREBASE_APP_ID ? String(import.meta.env.VITE_FIREBASE_APP_ID) : undefined,
+      measurementId: import.meta.env?.VITE_FIREBASE_MEASUREMENT_ID
+        ? String(import.meta.env.VITE_FIREBASE_MEASUREMENT_ID)
+        : DEFAULT_MEASUREMENT_ID,
       firestoreDatabaseId: import.meta.env?.VITE_FIREBASE_DATABASE_ID
         ? String(import.meta.env.VITE_FIREBASE_DATABASE_ID)
         : undefined,
@@ -479,6 +542,7 @@ function resolveFirebaseConfig(): {
     firebaseAppletConfig.projectId !== 'remixed-project-id'
   ) {
     const cfg = firebaseAppletConfig as typeof firebaseAppletConfig & {
+      measurementId?: string;
       firestoreDatabaseId?: string;
     };
     return {
@@ -486,6 +550,7 @@ function resolveFirebaseConfig(): {
       authDomain: cfg.authDomain,
       projectId: cfg.projectId,
       appId: cfg.appId,
+      measurementId: cfg.measurementId || DEFAULT_MEASUREMENT_ID,
       firestoreDatabaseId: cfg.firestoreDatabaseId,
     };
   }
@@ -535,6 +600,9 @@ function getFirebaseRuntime(): FirebaseRuntime | null {
     const db = config.firestoreDatabaseId
       ? getFirestore(app, config.firestoreDatabaseId)
       : getFirestore(app);
+
+    // Inicializa Google Analytics solo si isSupported() responde true (resistente a bloqueadores de anuncios)
+    void initFirebaseAnalytics(app);
 
     cachedRuntime = {
       app,
@@ -849,7 +917,16 @@ export const GOOGLE_CALENDAR_SCOPES = [
   'https://www.googleapis.com/auth/calendar.events',
 ] as const;
 
-// Token de acceso OAuth para Google Calendar almacenado EXCLUSIVAMENTE en memoria (nunca en localStorage/sessionStorage).
+export const GOOGLE_TASKS_SCOPES = [
+  'https://www.googleapis.com/auth/tasks',
+] as const;
+
+export const GOOGLE_WORKSPACE_SCOPES = [
+  ...GOOGLE_CALENDAR_SCOPES,
+  ...GOOGLE_TASKS_SCOPES,
+] as const;
+
+// Token de acceso OAuth para Google Workspace (Calendar + Tasks) almacenado EXCLUSIVAMENTE en memoria (nunca en localStorage/sessionStorage).
 let cachedCalendarAccessToken: string | null = null;
 let calendarTokenListeners = new Set<(token: string | null) => void>();
 
@@ -886,7 +963,7 @@ function createGoogleProvider(forceConsent = false): GoogleAuthProvider {
   const provider = new GoogleAuthProvider();
   provider.addScope('email');
   provider.addScope('profile');
-  for (const scope of GOOGLE_CALENDAR_SCOPES) {
+  for (const scope of GOOGLE_WORKSPACE_SCOPES) {
     provider.addScope(scope);
   }
   provider.setCustomParameters({
