@@ -692,6 +692,10 @@ async function startServer(): Promise<void> {
           .replace(
             /setupForwardConsoleHandler\(transport,\s*forwardConsole\);?/g,
             '/* Forward console disabled without HMR WebSocket */ void 0;'
+          )
+          .replace(
+            /else\s+throw\s+new\s+SendBeforeConnectError\([^)]*\);?/g,
+            'else return;'
           );
         res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
         res.setHeader('Cache-Control', 'no-cache');
