@@ -1392,6 +1392,263 @@ test('googleTasks formats due dates, deduplicates push plans, and merges remote 
   assert.equal(merged.nextTasks.find((t) => t.gtaskId === 'gt_2')?.gtaskDue, '2026-12-22');
 });
 
+test('googleKeepImport extracts Takeout ZIP/JSON/HTML and pasted notes, prevents duplicates, and extracts checklist tasks', async () => {
+  const JSZip = (await import('jszip')).default;
+  const {
+    convertKeepNotesToDiaryEntries,
+    extractKeepNotesFromZip,
+    extractPendingChecklistTasksFromKeepNotes,
+    parseGoogleKeepHtml,
+    parsePastedKeepText,
+  } = await import('./googleKeepImport');
+
+  // Build an authentic Google Takeout Keep .zip containing matching .json + .html (must deduplicate!)
+  const zip = new JSZip();
+  const sampleJson = JSON.stringify({
+    title: 'Ideas de Producto',
+    listContent: [
+      { text: 'Validar precios Q1', isChecked: false },
+      { text: 'Comprar dominio', isChecked: true },
+    ],
+    labels: [{ name: 'Estrategia' }],
+    color: 'GREEN',
+    isArchived: false,
+    isTrashed: false,
+    isPinned: true,
+    userEditedTimestampUsec: Date.UTC(2026, 11, 10, 14, 0, 0) * 1000,
+  });
+  zip.file('Takeout/Keep/Ideas_de_Producto.json', sampleJson);
+  zip.file('Takeout/Keep/Ideas_de_Producto.html', '<div class="note"><div class="title">Ideas de Producto</div></div>');
+  zip.file(
+    'Takeout/Keep/Solo_HTML.html',
+    '<div class="note BLUE"><div class="title">Nota HTML</div><div class="content">Texto desde HTML<br>Segunda línea</div><span class="label-name">Lectura</span></div>'
+  );
+
+  const zipBuf = await zip.generateAsync({ type: 'uint8array' });
+  const extracted = await extractKeepNotesFromZip(zipBuf, '2026-12-12');
+  assert.equal(extracted.length, 2);
+  assert.equal(extracted[0].title, 'Ideas de Producto');
+  assert.equal(extracted[0].colorId, 'verde');
+  assert.equal(extracted[0].isoDate, '2026-12-10');
+  assert.equal(extracted[0].checklist.length, 2);
+  assert.equal(extracted[1].title, 'Nota HTML');
+  assert.equal(extracted[1].colorId, 'azul');
+
+  // HTML standalone checklist parser
+  const htmlChecklist = parseGoogleKeepHtml(
+    '<div class="note"><div class="title">Lista</div><ul><li class="listitem"><span class="text">Pendiente A</span></li><li class="listitem checked"><span class="text">Hecha B</span></li></ul></div>',
+    'lista.html',
+    '2026-12-12'
+  );
+  assert.equal(htmlChecklist?.checklist.length, 2);
+  assert.equal(htmlChecklist?.checklist[0].isChecked, false);
+  assert.equal(htmlChecklist?.checklist[1].isChecked, true);
+
+  // Direct paste with separator `---`
+  const pasted = parsePastedKeepText('Compras\n- [ ] Café\n- [x] Agua\n---\nIdea suelta\nDetalles clave', '2026-12-12');
+  assert.equal(pasted.length, 2);
+  assert.equal(pasted[0].checklist.length, 2);
+  assert.equal(pasted[1].title, 'Idea suelta');
+
+  // Convert to DiaryEntry[] and verify re-import deduplication
+  const firstImport = convertKeepNotesToDiaryEntries({
+    notes: extracted,
+    existingEntries: [],
+    diarioTipo: 'Diario Estratégico',
+    proyecto: 'S.O.P. V6',
+    canon: '⚡ Productividad',
+    colorMode: 'keep',
+    notificar: false,
+  });
+  assert.equal(firstImport.newEntries.length, 2);
+  assert.equal(firstImport.skippedDuplicates, 0);
+
+  const secondImport = convertKeepNotesToDiaryEntries({
+    notes: extracted,
+    existingEntries: firstImport.newEntries,
+    diarioTipo: 'Diario Estratégico',
+    proyecto: 'S.O.P. V6',
+    canon: '⚡ Productividad',
+    colorMode: 'keep',
+    notificar: false,
+  });
+  assert.equal(secondImport.newEntries.length, 0);
+  assert.equal(secondImport.skippedDuplicates, 2);
+
+  // Extract only unchecked checklist items into Tasks
+  const pendingTasks = extractPendingChecklistTasksFromKeepNotes({
+    notes: extracted,
+    existingTasks: [],
+    defaultCategory: '⚡ Productividad',
+  });
+  assert.equal(pendingTasks.length, 1);
+  assert.equal(pendingTasks[0].titulo, 'Ideas de Producto: Validar precios Q1');
+});
+
+test('programmable notification engine evaluates daily, weekly, exact-date, interval, agenda, quiet hours, templates, and ICS export accurately', async () => {
+  const {
+    buildIcsForNotificationRule,
+    computeDueNotifications,
+    computeUpcomingNotifications,
+    createNotificationRule,
+    expandNotificationTemplate,
+    isWithinQuietHours,
+  } = await import('./notifications');
+  const { NOTIFICATIONS_CONFIG_DEFAULT } = await import('../constants/catalogs');
+
+  // 1. Quiet hours wrapping midnight (22:30 -> 06:30)
+  assert.equal(
+    isWithinQuietHours(new Date(2026, 11, 12, 23, 15, 0), {
+      quietHoursEnabled: true,
+      quietStart: '22:30',
+      quietEnd: '06:30',
+    }),
+    true
+  );
+  assert.equal(
+    isWithinQuietHours(new Date(2026, 11, 12, 5, 45, 0), {
+      quietHoursEnabled: true,
+      quietStart: '22:30',
+      quietEnd: '06:30',
+    }),
+    true
+  );
+  assert.equal(
+    isWithinQuietHours(new Date(2026, 11, 12, 10, 0, 0), {
+      quietHoursEnabled: true,
+      quietStart: '22:30',
+      quietEnd: '06:30',
+    }),
+    false
+  );
+
+  // 2. Dynamic template expansion
+  const expanded = expandNotificationTemplate(
+    'Tienes {pendientes} tareas · Siguiente: {siguiente_bloque} · Avance {cumplimiento}',
+    { pendingTasksCount: 4, nextBlockLabel: '10:00 · Deep Work', compliancePct: 84.6 },
+    new Date(2026, 11, 12, 9, 50, 0)
+  );
+  assert.equal(expanded, 'Tienes 4 tareas · Siguiente: 10:00 · Deep Work · Avance 85%');
+
+  // 3. Evaluate agenda 10-min lead alert + exact-date rule + interval rule + deduplication
+  // Saturday 2026-12-12 09:50:30 local time
+  const now = new Date(2026, 11, 12, 9, 50, 30);
+  const schedules: SchedulesByDate = {
+    '2026-12-12': {
+      10: {
+        ...crearCeldaHoraDefault(),
+        categoria: '⚡ Productividad',
+        actividad: 'Sprint arquitectura notificaciones',
+        prioridad: 'Alta',
+        estado: 'Pendiente',
+      },
+      9: {
+        ...crearCeldaHoraDefault(),
+        categoria: '⚡ Productividad',
+        actividad: 'Bloque actual',
+        subBloquesMinutos: [
+          { desde: 50, hasta: 59, titulo: 'Revisión rápida', categoria: '⚡ Productividad' },
+        ],
+      },
+    },
+  };
+
+  const exactRule = createNotificationRule({
+    id: 'rule_exact',
+    titulo: 'Llamada clave',
+    mensaje: 'Pendientes: {pendientes}',
+    tipoProgramacion: 'fechaExacta',
+    fechaIso: '2026-12-12',
+    hora: '10:00',
+    minutosAntes: 10,
+    vincularVista: 'agenda',
+  });
+
+  const intervalRule = createNotificationRule({
+    id: 'rule_interval',
+    titulo: 'Pausa activa',
+    mensaje: 'Toma agua y estira',
+    tipoProgramacion: 'intervalo',
+    diasSemana: ['Sábado'],
+    intervaloMin: 30,
+    desdeHora: '08:50',
+    hastaHora: '18:00',
+  });
+
+  const cfg = {
+    ...NOTIFICATIONS_CONFIG_DEFAULT,
+    enabled: true,
+    quietHoursEnabled: true,
+    quietStart: '22:30',
+    quietEnd: '06:30',
+    agendaAlertsEnabled: true,
+    agendaMinutesBefore: 10,
+    minuteSubBlocksEnabled: true,
+    rules: [exactRule, intervalRule],
+  };
+
+  const firedKeys: Record<string, number> = {};
+  const due = computeDueNotifications({
+    now,
+    config: cfg,
+    schedulesByDate: schedules,
+    tasks: [
+      { id: 't1', titulo: 'Probar alertas', prioridad: 'Alta', categoria: '⚡ Productividad', asignada: null },
+    ],
+    firedKeys,
+    compliancePct: 90,
+  });
+
+  assert.equal(due.length, 4);
+  assert.ok(due.some((d) => d.source === 'agenda' && d.titulo.includes('10:00')));
+  assert.ok(due.some((d) => d.source === 'subbloque' && d.titulo.includes('Revisión rápida')));
+  assert.ok(due.some((d) => d.ruleId === 'rule_exact' && d.mensaje.includes('Pendientes: 1')));
+  assert.ok(due.some((d) => d.ruleId === 'rule_interval'));
+
+  // Marking all firedKeys prevents duplicate firing on next tick
+  for (const d of due) firedKeys[d.occurrenceKey] = now.getTime();
+  const secondTick = computeDueNotifications({
+    now: new Date(2026, 11, 12, 9, 50, 45),
+    config: cfg,
+    schedulesByDate: schedules,
+    tasks: [],
+    firedKeys,
+  });
+  assert.equal(secondTick.length, 0);
+
+  // Upcoming preview returns future alerts ordered chronologically
+  const upcoming = computeUpcomingNotifications({
+    now: new Date(2026, 11, 12, 9, 0, 0),
+    config: cfg,
+    schedulesByDate: schedules,
+    tasks: [],
+    limit: 6,
+  });
+  assert.ok(upcoming.length >= 2);
+  for (let i = 1; i < upcoming.length; i++) {
+    assert.ok(upcoming[i].triggerAtMs >= upcoming[i - 1].triggerAtMs);
+  }
+
+  // ICS calendar export includes VALARM and TRIGGER
+  const ics = buildIcsForNotificationRule(exactRule, now);
+  assert.ok(ics.includes('BEGIN:VCALENDAR'));
+  assert.ok(ics.includes('BEGIN:VALARM'));
+  assert.ok(ics.includes('TRIGGER:-PT10M'));
+  assert.ok(ics.includes('SUMMARY:Llamada clave'));
+
+  // Snapshot validation preserves notificationsConfig cleanly
+  const snapVal = validarSnapshotImportado({
+    cicloConfig: { anioBase: 2026 },
+    notificationsConfig: cfg,
+  });
+  assert.equal(snapVal.ok, true);
+  if (snapVal.ok) {
+    assert.equal(snapVal.data.notificationsConfig?.rules.length, 2);
+    assert.equal(snapVal.data.notificationsConfig?.agendaMinutesBefore, 10);
+  }
+});
+
+
 
 
 

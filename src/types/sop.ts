@@ -322,6 +322,43 @@ export interface NewsItem {
   texto: string;
 }
 
+export type NotificationScheduleKind = 'diaria' | 'semanal' | 'fechaExacta' | 'intervalo';
+
+export interface ScheduledNotificationRule {
+  id: string;
+  titulo: string;
+  mensaje: string;
+  tipoProgramacion: NotificationScheduleKind;
+  hora: string;
+  diasSemana: DiaNombre[];
+  fechaIso?: string;
+  intervaloMin?: number;
+  desdeHora?: string;
+  hastaHora?: string;
+  minutosAntes: number;
+  sonido: boolean;
+  vibrar: boolean;
+  activa: boolean;
+  vincularVista: MainTab;
+  creadaEn: string;
+}
+
+export interface NotificationsConfig {
+  enabled: boolean;
+  soundEnabled: boolean;
+  vibrateEnabled: boolean;
+  quietHoursEnabled: boolean;
+  quietStart: string;
+  quietEnd: string;
+  agendaAlertsEnabled: boolean;
+  agendaMinutesBefore: number;
+  agendaOnlyAssigned: boolean;
+  agendaOnlyPending: boolean;
+  agendaOnlyHighPriority: boolean;
+  minuteSubBlocksEnabled: boolean;
+  rules: ScheduledNotificationRule[];
+}
+
 export interface SopSnapshot {
   version: string;
   exportado: string;
@@ -351,6 +388,7 @@ export interface SopSnapshot {
   driveBridgeCfg: DriveBridgeConfig;
   finanzas: FinanzasData;
   ingresos: IngresoItem[];
+  notificationsConfig?: NotificationsConfig;
 }
 
 export interface PendingRangeDraft {

@@ -6,14 +6,22 @@ import {
   COSTUMBRES_HABITOS_RUTINAS_DEFAULT,
   DEFAULT_BLOQUES_DIA,
   DIARIO_MATRIX_DEFAULT,
+  DIAS,
   DRIVE_BRIDGE_DEFAULT,
   FINANZAS_DEFAULT,
   MARCADORES_DEFAULT,
   NEWS_CONFIG_DEFAULT,
+  NOTIFICATIONS_CONFIG_DEFAULT,
   OBJETIVOS_DIARIOS_DEFAULT,
   RANGOS_SPACES_DEFAULT,
 } from '../constants/catalogs';
-import type { SopSnapshot } from '../types/sop';
+import type {
+  DiaNombre,
+  MainTab,
+  NotificationScheduleKind,
+  ScheduledNotificationRule,
+  SopSnapshot,
+} from '../types/sop';
 import { migrateLegacyMinutesToByDateHour, migrateLegacySchedulesToByDate } from './dates';
 
 export type SnapshotValidationResult =
@@ -244,6 +252,68 @@ export function validarSnapshotImportado(raw: unknown): SnapshotValidationResult
   }
   if (raw.ingresos !== undefined && Array.isArray(raw.ingresos)) {
     out.ingresos = raw.ingresos as SopSnapshot['ingresos'];
+  }
+  if (raw.notificationsConfig !== undefined && isPlainObject(raw.notificationsConfig)) {
+    const nc = raw.notificationsConfig as Record<string, unknown>;
+    const validKinds = new Set<NotificationScheduleKind>(['diaria', 'semanal', 'fechaExacta', 'intervalo']);
+    const validTabs = new Set<MainTab>(['agenda', 'botmatrix', 'diario', 'herramientas']);
+    const validDays = new Set<string>(DIAS);
+    const cleanTime = (v: unknown, fallback: string) =>
+      typeof v === 'string' && /^\d{1,2}:\d{2}$/.test(v.trim()) ? v.trim().padStart(5, '0') : fallback;
+
+    const parsedRules: ScheduledNotificationRule[] = Array.isArray(nc.rules)
+      ? nc.rules
+          .filter(isPlainObject)
+          .slice(0, 60)
+          .map((r, idx): ScheduledNotificationRule => {
+            const rawKind = String(r.tipoProgramacion || 'diaria') as NotificationScheduleKind;
+            const tipoProgramacion: NotificationScheduleKind = validKinds.has(rawKind) ? rawKind : 'diaria';
+            const rawTab = String(r.vincularVista || 'agenda') as MainTab;
+            const vincularVista: MainTab = validTabs.has(rawTab) ? rawTab : 'agenda';
+            const defaultWeekdays: DiaNombre[] = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'];
+            const diasSemana: DiaNombre[] = Array.isArray(r.diasSemana)
+              ? r.diasSemana.filter((d): d is DiaNombre => typeof d === 'string' && validDays.has(d))
+              : defaultWeekdays;
+
+            return {
+              id: String(r.id || `notif_${Date.now()}_${idx}`),
+              titulo: String(r.titulo || 'Recordatorio S.O.P.').trim().slice(0, 110),
+              mensaje: String(r.mensaje || '').trim().slice(0, 280),
+              tipoProgramacion,
+              hora: cleanTime(r.hora, '09:00'),
+              diasSemana: diasSemana.length > 0 ? diasSemana : defaultWeekdays,
+              fechaIso: typeof r.fechaIso === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.fechaIso) ? r.fechaIso : undefined,
+              intervaloMin: Math.max(5, Math.min(360, Math.trunc(Number(r.intervaloMin) || 60))),
+              desdeHora: cleanTime(r.desdeHora, '08:00'),
+              hastaHora: cleanTime(r.hastaHora, '20:00'),
+              minutosAntes: Math.max(0, Math.min(180, Math.trunc(Number(r.minutosAntes) || 0))),
+              sonido: r.sonido !== false,
+              vibrar: r.vibrar !== false,
+              activa: r.activa !== false,
+              vincularVista,
+              creadaEn: typeof r.creadaEn === 'string' && r.creadaEn ? r.creadaEn : new Date().toISOString(),
+            };
+          })
+      : NOTIFICATIONS_CONFIG_DEFAULT.rules;
+
+    out.notificationsConfig = {
+      enabled: nc.enabled !== false,
+      soundEnabled: nc.soundEnabled !== false,
+      vibrateEnabled: nc.vibrateEnabled !== false,
+      quietHoursEnabled: Boolean(nc.quietHoursEnabled),
+      quietStart: cleanTime(nc.quietStart, NOTIFICATIONS_CONFIG_DEFAULT.quietStart),
+      quietEnd: cleanTime(nc.quietEnd, NOTIFICATIONS_CONFIG_DEFAULT.quietEnd),
+      agendaAlertsEnabled: nc.agendaAlertsEnabled !== false,
+      agendaMinutesBefore: Math.max(
+        0,
+        Math.min(120, Math.trunc(Number(nc.agendaMinutesBefore ?? NOTIFICATIONS_CONFIG_DEFAULT.agendaMinutesBefore)))
+      ),
+      agendaOnlyAssigned: nc.agendaOnlyAssigned !== false,
+      agendaOnlyPending: nc.agendaOnlyPending !== false,
+      agendaOnlyHighPriority: Boolean(nc.agendaOnlyHighPriority),
+      minuteSubBlocksEnabled: nc.minuteSubBlocksEnabled !== false,
+      rules: parsedRules,
+    };
   }
 
   return { ok: true, data: out, migratedLegacy };

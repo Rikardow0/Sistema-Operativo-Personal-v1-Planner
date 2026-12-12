@@ -21,6 +21,7 @@ import type {
   DiaryEntry,
   FechaDiaInfo,
   SchedulesByDate,
+  TaskItem,
 } from '../types/sop';
 import {
   buildWhatsAppShareUrl,
@@ -43,6 +44,7 @@ import {
 } from '../utils/whatsappDiary';
 import { CanvasDrawingBoard } from './CanvasDrawingBoard';
 import { ClusterSkillPanel } from './ClusterSkillPanel';
+import { GoogleKeepImportPanel } from './GoogleKeepImportPanel';
 
 interface DiaryViewProps {
   fechaDiaActivo: FechaDiaInfo;
@@ -51,7 +53,9 @@ interface DiaryViewProps {
   diarioMatrix: DiarioMatrix;
   categorias: Record<string, Categoria>;
   diaryEntries: DiaryEntry[];
+  tasks: TaskItem[];
   onSaveEntry: (entry: { texto: string; canon: string; color: string; img: string | null; notificar: boolean }) => void;
+  onImportKeepNotes?: (newEntries: DiaryEntry[], extraTasks: TaskItem[], summaryMsg: string) => void;
   onToggleNotify: (id: string) => void;
   onDeleteEntry: (id: string) => void;
   // Cluster props
@@ -87,7 +91,9 @@ export function DiaryView({
   diarioMatrix,
   categorias,
   diaryEntries,
+  tasks,
   onSaveEntry,
+  onImportKeepNotes,
   onToggleNotify,
   onDeleteEntry,
   clusterTargetIso,
@@ -269,6 +275,19 @@ export function DiaryView({
         onNavigateToHour={onNavigateToHour}
         onSyncWithDayFocus={onSyncClusterWithDayFocus}
       />
+
+      {onImportKeepNotes && (
+        <GoogleKeepImportPanel
+          defaultIsoDate={fechaDiaActivo.isoDate}
+          dpHoy={dpHoy}
+          diarioMatrix={diarioMatrix}
+          categorias={categorias}
+          diaryEntries={diaryEntries}
+          existingTasks={tasks}
+          onImportNotes={onImportKeepNotes}
+          showToast={showToast}
+        />
+      )}
 
       {/* Panel discreto de conexión WhatsApp para el Diario */}
       <div className={`${CARD} space-y-3 border-emerald-200/80 dark:border-emerald-900/60`}>

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  Bell,
+  BellRing,
   BookOpen,
   Bot,
   Calendar,
@@ -44,6 +46,7 @@ import {
   MESES,
   MODOS_SEMANA,
   NEWS_CONFIG_DEFAULT,
+  NOTIFICATIONS_CONFIG_DEFAULT,
   OBJETIVOS_DIARIOS_DEFAULT,
   PERIODOS_PRESIDENCIALES,
   RANGOS_SPACES_DEFAULT,
@@ -75,10 +78,12 @@ import type {
   MainTab,
   MinutesByDateHour,
   NewsConfig,
+  NotificationsConfig,
   PendingRangeDraft,
   PeriodoId,
   Prioridad,
   RangeTaskItem,
+  ScheduledNotificationRule,
   SchedulesByDate,
   SopSnapshot,
   TaskItem,
@@ -207,8 +212,33 @@ import {
 } from './components/Modals';
 import { MorningReadView } from './components/MorningReadView';
 import { NewsTicker } from './components/NewsTicker';
+import { NotificationCenterModal } from './components/NotificationCenterModal';
+import {
+  ActiveNotificationBanner,
+  OfflineIndicator,
+  PWAInstallButton,
+  type ActiveInAppAlert,
+} from './components/PWAInstallBanner';
 import { SopTemplateModal } from './components/SopTemplateModal';
 import { ToolsView } from './components/ToolsView';
+import {
+  appendNotificationHistory,
+  buildNotificationLiveContext,
+  clearNotificationHistory,
+  computeDueNotifications,
+  dispatchSystemNotification,
+  expandNotificationTemplate,
+  getBrowserNotificationPermission,
+  loadFiredNotificationLog,
+  loadNotificationHistory,
+  loadSnoozedNotifications,
+  requestBrowserNotificationPermission,
+  saveFiredNotificationLog,
+  saveSnoozedNotifications,
+  type BrowserNotificationPermission,
+  type NotificationHistoryItem,
+  type SnoozedNotificationItem,
+} from './utils/notifications';
 
 const DEFAULT_UI_STATE: UiState = {
   mainTab: 'agenda',
@@ -328,6 +358,9 @@ export default function App() {
   const [driveBridgeCfg, setDriveBridgeCfg] = useState<DriveBridgeConfig>(DRIVE_BRIDGE_DEFAULT);
   const [finanzas, setFinanzas] = useState<FinanzasData>(FINANZAS_DEFAULT);
   const [ingresos, setIngresos] = useState<IngresoItem[]>([]);
+  const [notificationsConfig, setNotificationsConfig] = useState<NotificationsConfig>(
+    NOTIFICATIONS_CONFIG_DEFAULT
+  );
 
   // Estados de overlays y UI transitoria
   const [newsIdx, setNewsIdx] = useState(0);
@@ -337,6 +370,16 @@ export default function App() {
   const [showTomorrowPopup, setShowTomorrowPopup] = useState(false);
   const [tomorrowPopupExpanded, setTomorrowPopupExpanded] = useState(false);
   const [showRadarPanel, setShowRadarPanel] = useState(false);
+  const [showNotificationsModal, setShowNotificationsModal] = useState(false);
+  const [notificationPermission, setNotificationPermission] =
+    useState<BrowserNotificationPermission>(() => getBrowserNotificationPermission());
+  const [activeInAppAlert, setActiveInAppAlert] = useState<ActiveInAppAlert | null>(null);
+  const [snoozedNotifications, setSnoozedNotifications] = useState<SnoozedNotificationItem[]>(() =>
+    loadSnoozedNotifications()
+  );
+  const [notificationHistory, setNotificationHistory] = useState<NotificationHistoryItem[]>(() =>
+    loadNotificationHistory()
+  );
   const [showAgendaAiModal, setShowAgendaAiModal] = useState(false);
   const [showAiSettingsModal, setShowAiSettingsModal] = useState(false);
   const [showSopTemplateModal, setShowSopTemplateModal] = useState(false);
@@ -482,6 +525,7 @@ export default function App() {
     if (d.driveBridgeCfg) setDriveBridgeCfg(d.driveBridgeCfg);
     if (d.finanzas) setFinanzas(d.finanzas);
     if (d.ingresos) setIngresos(d.ingresos);
+    if (d.notificationsConfig) setNotificationsConfig(d.notificationsConfig);
   }, []);
 
   const resetEstadoEnMemoria = useCallback(() => {
@@ -520,6 +564,7 @@ export default function App() {
     setDriveBridgeCfg(DRIVE_BRIDGE_DEFAULT);
     setFinanzas(FINANZAS_DEFAULT);
     setIngresos([]);
+    setNotificationsConfig(NOTIFICATIONS_CONFIG_DEFAULT);
   }, []);
 
   // 1. Suscripción a Firebase Auth + resolución de regreso tras redirect en la misma pestaña
@@ -834,6 +879,7 @@ export default function App() {
       driveBridgeCfg,
       finanzas,
       ingresos,
+      notificationsConfig,
     };
   }, [
     cicloConfig,
@@ -862,6 +908,7 @@ export default function App() {
     driveBridgeCfg,
     finanzas,
     ingresos,
+    notificationsConfig,
   ]);
 
   const handleOpenAuthGate = useCallback(() => {
@@ -1198,6 +1245,255 @@ export default function App() {
       ),
     [currentSchedule, fechasSemanaActiva, dailyObjectives, dailyObjectiveMarks, catalogoCHR, uiState.modoBase24h]
   );
+
+  // =========================================================================
+  // MOTOR DE NOTIFICACIONES PROGRAMABLES (PC + CELULAR)
+  // =========================================================================
+  const handleSnoozeNotification = useCallback(
+    (payload: { titulo: string; mensaje: string; targetTab: MainTab; ruleId?: string | null }, minutes: number) => {
+      const triggerAtMs = Date.now() + Math.max(1, minutes) * 60 * 1000;
+      const item: SnoozedNotificationItem = {
+        id: `sn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        occurrenceKey: `snooze:${triggerAtMs}:${payload.titulo.slice(0, 24)}`,
+        titulo: payload.titulo,
+        mensaje: payload.mensaje,
+        triggerAtMs,
+        targetTab: payload.targetTab || 'agenda',
+        ruleId: payload.ruleId || null,
+        sonido: true,
+        vibrar: true,
+      };
+      setSnoozedNotifications((prev) => {
+        const next = [...prev, item];
+        saveSnoozedNotifications(next);
+        return next;
+      });
+      setActiveInAppAlert(null);
+      showToast(`Notificación pospuesta ${minutes} min`);
+    },
+    [showToast]
+  );
+
+  const handleRequestNotificationPermission = useCallback(async () => {
+    const nextPerm = await requestBrowserNotificationPermission();
+    setNotificationPermission(nextPerm);
+    if (nextPerm === 'granted') {
+      trackAnalyticsEvent('notificaciones_activadas', { origen: 'Tetascomoplanes' });
+      showToast('Notificaciones activadas en este dispositivo');
+    } else if (nextPerm === 'denied') {
+      showToast('El navegador bloqueó el permiso. Habilítalo en el ícono de candado de la URL.');
+    } else if (nextPerm === 'unsupported') {
+      showToast('Instala la app en tu pantalla de inicio o ábrela en pestaña nueva para activar avisos nativos.');
+    }
+  }, [showToast]);
+
+  const handleSendTestNotification = useCallback(
+    async (rule?: ScheduledNotificationRule) => {
+      let currentPerm = getBrowserNotificationPermission();
+      if (currentPerm === 'default') {
+        currentPerm = await requestBrowserNotificationPermission();
+        setNotificationPermission(currentPerm);
+      }
+
+      const now = new Date();
+      const ctx = buildNotificationLiveContext({
+        now,
+        schedulesByDate,
+        tasks,
+        compliancePct: metricasCumplimientoSem.pctGlobalSemana,
+      });
+
+      const titulo = rule
+        ? expandNotificationTemplate(rule.titulo, ctx, now) || rule.titulo
+        : 'Prueba S.O.P. · PC y Celular';
+      const mensaje = rule
+        ? expandNotificationTemplate(rule.mensaje, ctx, now) || 'Vista previa de tu alerta programada.'
+        : `¡Todo listo! Siguiente bloque: ${ctx.nextBlockLabel}. Tareas pendientes: ${ctx.pendingTasksCount}.`;
+      const targetTab = rule?.vincularVista || 'agenda';
+
+      const res = await dispatchSystemNotification({
+        titulo,
+        mensaje,
+        tag: `sop-test-${Date.now()}`,
+        targetTab,
+        ruleId: rule?.id,
+        sonido: rule ? rule.sonido && notificationsConfig.soundEnabled : notificationsConfig.soundEnabled,
+        vibrar: rule ? rule.vibrar && notificationsConfig.vibrateEnabled : notificationsConfig.vibrateEnabled,
+      });
+
+      setActiveInAppAlert({
+        id: `alert_test_${Date.now()}`,
+        titulo,
+        mensaje,
+        targetTab,
+        ruleId: rule?.id,
+        deliveredVia: res.deliveredVia,
+      });
+
+      const nextHist = appendNotificationHistory({
+        id: `hist_${Date.now()}`,
+        occurrenceKey: `test:${Date.now()}`,
+        source: 'prueba',
+        titulo,
+        mensaje,
+        firedAtIso: now.toISOString(),
+        deliveredVia: res.deliveredVia,
+        targetTab,
+      });
+      setNotificationHistory(nextHist);
+
+      if (res.deliveredVia === 'in-app-only') {
+        showToast(res.error || 'Mostrada en pantalla (autoriza notificaciones del navegador para que salte en el sistema)');
+      } else {
+        showToast('Notificación de prueba enviada al sistema');
+      }
+    },
+    [
+      schedulesByDate,
+      tasks,
+      metricasCumplimientoSem.pctGlobalSemana,
+      notificationsConfig.soundEnabled,
+      notificationsConfig.vibrateEnabled,
+      showToast,
+    ]
+  );
+
+  // Escucha clics y posponer desde el Service Worker (notificaciones nativas en PC/Celular)
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const onSwMessage = (event: MessageEvent) => {
+      const data = event.data;
+      if (!data || typeof data !== 'object') return;
+      if (data.type === 'SOP_NOTIFICATION_OPEN') {
+        const targetTab = (data.targetTab as MainTab) || 'agenda';
+        updateUi({ mainTab: targetTab });
+        if (typeof data.hour === 'number' && data.hour >= 0 && data.hour <= 23) {
+          updateUi({ selectedHora: data.hour });
+        }
+      } else if (data.type === 'SOP_NOTIFICATION_SNOOZE') {
+        handleSnoozeNotification(
+          {
+            titulo: String(data.title || 'Recordatorio S.O.P.'),
+            mensaje: String(data.body || ''),
+            targetTab: (data.targetTab as MainTab) || 'agenda',
+            ruleId: data.ruleId || null,
+          },
+          Number(data.minutes) || 10
+        );
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', onSwMessage);
+    };
+  }, [updateUi, handleSnoozeNotification]);
+
+  // Evaluador periódico cada 15s + al volver a la pestaña (despertar celular/PC)
+  useEffect(() => {
+    if (!hydrated || !cicloConfig || !notificationsConfig.enabled) return;
+
+    let cancelled = false;
+    const evaluateDue = async () => {
+      if (cancelled) return;
+      const now = new Date();
+      setNotificationPermission(getBrowserNotificationPermission());
+      const firedLog = loadFiredNotificationLog(now.getTime());
+      const dueList = computeDueNotifications({
+        now,
+        config: notificationsConfig,
+        schedulesByDate,
+        tasks,
+        firedKeys: firedLog,
+        snoozedItems: snoozedNotifications,
+        compliancePct: metricasCumplimientoSem.pctGlobalSemana,
+      });
+
+      if (dueList.length === 0) return;
+
+      let snoozeChanged = false;
+      const firedSnoozeKeys = new Set<string>();
+
+      for (const item of dueList) {
+        firedLog[item.occurrenceKey] = now.getTime();
+        if (item.source === 'pospuesta') {
+          firedSnoozeKeys.add(item.occurrenceKey);
+          snoozeChanged = true;
+        }
+
+        const res = await dispatchSystemNotification({
+          titulo: item.titulo,
+          mensaje: item.mensaje,
+          tag: item.occurrenceKey,
+          targetTab: item.targetTab,
+          isoDate: item.isoDate,
+          hour: item.hour,
+          ruleId: item.ruleId,
+          sonido: item.sonido,
+          vibrar: item.vibrar,
+        });
+
+        if (cancelled) return;
+
+        setActiveInAppAlert({
+          id: `${item.occurrenceKey}_${now.getTime()}`,
+          titulo: item.titulo,
+          mensaje: item.mensaje,
+          targetTab: item.targetTab,
+          isoDate: item.isoDate,
+          hour: item.hour,
+          ruleId: item.ruleId,
+          deliveredVia: res.deliveredVia,
+        });
+
+        const nextHist = appendNotificationHistory({
+          id: `hist_${now.getTime()}_${Math.random().toString(36).slice(2, 6)}`,
+          occurrenceKey: item.occurrenceKey,
+          source: item.source,
+          titulo: item.titulo,
+          mensaje: item.mensaje,
+          firedAtIso: now.toISOString(),
+          deliveredVia: res.deliveredVia,
+          targetTab: item.targetTab,
+        });
+        setNotificationHistory(nextHist);
+      }
+
+      saveFiredNotificationLog(firedLog);
+      if (snoozeChanged) {
+        setSnoozedNotifications((prev) => {
+          const next = prev.filter((s) => !firedSnoozeKeys.has(s.occurrenceKey));
+          saveSnoozedNotifications(next);
+          return next;
+        });
+      }
+    };
+
+    void evaluateDue();
+    const intervalId = window.setInterval(() => {
+      void evaluateDue();
+    }, 15000);
+
+    const onVisibility = () => {
+      if (!document.hidden) {
+        void evaluateDue();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [
+    hydrated,
+    cicloConfig,
+    notificationsConfig,
+    schedulesByDate,
+    tasks,
+    snoozedNotifications,
+    metricasCumplimientoSem.pctGlobalSemana,
+  ]);
 
   const matrixAnalysis = useMemo(
     () =>
@@ -2892,6 +3188,22 @@ export default function App() {
           diarioMatrix={diarioMatrix}
           categorias={categorias}
           diaryEntries={diaryEntries}
+          tasks={tasks}
+          onImportKeepNotes={(newEntries, extraTasks, summaryMsg) => {
+            const nextDiary = newEntries.length > 0 ? [...newEntries, ...diaryEntries] : diaryEntries;
+            const nextTasks = extraTasks.length > 0 ? [...tasks, ...extraTasks] : tasks;
+            if (newEntries.length > 0) setDiaryEntries(nextDiary);
+            if (extraTasks.length > 0) setTasks(nextTasks);
+            void savePersistedSnapshot(
+              { ...buildSnapshot(), diaryEntries: nextDiary, tasks: nextTasks },
+              cloudUser?.uid || null
+            );
+            trackAnalyticsEvent('google_keep_importado', {
+              notas: newEntries.length,
+              tareas: extraTasks.length,
+            });
+            showToast(summaryMsg);
+          }}
           onSaveEntry={({ texto, canon, color, img, notificar }) => {
             const dpHoy = getDiarioProyectoDeDia(uiState.selectedDia);
             setDiaryEntries((prev) => [
@@ -3298,6 +3610,33 @@ export default function App() {
                   <span className="hidden 2xl:inline">{cloudAuthBusy ? 'Conectando…' : 'Perfil Google'}</span>
                 </button>
               ))}
+            <PWAInstallButton />
+            <button
+              type="button"
+              onClick={() => setShowNotificationsModal(true)}
+              title="Notificaciones programables (PC y Celular)"
+              aria-label="Abrir centro de notificaciones programables"
+              className={`relative border text-xs font-semibold px-2 py-1.5 rounded-lg whitespace-nowrap flex items-center gap-1.5 cursor-pointer transition-colors ${
+                notificationsConfig.enabled && notificationPermission === 'granted'
+                  ? 'border-indigo-200 dark:border-indigo-800/70 bg-indigo-50/70 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/70 text-indigo-800 dark:text-indigo-200'
+                  : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              {notificationsConfig.enabled && notificationPermission === 'granted' ? (
+                <BellRing className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+              ) : (
+                <Bell className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              <span className="hidden 2xl:inline">Alertas</span>
+              {notificationsConfig.enabled &&
+                notificationsConfig.rules.some((r) => r.activa) && (
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      notificationPermission === 'granted' ? 'bg-emerald-500' : 'bg-amber-500'
+                    }`}
+                  />
+                )}
+            </button>
             <AntiSpyHeaderControl
               settings={antiSpy}
               onUpdate={updateAntiSpy}
@@ -3727,6 +4066,32 @@ export default function App() {
             </span>
           </div>
           <div className="inline-flex items-center gap-1.5 shrink-0">
+            <PWAInstallButton compact />
+            <button
+              type="button"
+              onClick={() => setShowNotificationsModal(true)}
+              aria-label="Notificaciones programables"
+              title="Notificaciones programables (PC y Celular)"
+              className={`relative p-1.5 rounded-lg border cursor-pointer ${
+                notificationsConfig.enabled && notificationPermission === 'granted'
+                  ? 'border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              {notificationsConfig.enabled && notificationPermission === 'granted' ? (
+                <BellRing className="w-3.5 h-3.5" aria-hidden="true" />
+              ) : (
+                <Bell className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              {notificationsConfig.enabled &&
+                notificationsConfig.rules.some((r) => r.activa) && (
+                  <span
+                    className={`absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full ${
+                      notificationPermission === 'granted' ? 'bg-emerald-500' : 'bg-amber-500'
+                    }`}
+                  />
+                )}
+            </button>
             <AntiSpyHeaderControl
               settings={antiSpy}
               onUpdate={updateAntiSpy}
@@ -4446,6 +4811,67 @@ export default function App() {
           onClose={() => setShowAiSettingsModal(false)}
         />
       )}
+      {showNotificationsModal && (
+        <NotificationCenterModal
+          config={notificationsConfig}
+          permission={notificationPermission}
+          schedulesByDate={schedulesByDate}
+          tasks={tasks}
+          compliancePct={metricasCumplimientoSem.pctGlobalSemana}
+          snoozedItems={snoozedNotifications}
+          history={notificationHistory}
+          onUpdateConfig={(nextCfg) => {
+            setNotificationsConfig(nextCfg);
+            void savePersistedSnapshot(
+              { ...buildSnapshot(), notificationsConfig: nextCfg },
+              cloudUser?.uid || null
+            );
+            trackAnalyticsEvent('notificacion_programada', {
+              activas: nextCfg.rules.filter((r) => r.activa).length,
+            });
+          }}
+          onRequestPermission={handleRequestNotificationPermission}
+          onSendTestNotification={handleSendTestNotification}
+          onCancelSnooze={(id) => {
+            setSnoozedNotifications((prev) => {
+              const next = prev.filter((s) => s.id !== id);
+              saveSnoozedNotifications(next);
+              return next;
+            });
+          }}
+          onClearHistory={() => {
+            clearNotificationHistory();
+            setNotificationHistory([]);
+          }}
+          onClose={() => setShowNotificationsModal(false)}
+        />
+      )}
+
+      <ActiveNotificationBanner
+        alert={activeInAppAlert}
+        onOpen={(alert) => {
+          updateUi({ mainTab: alert.targetTab || 'agenda' });
+          if (typeof alert.hour === 'number') {
+            updateUi({ selectedHora: alert.hour });
+          }
+          setActiveInAppAlert(null);
+        }}
+        onSnooze={(alert, mins) =>
+          handleSnoozeNotification(
+            {
+              titulo: alert.titulo,
+              mensaje: alert.mensaje,
+              targetTab: alert.targetTab,
+              ruleId: alert.ruleId,
+            },
+            mins
+          )
+        }
+        onDismiss={() => setActiveInAppAlert(null)}
+      />
+
+      <OfflineIndicator />
+
       <ReadingSpotlightOverlay
         active={antiSpy.enabled && antiSpy.spotlight && !camouflageActive}
       />

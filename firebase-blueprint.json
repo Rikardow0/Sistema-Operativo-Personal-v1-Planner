@@ -72,7 +72,7 @@
         },
         "state": {
           "type": "object",
-          "description": "Native Firestore map storing schedulesByDate, minutesByDateHour, diary, objectives, ranges, and settings."
+          "description": "Native Firestore map storing schedulesByDate, minutesByDateHour, diary, objectives, ranges, notificationsConfig, and settings."
         },
         "createdAt": {
           "type": "string",
