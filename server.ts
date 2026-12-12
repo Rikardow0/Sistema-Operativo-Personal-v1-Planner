@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import express, { type Request, type Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -667,8 +667,38 @@ async function startServer(): Promise<void> {
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+      },
       appType: 'spa',
+    });
+    // Vite 8 still calls transport.connect() inside /@vite/client even when hmr/ws are false,
+    // which fails behind single-port preview proxies ("WebSocket closed without opened").
+    // Serve the transformed client with HMR WebSocket auto-connect neutralized while preserving
+    // updateStyle, removeStyle, createHotContext, injectQuery, and ErrorOverlay exports.
+    app.get('/@vite/client', async (_req: Request, res: Response, next: NextFunction) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (!result?.code) {
+          return next();
+        }
+        const patchedCode = result.code
+          .replace(
+            /transport\.connect\(createHMRHandler\(handleMessage\)\);?/g,
+            '/* HMR WebSocket disabled in middleware mode */ void 0;'
+          )
+          .replace(
+            /setupForwardConsoleHandler\(transport,\s*forwardConsole\);?/g,
+            '/* Forward console disabled without HMR WebSocket */ void 0;'
+          );
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.status(200).send(patchedCode);
+      } catch {
+        next();
+      }
     });
     app.use(vite.middlewares);
   } else {
