@@ -1146,4 +1146,170 @@ test('resolverFechasNoPasadas clamps past selected dates to real today and tomor
   assert.equal(futureRes.etiquetaDiaSiguiente, 'Día siguiente (Miércoles 16 · Dic)');
 });
 
+test('googleCalendar parses all 8 specialist tags, accented aliases, [Procesado]/[ERROR], #Drive tags, and Docs URLs', async () => {
+  const {
+    SPECIALIST_TAGS,
+    appendDriveTagToDescription,
+    buildSpecialistEventTitle,
+    findInformeCalendar,
+    formatDriveTag,
+    parseCalendarEventSpecialistInfo,
+    stripErrorPrefixForRetry,
+  } = await import('./googleCalendar');
+
+  assert.equal(SPECIALIST_TAGS.length, 8);
+
+  // Accented & alias tags
+  const analisis = parseCalendarEventSpecialistInfo('[ANÁLISIS] Estrategia Cloud 2026');
+  assert.equal(analisis.status, 'pendiente');
+  assert.equal(analisis.tagSpec?.key, 'ANALISIS');
+  assert.equal(analisis.tagSpec?.tokenLimit, 2000);
+  assert.equal(analisis.cleanTitle, 'Estrategia Cloud 2026');
+
+  const mercado = parseCalendarEventSpecialistInfo('[ESTUDIO DE MERCADO] SaaS inmobiliario');
+  assert.equal(mercado.tagSpec?.key, 'MERCADO');
+  assert.equal(mercado.tagSpec?.tokenLimit, 2500);
+
+  const reputacion = parseCalendarEventSpecialistInfo('[REPUTACIÓN] Auditoría fuente X');
+  assert.equal(reputacion.tagSpec?.key, 'REPUTACION');
+  assert.equal(reputacion.tagSpec?.tokenLimit, 1500);
+
+  // [Procesado] with Google Doc URL and #Drive tags
+  const procesado = parseCalendarEventSpecialistInfo(
+    '[Procesado] [INFORME] Automatización de mantenimiento',
+    'Notas clave #Contexto_2026 #PlanMaestro\nInforme generado: https://docs.google.com/document/d/abc123XYZ/edit.'
+  );
+  assert.equal(procesado.status, 'procesado');
+  assert.equal(procesado.tagSpec?.key, 'INFORME');
+  assert.deepEqual(procesado.driveTags, ['#Contexto_2026', '#PlanMaestro']);
+  assert.equal(procesado.docUrl, 'https://docs.google.com/document/d/abc123XYZ/edit');
+
+  // [ERROR] detection and retry prefix stripping
+  const errored = parseCalendarEventSpecialistInfo('[ERROR] [FRAMEWORK] Dashboard modular');
+  assert.equal(errored.status, 'error');
+  assert.equal(errored.tagSpec?.key, 'FRAMEWORK');
+  assert.equal(
+    stripErrorPrefixForRetry('[ERROR] [FRAMEWORK] Dashboard modular'),
+    '[FRAMEWORK] Dashboard modular'
+  );
+
+  // Title builder swaps existing specialist tags cleanly
+  assert.equal(
+    buildSpecialistEventTitle('EDUCATIVO', '[MERCADO] Firestore NoSQL'),
+    '[EDUCATIVO] Firestore NoSQL'
+  );
+  assert.equal(formatDriveTag('Mi Contexto 2026!'), '#Mi_Contexto_2026');
+  assert.equal(
+    appendDriveTagToDescription('Objetivo comercial', 'Mi Contexto 2026'),
+    'Objetivo comercial\n#Mi_Contexto_2026'
+  );
+
+  // Calendar matcher prioritizes exact "Informe" calendar
+  const cal = findInformeCalendar([
+    { id: 'primary', summary: 'Personal', primary: true },
+    { id: 'cal-informe', summary: 'Informe' },
+  ]);
+  assert.equal(cal?.id, 'cal-informe');
+});
+
+test('googleCalendar validates 15-30 min spacing, 7,000-token rolling cycles, loop protection, and bidirectional sync', async () => {
+  const {
+    applyPulledCalendarEventsToSchedules,
+    buildLocalIsoDateTime,
+    planPushWeekToCalendar,
+    validateSpecialistBatchSpacing,
+  } = await import('./googleCalendar');
+
+  const t0 = Date.parse('2026-12-14T09:00:00Z');
+  // Too close (5 min apart) + exceeds 7,000 tokens (3000 + 3000 + 2500 = 8500)
+  const overloaded = validateSpecialistBatchSpacing([
+    { startMs: t0, summary: '[EDUCATIVO] Bloque A' },
+    { startMs: t0 + 5 * 60_000, summary: '[FRAMEWORK] Bloque B' },
+    { startMs: t0 + 30 * 60_000, summary: '[MERCADO] Bloque C' },
+  ]);
+  assert.equal(overloaded.valid, false);
+  assert.equal(overloaded.totalTokensInWindow, 8500);
+  assert.ok(overloaded.warnings.some((w) => w.kind === 'spacing'));
+  assert.ok(overloaded.warnings.some((w) => w.kind === 'tokens'));
+
+  // Properly spaced 30 min apart within 7,000 tokens (2500 + 2000 = 4500)
+  const healthy = validateSpecialistBatchSpacing([
+    { startMs: t0, summary: '[INFORME] Reporte A' },
+    { startMs: t0 + 30 * 60_000, summary: '[ANALISIS] Decisión B' },
+  ]);
+  assert.equal(healthy.valid, true);
+  assert.equal(healthy.totalTokensInWindow, 4500);
+
+  // Bidirectional push plan protects [Procesado] events and pushes pending specialist slots
+  const fechas = getFechasDeSemana(2026, 11, 3);
+  const monIso = fechas.Lunes.isoDate;
+  const schedules: SchedulesByDate = {
+    [monIso]: {
+      9: {
+        ...crearCeldaHoraDefault(),
+        categoria: '⚡ Productividad',
+        actividad: '[INFORME] Reporte ya procesado',
+        descripcion: 'Contexto',
+        gcalEventId: 'ev-done',
+      },
+      11: {
+        ...crearCeldaHoraDefault(),
+        categoria: '💼 Prácticas',
+        actividad: '[MERCADO] Nuevo nicho SaaS',
+        descripcion: 'Objetivo: validar demanda #Brief_2026',
+      },
+    },
+  };
+
+  const existingRemote = [
+    {
+      id: 'ev-done',
+      summary: '[Procesado] [INFORME] Reporte ya procesado',
+      description: 'https://docs.google.com/document/d/done123/edit',
+      start: { dateTime: buildLocalIsoDateTime(monIso, 9, 0) },
+      end: { dateTime: buildLocalIsoDateTime(monIso, 9, 30) },
+      extendedProperties: { private: { sopSlotKey: `${monIso}|9` } },
+    },
+  ];
+
+  const plan = planPushWeekToCalendar({
+    fechasSemana: fechas,
+    schedulesByDate: schedules,
+    existingEvents: existingRemote,
+    onlySpecialistTags: true,
+  });
+  assert.equal(plan.skippedProtectedCount, 1);
+  assert.equal(plan.items.length, 1);
+  assert.equal(plan.items[0].action, 'create');
+  assert.equal(plan.items[0].hora, 11);
+
+  // Pull applies [Procesado] status, Cumplido mark, and Google Doc URL back into S.O.P.
+  const pulled = applyPulledCalendarEventsToSchedules({
+    schedulesByDate: schedules,
+    events: [
+      ...existingRemote,
+      {
+        id: 'ev-new-remote',
+        summary: '[NOTICIA] Regulación IA LATAM',
+        description: 'Titulares recientes',
+        start: { dateTime: buildLocalIsoDateTime(monIso, 15, 0) },
+        end: { dateTime: buildLocalIsoDateTime(monIso, 15, 30) },
+      },
+    ],
+    calendarId: 'cal-informe',
+    availableCategories: Object.keys(CANONES_PRECONFIGURADOS),
+  });
+  assert.equal(pulled.processedReportsCount, 1);
+  assert.equal(pulled.updatedCount, 1);
+  assert.equal(pulled.importedCount, 1);
+  assert.equal(pulled.nextSchedules[monIso]?.[9]?.estado, 'Cumplido');
+  assert.equal(pulled.nextSchedules[monIso]?.[9]?.gcalStatus, 'procesado');
+  assert.equal(
+    pulled.nextSchedules[monIso]?.[9]?.gcalDocUrl,
+    'https://docs.google.com/document/d/done123/edit'
+  );
+  assert.equal(pulled.nextSchedules[monIso]?.[15]?.actividad, '[NOTICIA] Regulación IA LATAM');
+});
+
+
 

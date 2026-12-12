@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowLeft, Copy, MapPin, Target } from 'lucide-react';
+import { ArrowLeft, Calendar, Copy, ExternalLink, FileText, Hash, MapPin, Target } from 'lucide-react';
 import { ALCANCES, BTN, CARD, DIAS, HORAS, INP, MESES, PRIORIDADES } from '../constants/catalogs';
 import type {
   AlcanceFijo,
@@ -13,6 +13,14 @@ import type {
   TipoAsignacion,
 } from '../types/sop';
 import { generarHorasDeBloque, obtenerMinutoDeHora } from '../utils/dates';
+import {
+  SPECIALIST_TAGS,
+  appendDriveTagToDescription,
+  buildSpecialistEventTitle,
+  extractDriveTags,
+  formatDriveTag,
+  parseCalendarEventSpecialistInfo,
+} from '../utils/googleCalendar';
 import {
   MAX_MINUTE_COLORS,
   findMinutesAtCapacity,
@@ -51,6 +59,12 @@ interface HourCommandCenterProps {
     categoria: string
   ) => boolean | void;
   onRemoveMinuteSubBlock: (idx: number) => void;
+  onOpenCalendarForHour?: (slot: {
+    isoDate: string;
+    hora: number;
+    summary: string;
+    description: string;
+  }) => void;
 }
 
 export function HourCommandCenter({
@@ -76,6 +90,7 @@ export function HourCommandCenter({
   onCloneHour,
   onAddMinuteSubBlock,
   onRemoveMinuteSubBlock,
+  onOpenCalendarForHour,
 }: HourCommandCenterProps) {
   const [subMinDesde, setSubMinDesde] = useState(0);
   const [subMinHasta, setSubMinHasta] = useState(14);
@@ -83,12 +98,21 @@ export function HourCommandCenter({
   const [subMinDesc, setSubMinDesc] = useState('');
   const [subMinCat, setSubMinCat] = useState('⚡ Productividad');
   const [nuevaSeleccionTexto, setNuevaSeleccionTexto] = useState('');
+  const [driveDocDraft, setDriveDocDraft] = useState('');
 
   const [clonModo, setClonModo] = useState<'rango' | 'multiple'>('rango');
   const [clonDesde, setClonDesde] = useState(7);
   const [clonHasta, setClonHasta] = useState(11);
   const [clonHorasSel, setClonHorasSel] = useState<number[]>([]);
   const [clonDiasSel, setClonDiasSel] = useState<DiaNombre[]>([]);
+
+  const parsedSpecialist = parseCalendarEventSpecialistInfo(
+    currentHourData.actividad,
+    currentHourData.descripcion
+  );
+  const effectiveDocUrl = currentHourData.gcalDocUrl || parsedSpecialist.docUrl;
+  const effectiveGcalStatus = currentHourData.gcalStatus || parsedSpecialist.status;
+  const driveTags = extractDriveTags(currentHourData.descripcion);
 
   const hh = String(selectedHora).padStart(2, '0');
   const minKeyActual = `${fechaDiaActivo.isoDate}-${selectedHora}`;
@@ -198,6 +222,143 @@ export function HourCommandCenter({
           value={currentHourData.descripcion}
           onChange={(e) => onUpdateHour({ descripcion: e.target.value })}
         />
+
+        {/* Google Calendar · Gabinete de Especialistas */}
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 p-3 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-200">
+              <Calendar className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+              <span>Google Calendar · Etiqueta del Script</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {effectiveGcalStatus === 'procesado' && (
+                <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                  [Procesado]
+                </span>
+              )}
+              {effectiveGcalStatus === 'error' && (
+                <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950/80 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+                  [ERROR]
+                </span>
+              )}
+              {effectiveDocUrl && (
+                <a
+                  href={effectiveDocUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-600 hover:bg-emerald-500 text-white inline-flex items-center gap-1"
+                >
+                  <FileText className="w-3 h-3" aria-hidden="true" />
+                  <span>Abrir Doc</span>
+                  <ExternalLink className="w-2.5 h-2.5" aria-hidden="true" />
+                </a>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-1">
+            {SPECIALIST_TAGS.map((spec) => {
+              const active = parsedSpecialist.tagSpec?.key === spec.key;
+              return (
+                <button
+                  key={spec.key}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() =>
+                    onUpdateHour({
+                      actividad: buildSpecialistEventTitle(
+                        active ? null : spec.key,
+                        currentHourData.actividad
+                      ),
+                    })
+                  }
+                  className={`px-2 py-1 rounded-lg text-[10px] font-mono-num font-bold border transition-colors cursor-pointer ${
+                    active
+                      ? 'text-white border-transparent'
+                      : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                  style={active ? { backgroundColor: spec.accentColor } : undefined}
+                >
+                  {spec.bracketTag}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex items-center gap-1 flex-1 min-w-[180px]">
+              <Hash className="w-3.5 h-3.5 text-indigo-500 shrink-0" aria-hidden="true" />
+              <input
+                type="text"
+                aria-label="Referencia #Documento de Drive"
+                className={`${INP} !py-1 text-xs`}
+                placeholder="Referenciar Doc de Drive (#NombreArchivo)"
+                value={driveDocDraft}
+                onChange={(e) => setDriveDocDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    if (!driveDocDraft.trim()) return;
+                    onUpdateHour({
+                      descripcion: appendDriveTagToDescription(
+                        currentHourData.descripcion || '',
+                        driveDocDraft
+                      ),
+                    });
+                    setDriveDocDraft('');
+                  }
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  if (!driveDocDraft.trim()) return;
+                  onUpdateHour({
+                    descripcion: appendDriveTagToDescription(
+                      currentHourData.descripcion || '',
+                      driveDocDraft
+                    ),
+                  });
+                  setDriveDocDraft('');
+                }}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 dark:bg-slate-700 hover:bg-slate-700 dark:hover:bg-slate-600 text-white text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+              >
+                + {driveDocDraft.trim() ? formatDriveTag(driveDocDraft) : '#Doc'}
+              </button>
+            </div>
+            {onOpenCalendarForHour && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenCalendarForHour({
+                    isoDate: fechaDiaActivo.isoDate,
+                    hora: selectedHora,
+                    summary: currentHourData.actividad || '',
+                    description: currentHourData.descripcion || '',
+                  })
+                }
+                className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+              >
+                <Calendar className="w-3 h-3" aria-hidden="true" />
+                <span>Enviar a Google Calendar</span>
+              </button>
+            )}
+          </div>
+
+          {driveTags.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {driveTags.map((tag) => (
+                <span
+                  key={tag}
+                  data-spy-sensitive="true"
+                  className="px-1.5 py-0.5 rounded text-[10px] font-mono-num font-semibold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/70"
+                >
+                  {tag}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
         <div className="grid grid-cols-2 gap-2">
           <select
             aria-label="Prioridad"

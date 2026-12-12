@@ -104,6 +104,12 @@ export interface CeldaHora {
   seleccionesAcompanantes: string[];
   archivos: string[];
   subBloquesMinutos: SubBloqueMinuto[];
+  /** Metadatos opcionales de sincronización bidireccional con Google Calendar. */
+  gcalEventId?: string;
+  gcalCalendarId?: string;
+  gcalStatus?: 'pendiente' | 'procesado' | 'error' | 'normal';
+  gcalDocUrl?: string;
+  gcalLastSync?: string;
 }
 
 export interface CeldaMinuto {

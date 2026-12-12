@@ -1,0 +1,98 @@
+﻿Guía de Uso: Programación de Eventos e Investigación Automática
+Manual operativo para lanzar investigaciones automáticas desde Google Calendar mediante el Gabinete de Especialistas y recibir documentos estructurados en Google Drive.
+SECCIÓN 1: Cómo programar un evento de investigación (Paso a paso)
+1. Seleccionar el calendario correcto: Crea el evento exclusivamente en el calendario llamado "Informe" en Google Calendar. El sistema monitorea únicamente este calendario.
+2. Escribir el título con una etiqueta válida: Coloca al inicio una de las 8 etiquetas admitidas entre corchetes, seguida de un título conciso (ejemplo: [MERCADO] Validación de app de gestión inmobiliaria). El sistema no distingue entre mayúsculas y minúsculas.
+3. Configurar la descripción (opcional, pero recomendada):
+   * Sin descripción: El sistema ejecuta la investigación tomando únicamente el título del evento como base temática.
+   * Con descripción: El texto completo se asigna como instrucciones y contexto directo para el especialista. Permite definir objetivos concretos, requerimientos específicos o pegar extractos de insumos.
+   * Adjuntar documentos de Drive como referencia: Puedes invocar archivos utilizando etiquetas con numeral sin espacios (ejemplo: #Proyecto_Base o #NotasMercado). El script localiza automáticamente el Google Doc con ese nombre en tu Drive, extrae su texto y lo transfiere al especialista como contexto base.
+4. Definir la hora de ejecución: El script analiza una ventana temporal activa comprendida entre 1 hora atrás y 15 minutos adelante respecto a la hora del disparador. Si programas múltiples eventos consecutivos, sepáralos en intervalos de 15 a 30 minutos para garantizar el cumplimiento del límite de 7.000 tokens por ciclo; los eventos excedentes se procesarán en la corrida siguiente.
+5. Verificar el resultado y estados automáticos:
+   * Motor inteligente con respaldo: La solicitud se envía prioritariamente a Gemini (Google AI Studio). En caso de saturación o límite de cuota, el flujo conmuta de inmediato a los modelos de contingencia en Groq.
+   * Éxito ([Procesado]): Al finalizar con éxito, el evento se renombra automáticamente a [Procesado] [ETIQUETA] Título, genera el Google Doc con el formato final en la carpeta "Informe" de Google Drive y añade el enlace directo en la descripción del evento.
+   * Error ([ERROR]): Si fallan todos los proveedores, el título pasa a [ERROR] [ETIQUETA] Título. La descripción registrará las etapas ejecutadas, el diagnóstico funcional y el log técnico. Para reintentar la ejecución, basta con editar el título y suprimir el prefijo [ERROR].
+   * Protección contra bucles: Todo evento cuyo título comience con [PROCESADO], [HECHO] o [ERROR] es omitido por el motor.
+SECCIÓN 2: Resumen rápido del Gabinete de Especialistas
+Etiqueta (y variantes)
+	Rol del Especialista
+	Propósito principal
+	Límite de salida
+	[INFORME]
+	Panel multidisciplinario (Datos, Riesgos KRI, Talento Humano e Ing. Industrial)
+	Fundamentación ejecutiva y operativa 360°
+	2.500 tokens
+	[EDUCATIVO]
+	Tutor Privado (Diseñador Instruccional y Facilitador Pedagógico)
+	Aprendizaje acelerado y estudio estructurado
+	3.000 tokens
+	[NOTICIA]
+	Editor de Noticias, Investigador Principal y Analista de Fuentes
+	Síntesis periodística de hechos recientes
+	2.000 tokens
+	[FRAMEWORK]
+	Arquitecto de Software y Experto en Frameworks Modulares
+	Selección de stack UI, código limpio y explicación simple
+	3.000 tokens
+	[REDES]
+	Experto en Social Listening y Sociólogo Detector de Patrones
+	Pulso de comunidades, opiniones recurrentes y debates
+	2.500 tokens
+	[ANALISIS] / [ANÁLISIS]
+	Analista de Inteligencia Estratégica ("El Traductor de Realidad")
+	Claridad rápida y diagnóstico para tomar decisiones
+	2.000 tokens
+	[MERCADO] / [ESTUDIO DE MERCADO]
+	Analista de Mercado y Comportamiento del Consumidor ("El Analista de Terreno")
+	Estudio de mercado basado en dolores y patrones de comunidades
+	2.500 tokens
+	[REPUTACION] / [REPUTACIÓN]
+	Auditor de Reputación Digital y Sentimiento ("El Juez de Fuentes")
+	Auditoría imparcial de confiabilidad y sesgo de fuentes
+	1.500 tokens
+	SECCIÓN 3: Detalle de cada etiqueta y cómo funciona
+1. [INFORME]
+* Rol: Panel multidisciplinario compuesto por un Especialista en Análisis de Datos, un Auditor de Proyectos (KRI), un Consultor de Talento Humano y un Ingeniero Industrial.
+* Qué analiza y cómo entrega la información: Elabora un informe técnico estructurado en 12 dimensiones: resumen ejecutivo, conceptualización, justificación de impacto, mapeo de stakeholders, alcance, horizonte temporal, mecanismos operativos, causalidad, matriz de consecuencias, evidencia de soporte, vacíos/limitaciones y plan de implementación.
+* Cuándo usarla: Para justificar proyectos formalmente, auditar viabilidad, balancear cargas operativas, mitigar riesgos o dominar aspectos técnicos integrales.
+* Ejemplo de evento: [INFORME] Automatización de reportes de mantenimiento inmobiliario
+2. [EDUCATIVO]
+* Rol: Tutor Privado especializado en Diseño Instruccional y Facilitación Pedagógica.
+* Qué analiza y cómo entrega la información: Transforma temas complejos en un manual didáctico de rápida asimilación cubriendo 12 fases: objetivo pedagógico, definición nuclear, valor aplicativo, actores clave, ecosistema, línea temporal, desglose técnico por fases, orígenes, consecuencias formativas, evidencia práctica, retos vigentes y llamada a la acción formativa (Call to Action).
+* Cuándo usarla: Para capacitarse en nuevas herramientas, frameworks o marcos teóricos desde fundamentos limpios y sin jerga innecesaria.
+* Ejemplo de evento: [EDUCATIVO] Fundamentos de bases de datos NoSQL con Firestore
+3. [NOTICIA]
+* Rol: Editor Periodístico, Investigador de Hechos y Verificador de Fuentes.
+* Qué analiza y cómo entrega la información: Discrimina el ruido informativo para entregar un reporte estructurado en: marca temporal de emisión, taxonomía/tendencia, titular con bajada analítica, hechos clave desglosados (cifra dura, impacto directo y contexto estructural) y proyección de impacto a corto plazo.
+* Cuándo usarla: Para procesar novedades del sector, cambios regulatorios o anuncios de mercado recientes identificando actores afectados y consecuencias.
+* Ejemplo de evento: [NOTICIA] Nuevas regulaciones de inteligencia artificial en Latinoamérica (Descripción: ingresar el titular o notas base del hecho).
+4. [FRAMEWORK]
+* Rol: Arquitecto de Software y Especialista en Frameworks UI Modulares.
+* Qué analiza y cómo entrega la información: Determina la solución de interfaz idónea y entrega un entregable en 4 fases: framework sugerido y justificación de mercado, bloques de código listos para producción (HTML/CSS/JS), explicación simplificada conceptual y detalles técnicos de acoplamiento al entorno de renderizado.
+* Cuándo usarla: Para prototipar componentes interactivos, maquetar vistas de aplicaciones o definir el stack front-end de un proyecto.
+* Ejemplo de evento: [FRAMEWORK] Dashboard responsivo con filtros dinámicos para tareas
+5. [REDES]
+* Rol: Analista de Escucha Social (Social Listening) y Sociólogo de Patrones Digitales.
+* Qué analiza y cómo entrega la información: Revisa interacciones priorizando foros y comunidades especializadas (Reddit, X/Twitter, YouTube y plataformas técnicas). Aplica segmentación tipológica estricta (posturas individuales vs. consensos demostrables). Entrega: balance general, opiniones dominantes, discrepancias, casos testimoniales, vectores de tendencia, datos corroborables, vacíos analíticos y referencias de soporte.
+* Cuándo usarla: Para monitorear la recepción comunitaria de un producto, detectar controversias, necesidades insatisfechas o tendencias espontáneas.
+* Ejemplo de evento: [REDES] Percepción sobre herramientas de IA para desarrollo web local
+6. [ANALISIS] (o [ANÁLISIS])
+* Rol: Analista Estratégico y Diagnosticador Operativo ("El Traductor de Realidad").
+* Qué analiza y cómo entrega la información: Presenta una síntesis ágil (máximo 5 secciones señaladas con 🧭) para evaluar problemas densos en menos de 5 minutos mediante analogías prácticas. Expone qué ocurre puntualmente, factores de aceleración actual, impacto directo sobre los objetivos, variables críticas de riesgo y un siguiente paso ejecutable inmediato.
+* Cuándo usarla: Para clarificar dilemas técnicos o estratégicos y determinar acciones inmediatas ante situaciones de incertidumbre.
+* Ejemplo de evento: [ANALISIS] Conviene migrar un proyecto local en HTML a un framework moderno
+7. [MERCADO] (o [ESTUDIO DE MERCADO])
+* Rol: Investigador Comercial y Modelador de Demanda ("El Analista de Terreno").
+* Qué analiza y cómo entrega la información: Aplica minería de fricciones en entornos colaborativos para emitir un análisis en 12 secciones: objetivo del reporte, definición de audiencia, hallazgo central, posturas recurrentes, controversias, mapa de dolores y detonantes de compra, patrones conductuales, tracción comunitaria, indicadores empíricos, vacíos de información, plan táctico sugerido y fuentes.
+* Cuándo usarla: Para evaluar viabilidad comercial de servicios, segmentar clientes, identificar demandas desatendidas y trazar estrategias de go-to-market.
+* Ejemplo de evento: [MERCADO] Servicios de automatización administrativa para pymes (Descripción: Objetivo: validar si pagarían una suscripción mensual. Público: dueños de inmobiliarias pequeñas).
+8. [REPUTACION] (o [REPUTACIÓN])
+* Rol: Evaluador de Confiabilidad y Analista de Sesgos Digitales ("El Juez de Fuentes").
+* Qué analiza y cómo entrega la información: Audita a un autor, dominio, producto o informe a partir de 6 criterios cuantitativos calificados del 1 al 10 con su respectivo soporte analítico: credibilidad del emisor, validación externa, rigor empírico, vigencia temporal, transparencia de intereses y trazabilidad original. Concluye con el cómputo total (base 60), promedio ponderado (base 10), semáforo visual (🟢 Alta confiabilidad >= 8, 🟡 Moderada 5 a 7.9, 🔴 Baja < 5) y dictamen decisivo.
+* Cuándo usarla: Para contrastar la seriedad técnica o comercial de un reporte, empresa, autor o insumo antes de utilizarlo en una propuesta clave.
+* Ejemplo de evento: [REPUTACION] Auditoría del blog y autor del curso X (Descripción: adjuntar las afirmaciones, URLs o textos clave a inspeccionar).
+SECCIÓN 4: Recomendaciones rápidas para maximizar la calidad
+* Aporta contexto en la descripción para [NOTICIA], [REDES] y [REPUTACION]: Dado que la ejecución vía API no rastrea entornos bajo credenciales ni noticias de última hora sin indexar, incluir resúmenes o citas textuales en la descripción asegura un reporte con datos sólidos y sin omisiones.
+* Define objetivo y público en [MERCADO]: Especificar la intención comercial y la audiencia en la descripción permite que las recomendaciones y el análisis de fricciones se enfoquen con precisión milimétrica en tu caso concreto.
+* Cruza tu propio conocimiento con #Documento: Integra la etiqueta #NombreArchivo en la descripción para incorporar apuntes previos o documentación guardada en Google Drive como contexto directo de análisis para el especialista.
+* Mantén orden en los horarios: Al configurar tandas con múltiples eventos, programa cada uno con una diferencia de entre 15 y 30 minutos para no exceder la cuota operativa de 7.000 tokens en un solo bloque de ejecución.

@@ -132,10 +132,12 @@ import {
 import {
   cancelInFlightGoogleSignIn,
   computeSnapshotContentKey,
+  connectGoogleCalendarPopup,
   deleteSnapshotFromFirestore,
   formatCloudErrorForUi,
   formatCompactWriteCount,
   getFirestoreWriteQuotaEstimate,
+  getGoogleCalendarAccessToken,
   getRecommendedGoogleAuthMethod,
   getSavedAuthPreference,
   hasPendingRedirectAuth,
@@ -150,6 +152,7 @@ import {
   signInCloudWithGoogle,
   signOutCloud,
   subscribeToCloudAuth,
+  subscribeToGoogleCalendarToken,
   subscribeToWriteQuota,
   syncSnapshotToDriveWebhook,
   updateUserProfile,
@@ -188,6 +191,10 @@ import { AuthGate, AuthLoadingScreen } from './components/AuthGate';
 import { BotMatrixView } from './components/BotMatrixView';
 import { DiaryView } from './components/DiaryView';
 import { DualBoardView } from './components/DualBoardView';
+import {
+  GoogleCalendarModal,
+  type GoogleCalendarPrefillSlot,
+} from './components/GoogleCalendarModal';
 import { HourCommandCenter } from './components/HourCommandCenter';
 import { InteractiveCompass } from './components/InteractiveCompass';
 import {
@@ -332,6 +339,13 @@ export default function App() {
   const [showAgendaAiModal, setShowAgendaAiModal] = useState(false);
   const [showAiSettingsModal, setShowAiSettingsModal] = useState(false);
   const [showSopTemplateModal, setShowSopTemplateModal] = useState(false);
+  const [showGoogleCalendarModal, setShowGoogleCalendarModal] = useState(false);
+  const [gcalPrefillSlot, setGcalPrefillSlot] = useState<GoogleCalendarPrefillSlot | null>(null);
+  const [gcalAccessToken, setGcalAccessToken] = useState<string | null>(() =>
+    getGoogleCalendarAccessToken()
+  );
+  const [gcalConnecting, setGcalConnecting] = useState(false);
+  const [gcalConnectError, setGcalConnectError] = useState<string | null>(null);
   const [sopWeeklyTemplate, setSopWeeklyTemplate] = useState<SopWeeklyTemplate>(() =>
     loadSopWeeklyTemplate(null)
   );
@@ -614,6 +628,38 @@ export default function App() {
     },
     [cloudAuthBusy, guestMode, cicloConfig, showToast]
   );
+
+  // Suscripción al token en memoria de Google Calendar (nunca se guarda en localStorage)
+  useEffect(() => {
+    return subscribeToGoogleCalendarToken((token) => {
+      setGcalAccessToken(token);
+    });
+  }, []);
+
+  const handleConnectGoogleCalendar = useCallback(() => {
+    if (gcalConnecting) return;
+    // CRÍTICO: llamar a connectGoogleCalendarPopup en la primera línea síncrona del clic
+    const req = connectGoogleCalendarPopup();
+    setGcalConnectError(null);
+    setGcalConnecting(true);
+
+    void req.then((res) => {
+      setGcalConnecting(false);
+      if (!res.ok || !res.accessToken) {
+        const msg = res.error || 'No se pudo conectar Google Calendar.';
+        setGcalConnectError(msg);
+        showToast(msg);
+        return;
+      }
+      setGcalAccessToken(res.accessToken);
+      if (res.user && !cloudUserRef.current) {
+        cloudUserRef.current = res.user;
+        setGuestMode(false);
+        setCloudUser(res.user);
+      }
+      showToast('Google Calendar conectado');
+    });
+  }, [gcalConnecting, showToast]);
 
   const handleCancelAuth = useCallback(() => {
     cancelInFlightGoogleSignIn();
@@ -2058,6 +2104,25 @@ export default function App() {
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
+            onClick={() => {
+              setGcalPrefillSlot(null);
+              setGcalConnectError(null);
+              setShowGoogleCalendarModal(true);
+            }}
+            title="Sincronización bidireccional con Google Calendar (calendario Informe)"
+            className="bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/70 dark:text-emerald-200 dark:border-emerald-800/80 font-semibold text-xs px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors shadow-2xs"
+          >
+            <Calendar className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Google Calendar</span>
+            {gcalAccessToken && (
+              <span
+                className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"
+                title="Conectado"
+              />
+            )}
+          </button>
+          <button
+            type="button"
             onClick={() => setShowSopTemplateModal(true)}
             title="Abrir interfaz de Plantilla Semanal 7×24 y copiado de semanas"
             className="bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/70 dark:text-indigo-200 dark:border-indigo-800/80 font-semibold text-xs px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors shadow-2xs"
@@ -2395,6 +2460,11 @@ export default function App() {
         onUpdateHour={(patch) =>
           setCeldaEnFecha(fechaDiaActivo.isoDate, uiState.selectedHora, { ...curCell, ...patch })
         }
+        onOpenCalendarForHour={(slot) => {
+          setGcalPrefillSlot(slot);
+          setGcalConnectError(null);
+          setShowGoogleCalendarModal(true);
+        }}
         onPropagateFixed={propagarCeldaFija}
         onCloneHour={(horasTarget, diasTarget) => {
           if (!horasTarget.length) {
@@ -3560,6 +3630,23 @@ export default function App() {
                                     >
                                       {cell.actividad || 'Bloque libre'}
                                     </div>
+                                    {(cell.gcalEventId || cell.gcalDocUrl || cell.gcalStatus === 'error') && (
+                                      <div className="mt-1 flex items-center gap-1">
+                                        {cell.gcalStatus === 'procesado' ? (
+                                          <span className="px-1 py-0.5 rounded text-[9px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/90 dark:text-emerald-300">
+                                            {cell.gcalDocUrl ? 'Doc ✓' : 'Procesado'}
+                                          </span>
+                                        ) : cell.gcalStatus === 'error' ? (
+                                          <span className="px-1 py-0.5 rounded text-[9px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950/90 dark:text-rose-300">
+                                            Error
+                                          </span>
+                                        ) : (
+                                          <span className="px-1 py-0.5 rounded text-[9px] font-semibold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/80 dark:text-indigo-300">
+                                            GCal
+                                          </span>
+                                        )}
+                                      </div>
+                                    )}
                                   </button>
                                   <button
                                     type="button"
@@ -4288,6 +4375,33 @@ export default function App() {
             showToast(`Canon "${nombre}" creado`);
           }}
           onClose={() => setShowSopTemplateModal(false)}
+        />
+      )}
+
+      {showGoogleCalendarModal && (
+        <GoogleCalendarModal
+          fechasSemanaActiva={fechasSemanaActiva}
+          defaultIsoDate={fechasNoPasadas.diaReferenciaInfo.isoDate}
+          schedulesByDate={schedulesByDate}
+          categorias={categorias}
+          accessToken={gcalAccessToken}
+          connectingCalendar={gcalConnecting}
+          connectError={gcalConnectError}
+          prefillSlot={gcalPrefillSlot}
+          onConnectCalendar={handleConnectGoogleCalendar}
+          onApplySchedulesUpdate={(nextSchedules, toastMsg) => {
+            setSchedulesByDate(nextSchedules);
+            void savePersistedSnapshot(
+              { ...buildSnapshot(), schedulesByDate: nextSchedules },
+              cloudUser?.uid || null
+            );
+            showToast(toastMsg);
+          }}
+          onNotify={(msg) => showToast(msg)}
+          onClose={() => {
+            setShowGoogleCalendarModal(false);
+            setGcalPrefillSlot(null);
+          }}
         />
       )}
 

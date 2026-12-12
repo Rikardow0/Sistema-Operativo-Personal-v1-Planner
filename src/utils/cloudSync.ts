@@ -478,12 +478,15 @@ function resolveFirebaseConfig(): {
     firebaseAppletConfig.projectId &&
     firebaseAppletConfig.projectId !== 'remixed-project-id'
   ) {
+    const cfg = firebaseAppletConfig as typeof firebaseAppletConfig & {
+      firestoreDatabaseId?: string;
+    };
     return {
-      apiKey: firebaseAppletConfig.apiKey,
-      authDomain: firebaseAppletConfig.authDomain,
-      projectId: firebaseAppletConfig.projectId,
-      appId: firebaseAppletConfig.appId,
-      firestoreDatabaseId: firebaseAppletConfig.firestoreDatabaseId,
+      apiKey: cfg.apiKey,
+      authDomain: cfg.authDomain,
+      projectId: cfg.projectId,
+      appId: cfg.appId,
+      firestoreDatabaseId: cfg.firestoreDatabaseId,
     };
   }
 
@@ -841,11 +844,54 @@ export function handleFirestoreError(
 // 4. MÉTODOS DE AUTENTICACIÓN CON GOOGLE (SÍNCRONO POPUP + MISMA PESTAÑA REDIRECT)
 // ============================================================================
 
-function createGoogleProvider(): GoogleAuthProvider {
+export const GOOGLE_CALENDAR_SCOPES = [
+  'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
+  'https://www.googleapis.com/auth/calendar.events',
+] as const;
+
+// Token de acceso OAuth para Google Calendar almacenado EXCLUSIVAMENTE en memoria (nunca en localStorage/sessionStorage).
+let cachedCalendarAccessToken: string | null = null;
+let calendarTokenListeners = new Set<(token: string | null) => void>();
+
+function setCachedCalendarAccessToken(token: string | null): void {
+  const next = token && token.trim() ? token.trim() : null;
+  if (cachedCalendarAccessToken === next) return;
+  cachedCalendarAccessToken = next;
+  calendarTokenListeners.forEach((fn) => {
+    try {
+      fn(cachedCalendarAccessToken);
+    } catch {
+      // ignore listener errors
+    }
+  });
+}
+
+export function getGoogleCalendarAccessToken(): string | null {
+  return cachedCalendarAccessToken;
+}
+
+export function clearGoogleCalendarAccessToken(): void {
+  setCachedCalendarAccessToken(null);
+}
+
+export function subscribeToGoogleCalendarToken(cb: (token: string | null) => void): () => void {
+  calendarTokenListeners.add(cb);
+  cb(cachedCalendarAccessToken);
+  return () => {
+    calendarTokenListeners.delete(cb);
+  };
+}
+
+function createGoogleProvider(forceConsent = false): GoogleAuthProvider {
   const provider = new GoogleAuthProvider();
   provider.addScope('email');
   provider.addScope('profile');
-  provider.setCustomParameters({ prompt: 'select_account' });
+  for (const scope of GOOGLE_CALENDAR_SCOPES) {
+    provider.addScope(scope);
+  }
+  provider.setCustomParameters({
+    prompt: forceConsent ? 'consent select_account' : 'select_account',
+  });
   return provider;
 }
 
@@ -877,6 +923,10 @@ export async function resolvePendingRedirectAuth(): Promise<GoogleSignInResult |
         error: 'Google no devolvió un correo válido. Intenta con otra cuenta.',
         suggestLocalMode: true,
       };
+    }
+    const oauthCred = GoogleAuthProvider.credentialFromResult(cred);
+    if (oauthCred?.accessToken) {
+      setCachedCalendarAccessToken(oauthCred.accessToken);
     }
     setSavedAuthPreference(null);
     return { ok: true, user };
@@ -924,6 +974,8 @@ export function subscribeToCloudAuth(
         inFlightGeneration++;
         inFlightSignIn = null;
         markRedirectPending(false);
+      } else {
+        setCachedCalendarAccessToken(null);
       }
       cb(user ? mapFirebaseUser(user) : null, true);
     },
@@ -1029,6 +1081,10 @@ export function signInCloudWithGooglePopup(): Promise<GoogleSignInResult> {
           suggestLocalMode: true,
         };
       }
+      const oauthCred = GoogleAuthProvider.credentialFromResult(cred);
+      if (oauthCred?.accessToken) {
+        setCachedCalendarAccessToken(oauthCred.accessToken);
+      }
       setSavedAuthPreference(null);
       return { ok: true, user };
     })
@@ -1059,9 +1115,53 @@ export function signInCloudWithGoogle(method: GoogleAuthMethod = 'popup'): Promi
   return signInCloudWithGooglePopup();
 }
 
+export interface GoogleCalendarConnectResult {
+  ok: boolean;
+  user?: CloudUser;
+  accessToken?: string;
+  error?: string;
+}
+
+/**
+ * Solicita/renueva explícitamente el permiso de Google Calendar mediante `signInWithPopup`
+ * (invocado síncronamente desde un clic de usuario) y guarda el token únicamente en memoria.
+ */
+export function connectGoogleCalendarPopup(): Promise<GoogleCalendarConnectResult> {
+  const rt = getFirebaseRuntime();
+  if (!rt) {
+    return Promise.resolve({
+      ok: false,
+      error: 'Firebase Auth no está configurado en este entorno.',
+    });
+  }
+
+  const provider = createGoogleProvider(true);
+  const popupPromise = signInWithPopup(rt.auth, provider, browserPopupRedirectResolver);
+
+  return withTimeout(popupPromise, 60000, 'auth/timeout')
+    .then((cred): GoogleCalendarConnectResult => {
+      const oauthCred = GoogleAuthProvider.credentialFromResult(cred);
+      const accessToken = oauthCred?.accessToken || null;
+      if (!accessToken) {
+        return {
+          ok: false,
+          error: 'Google no devolvió un permiso activo para Google Calendar. Intenta aceptar los permisos de calendario.',
+        };
+      }
+      setCachedCalendarAccessToken(accessToken);
+      setSavedAuthPreference(null);
+      return { ok: true, user: mapFirebaseUser(cred.user), accessToken };
+    })
+    .catch((err): GoogleCalendarConnectResult => {
+      const classified = classifyAuthError(err);
+      return { ok: false, error: classified.message };
+    });
+}
+
 export async function signOutCloud(): Promise<void> {
   cancelInFlightGoogleSignIn();
   setSavedAuthPreference(null);
+  setCachedCalendarAccessToken(null);
   clearCloudSessionCaches();
   await clearCloudQuotaPause();
   const rt = getFirebaseRuntime();
