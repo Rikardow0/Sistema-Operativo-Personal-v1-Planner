@@ -48,6 +48,7 @@ import { GoogleKeepImportPanel } from './GoogleKeepImportPanel';
 
 interface DiaryViewProps {
   fechaDiaActivo: FechaDiaInfo;
+  hoyRealInfo?: { isoDate: string; etiquetaCorta: string };
   fechasSemanaActiva: Record<DiaNombre, FechaDiaInfo>;
   dpHoy: { diario: string; proyecto: string };
   diarioMatrix: DiarioMatrix;
@@ -86,6 +87,7 @@ interface DiaryViewProps {
 
 export function DiaryView({
   fechaDiaActivo,
+  hoyRealInfo,
   fechasSemanaActiva,
   dpHoy,
   diarioMatrix,
@@ -266,6 +268,7 @@ export function DiaryView({
         targetIso={clusterTargetIso}
         onChangeTargetIso={onChangeClusterTargetIso}
         fechaDiaActivo={fechaDiaActivo}
+        hoyRealInfo={hoyRealInfo}
         fechasSemanaActiva={fechasSemanaActiva}
         datosManana={datosManana}
         dailyClusters={dailyClusters}

@@ -23,6 +23,7 @@ import {
 export interface BuildNewsParams {
   newsConfig: NewsConfig;
   fechaDiaActivo: FechaDiaInfo;
+  hoyRealDate?: Date;
   calendarMarkers: CalendarMarker[];
   matrixAnalysis: WeeklyAnalysisData;
   metricasCumplimientoSem: WeekComplianceMetrics;
@@ -59,6 +60,7 @@ export function construirPoolNoticias(params: BuildNewsParams): NewsItem[] {
   const {
     newsConfig,
     fechaDiaActivo,
+    hoyRealDate,
     calendarMarkers,
     matrixAnalysis,
     metricasCumplimientoSem,
@@ -79,7 +81,7 @@ export function construirPoolNoticias(params: BuildNewsParams): NewsItem[] {
 
   const items: NewsItem[] = [];
   const cfg = newsConfig?.fuentes || ({} as NewsConfig['fuentes']);
-  const hoyDate = new Date(fechaDiaActivo.dateObj);
+  const hoyDate = new Date(hoyRealDate || fechaDiaActivo.dateObj);
   const ventana = Math.max(1, Number(newsConfig?.diasAvisoEventos) || 15);
 
   for (let offset = 0; offset <= ventana; offset++) {

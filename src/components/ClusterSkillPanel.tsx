@@ -21,6 +21,7 @@ interface ClusterSkillPanelProps {
   targetIso: string;
   onChangeTargetIso: (iso: string) => void;
   fechaDiaActivo: FechaDiaInfo;
+  hoyRealInfo?: { isoDate: string; etiquetaCorta: string };
   fechasSemanaActiva: Record<DiaNombre, FechaDiaInfo>;
   datosManana: {
     info: { isoDate: string; etiquetaCorta: string };
@@ -66,6 +67,7 @@ export function ClusterSkillPanel({
   targetIso,
   onChangeTargetIso,
   fechaDiaActivo,
+  hoyRealInfo,
   fechasSemanaActiva,
   datosManana,
   dailyClusters,
@@ -74,7 +76,9 @@ export function ClusterSkillPanel({
   onSetCampoCluster,
   onNavigateToHour,
 }: ClusterSkillPanelProps) {
-  const activeIso = targetIso || fechaDiaActivo.isoDate;
+  const hoyIso = hoyRealInfo?.isoDate || fechaDiaActivo.isoDate;
+  const hoyEtiquetaCorta = hoyRealInfo?.etiquetaCorta || fechaDiaActivo.etiquetaCorta;
+  const activeIso = targetIso || hoyIso;
   const activeMonthKey = getClusterMonthKey(activeIso);
   const [selectedMonthKey, setSelectedMonthKey] = useState<string>(activeMonthKey);
 
@@ -85,7 +89,10 @@ export function ClusterSkillPanel({
   const clusterActual = resolveClusterForDate(dailyClusters, activeIso);
   const dailyStats = contarCamposDiariosCluster(clusterActual);
   const esManana = activeIso === datosManana.info.isoDate;
-  const esHoyActivo = activeIso === fechaDiaActivo.isoDate;
+  const esHoyActivo = activeIso === hoyIso;
+  const mostrarDiaSeleccionado =
+    fechaDiaActivo.isoDate !== hoyIso && fechaDiaActivo.isoDate !== datosManana.info.isoDate;
+  const esDiaSeleccionado = activeIso === fechaDiaActivo.isoDate;
 
   const dateObjTarget = parseIsoDate(activeIso);
   const { info: infoTarget, horasVacias: hvTarget } = obtenerHorasVaciasDeFecha(
@@ -124,14 +131,14 @@ export function ClusterSkillPanel({
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            onClick={() => onChangeTargetIso(fechaDiaActivo.isoDate)}
+            onClick={() => onChangeTargetIso(hoyIso)}
             className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
               esHoyActivo
                 ? 'bg-indigo-600 text-white border-indigo-600'
                 : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
             }`}
           >
-            Hoy ({fechaDiaActivo.etiquetaCorta})
+            Hoy ({hoyEtiquetaCorta})
           </button>
           <button
             type="button"
@@ -145,6 +152,19 @@ export function ClusterSkillPanel({
             Mañana ({datosManana.info.etiquetaCorta}) · {datosManana.clusterStats.dailyLlenos}/
             {datosManana.clusterStats.dailyTotal}
           </button>
+          {mostrarDiaSeleccionado && (
+            <button
+              type="button"
+              onClick={() => onChangeTargetIso(fechaDiaActivo.isoDate)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                esDiaSeleccionado
+                  ? 'bg-cyan-600 text-white border-cyan-600'
+                  : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
+              }`}
+            >
+              Día ({fechaDiaActivo.etiquetaCorta})
+            </button>
+          )}
           <input
             type="date"
             aria-label="Fecha del clúster de habilidad"
@@ -160,6 +180,7 @@ export function ClusterSkillPanel({
           const fDia = fechasSemanaActiva[dName];
           const stDia = contarCamposDiariosCluster(resolveClusterForDate(dailyClusters, fDia.isoDate));
           const active = fDia.isoDate === activeIso;
+          const esHoyStrip = fDia.isoDate === hoyIso;
           return (
             <button
               key={dName}
@@ -168,11 +189,14 @@ export function ClusterSkillPanel({
               className={`shrink-0 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors flex items-center gap-1.5 cursor-pointer ${
                 active
                   ? 'bg-slate-900 dark:bg-indigo-600 text-white border-slate-900 dark:border-indigo-500'
-                  : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  : esHoyStrip
+                    ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-indigo-300 dark:border-indigo-700 hover:bg-indigo-100 dark:hover:bg-indigo-900/60'
+                    : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
               }`}
             >
               <span>
                 {fDia.diaNombre.slice(0, 3)} {fDia.diaNumero}
+                {esHoyStrip ? ' · Hoy' : ''}
               </span>
               <span className="font-mono-num text-[10px] opacity-80">
                 {stDia.llenos}/{stDia.total}

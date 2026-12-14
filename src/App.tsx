@@ -1577,6 +1577,20 @@ export default function App() {
     return { info, horasVacias, clusterObj, clusterStats };
   }, [fechasNoPasadas, schedulesByDate, dailyClusters, effectiveBaseYear]);
 
+  // Siempre representa el día real de mañana (hoy local + 1), independiente del día clickeado en Agenda
+  const datosMananaReal = useMemo(() => {
+    const baseReal = fechasNoPasadas.hoyRealDate;
+    const dMananaReal = new Date(baseReal.getFullYear(), baseReal.getMonth(), baseReal.getDate() + 1);
+    const { info, horasVacias } = obtenerHorasVaciasDeFecha(
+      dMananaReal,
+      schedulesByDate,
+      effectiveBaseYear
+    );
+    const clusterObj = resolveClusterForDate(dailyClusters, info.isoDate);
+    const clusterStats = contarCamposCluster(clusterObj);
+    return { info, horasVacias, clusterObj, clusterStats };
+  }, [fechasNoPasadas.hoyRealDate, schedulesByDate, dailyClusters, effectiveBaseYear]);
+
   // Diario & Proyecto de la semana (indexado por semana ISO!)
   const configDiarioSemanaActiva = useMemo(() => {
     const base = diarioMatrix.porSemana[currentIsoWeekKey] || {};
@@ -1639,6 +1653,7 @@ export default function App() {
       construirPoolNoticias({
         newsConfig,
         fechaDiaActivo,
+        hoyRealDate: fechasNoPasadas.hoyRealDate,
         calendarMarkers,
         matrixAnalysis,
         metricasCumplimientoSem,
@@ -1652,13 +1667,14 @@ export default function App() {
         nivelesEnfoque,
         selectedWeekNum: uiState.selectedWeekNum,
         info10y15Activo,
-        datosManana,
+        datosManana: datosMananaReal,
         dailyClusters,
         configDiarioSemanaActiva,
       }),
     [
       newsConfig,
       fechaDiaActivo,
+      fechasNoPasadas.hoyRealDate,
       calendarMarkers,
       matrixAnalysis,
       metricasCumplimientoSem,
@@ -1672,7 +1688,7 @@ export default function App() {
       nivelesEnfoque,
       uiState.selectedWeekNum,
       info10y15Activo,
-      datosManana,
+      datosMananaReal,
       dailyClusters,
       configDiarioSemanaActiva,
     ]
@@ -2917,6 +2933,7 @@ export default function App() {
           selectedWeekNum={uiState.selectedWeekNum}
           currentIsoWeekKey={currentIsoWeekKey}
           fechaDiaActivo={fechaDiaActivo}
+          hoyRealInfo={fechasNoPasadas.hoyRealInfo}
           fechasSemanaActiva={fechasSemanaActiva}
           info10y15Activo={info10y15Activo}
           nivelesEnfoque={nivelesEnfoque}
@@ -2991,10 +3008,10 @@ export default function App() {
           }
           clusterTargetIso={clusterTargetIso}
           onChangeClusterTargetIso={setClusterTargetIso}
-          datosManana={datosManana}
+          datosManana={datosMananaReal}
           dailyClusters={dailyClusters}
           schedulesByDate={schedulesByDate}
-          anioBase={cicloConfig.anioBase}
+          anioBase={effectiveBaseYear}
           onSetCampoCluster={setCampoCluster}
           onNavigateToHour={(d, h) =>
             navegarAFechaSOP(d, { hora: h, mainTab: 'agenda', navSubView: 'hora', mobileDrill: 'hourCommand' })
@@ -3119,21 +3136,27 @@ export default function App() {
             else setCustomRanges(del);
           }}
           onAssignRangeToday={(t, label) => {
+            const hoySparse = schedulesByDate[realTodayIso] || {};
             const hora = HORAS.find((h) => {
-              const c = currentSchedule[uiState.selectedDia][h];
+              const c = hoySparse[h] ? { ...crearCeldaHoraDefault(), ...hoySparse[h] } : crearCeldaHoraDefault();
               return c.aceptaTareas && !c.actividad && c.categoria === 'Sin Asignar';
             });
             if (hora === undefined) {
               showToast('No hay horas libres que acepten tareas hoy');
               return;
             }
-            setCeldaEnFecha(fechaDiaActivo.isoDate, hora, {
-              ...currentSchedule[uiState.selectedDia][hora],
+            const baseCell = hoySparse[hora]
+              ? { ...crearCeldaHoraDefault(), ...hoySparse[hora] }
+              : crearCeldaHoraDefault();
+            setCeldaEnFecha(realTodayIso, hora, {
+              ...baseCell,
               categoria: t.canon || '⚡ Productividad',
               actividad: `[${label} · ${t.clasificacion}] ${t.titulo}`,
               prioridad: t.prioridad || 'Alta',
             });
-            showToast(`Asignado hoy a las ${String(hora).padStart(2, '0')}:00`);
+            showToast(
+              `Asignado hoy (${fechasNoPasadas.hoyRealInfo.etiquetaCorta}) a las ${String(hora).padStart(2, '0')}:00`
+            );
           }}
           onPropagateRangeEveryN={(t, cadaDias) => {
             const step = Math.max(1, Math.trunc(Number(cadaDias) || 1));
@@ -3222,6 +3245,7 @@ export default function App() {
       return (
         <DiaryView
           fechaDiaActivo={fechaDiaActivo}
+          hoyRealInfo={fechasNoPasadas.hoyRealInfo}
           fechasSemanaActiva={fechasSemanaActiva}
           dpHoy={getDiarioProyectoDeDia(uiState.selectedDia)}
           diarioMatrix={diarioMatrix}
@@ -3271,10 +3295,10 @@ export default function App() {
           onDeleteEntry={(id) => setDiaryEntries((prev) => prev.filter((x) => x.id !== id))}
           clusterTargetIso={clusterTargetIso}
           onChangeClusterTargetIso={setClusterTargetIso}
-          datosManana={datosManana}
+          datosManana={datosMananaReal}
           dailyClusters={dailyClusters}
           schedulesByDate={schedulesByDate}
-          anioBase={cicloConfig.anioBase}
+          anioBase={effectiveBaseYear}
           onSetCampoCluster={setCampoCluster}
           onNavigateToHour={(d, h) =>
             navegarAFechaSOP(d, { hora: h, mainTab: 'agenda', navSubView: 'hora', mobileDrill: 'hourCommand' })
@@ -3451,7 +3475,7 @@ export default function App() {
           newsIdx={newsIdx}
           newsRep={newsRep}
           tickerCycleKey={tickerCycleKey}
-          datosManana={datosManana}
+          datosManana={datosMananaReal}
           onOpenTomorrowPopup={() => setShowTomorrowPopup(true)}
           onAnimationIteration={() => setNewsRep((prev) => Math.min(5, prev + 1))}
           onAdvanceNews={avanzarNoticia}
@@ -4869,8 +4893,8 @@ export default function App() {
         >
           <div className="flex items-start justify-between gap-2">
             <div>
-              <p className="text-xs font-semibold text-purple-300">Preparación del Día Siguiente</p>
-              <h4 className="text-sm font-bold">{datosManana.info.etiquetaCompleta}</h4>
+              <p className="text-xs font-semibold text-purple-300">Preparación de Mañana</p>
+              <h4 className="text-sm font-bold">{datosMananaReal.info.etiquetaCompleta}</h4>
             </div>
             <div className="flex items-center gap-1.5">
               <button
@@ -4895,13 +4919,13 @@ export default function App() {
             <div className="flex justify-between font-semibold text-purple-200">
               <span>Clúster de Mañana</span>
               <span className="font-mono-num">
-                Día {datosManana.clusterStats.dailyLlenos}/{datosManana.clusterStats.dailyTotal} · Mes{' '}
-                {datosManana.clusterStats.monthlyLlenos}/{datosManana.clusterStats.monthlyTotal}
+                Día {datosMananaReal.clusterStats.dailyLlenos}/{datosMananaReal.clusterStats.dailyTotal} · Mes{' '}
+                {datosMananaReal.clusterStats.monthlyLlenos}/{datosMananaReal.clusterStats.monthlyTotal}
               </span>
             </div>
             <div className="text-slate-300 mt-0.5">
-              {datosManana.clusterStats.faltantes.length > 0
-                ? `Pendiente: ${datosManana.clusterStats.faltantes.join(', ')}`
+              {datosMananaReal.clusterStats.faltantes.length > 0
+                ? `Pendiente: ${datosMananaReal.clusterStats.faltantes.join(', ')}`
                 : 'Clúster 100% completado.'}
             </div>
           </div>
@@ -4920,8 +4944,8 @@ export default function App() {
                     type="text"
                     className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white"
                     placeholder={fl.placeholder}
-                    value={datosManana.clusterObj[fl.key] || ''}
-                    onChange={(e) => setCampoCluster(datosManana.info.isoDate, fl.key, e.target.value)}
+                    value={datosMananaReal.clusterObj[fl.key] || ''}
+                    onChange={(e) => setCampoCluster(datosMananaReal.info.isoDate, fl.key, e.target.value)}
                   />
                 </label>
               ))}
@@ -4932,7 +4956,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
-                setClusterTargetIso(datosManana.info.isoDate);
+                setClusterTargetIso(datosMananaReal.info.isoDate);
                 updateUi({ mainTab: 'botmatrix', botMatrixTab: 'diarioCfg' });
                 setShowTomorrowPopup(false);
               }}
@@ -4940,12 +4964,12 @@ export default function App() {
             >
               Abrir Clúster Mañana
             </button>
-            {datosManana.horasVacias.length > 0 && (
+            {datosMananaReal.horasVacias.length > 0 && (
               <button
                 type="button"
                 onClick={() => {
-                  navegarAFechaSOP(datosManana.info.dateObj, {
-                    hora: datosManana.horasVacias[0],
+                  navegarAFechaSOP(datosMananaReal.info.dateObj, {
+                    hora: datosMananaReal.horasVacias[0],
                     mainTab: 'agenda',
                     navSubView: 'hora',
                     mobileDrill: 'hourCommand',

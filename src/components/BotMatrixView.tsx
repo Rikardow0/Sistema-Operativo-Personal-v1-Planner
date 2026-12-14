@@ -59,6 +59,7 @@ interface BotMatrixViewProps {
   selectedWeekNum: number;
   currentIsoWeekKey: string;
   fechaDiaActivo: FechaDiaInfo;
+  hoyRealInfo?: { isoDate: string; etiquetaCorta: string };
   fechasSemanaActiva: Record<DiaNombre, FechaDiaInfo>;
   info10y15Activo: { decenaLabel: string; quincenaLabel: string };
   nivelesEnfoque: Array<[string, string, string]>;
@@ -290,6 +291,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
             targetIso={props.clusterTargetIso}
             onChangeTargetIso={props.onChangeClusterTargetIso}
             fechaDiaActivo={props.fechaDiaActivo}
+            hoyRealInfo={props.hoyRealInfo}
             fechasSemanaActiva={props.fechasSemanaActiva}
             datosManana={props.datosManana}
             dailyClusters={props.dailyClusters}
