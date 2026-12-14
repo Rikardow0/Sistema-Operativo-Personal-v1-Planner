@@ -26,6 +26,7 @@ import type {
   FechaDiaInfo,
   SchedulesByDate,
 } from '../types/sop';
+import { parseIsoDate } from '../utils/dates';
 import {
   INFORME_CALENDAR_NAME,
   SCRIPT_CYCLE_TOKEN_LIMIT,
@@ -126,7 +127,9 @@ type PendingConfirmation =
 function formatEventTimeLabel(ev: GoogleCalendarEventItem): string {
   const raw = ev.start?.dateTime || ev.start?.date;
   if (!raw) return 'Sin fecha';
-  const dt = new Date(raw);
+  // Los eventos de todo el día vienen como "YYYY-MM-DD" sin hora; usar new Date(raw)
+  // los interpreta en UTC y los corre al día anterior en zonas horarias de América.
+  const dt = ev.start?.dateTime ? new Date(ev.start.dateTime) : parseIsoDate(raw);
   if (Number.isNaN(dt.getTime())) return raw;
   const dateStr = dt.toLocaleDateString('es-CO', {
     weekday: 'short',

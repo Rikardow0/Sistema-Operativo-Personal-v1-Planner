@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { BookOpen, Calendar, ChevronLeft, ChevronRight, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 
 export type MobileDrawerSide = 'left' | 'right';
 
@@ -49,11 +49,9 @@ export function MobileSideDrawers({
   enabled,
   leftTitle,
   leftSubtitle,
-  leftHandleLabel = 'Agenda',
   leftContent,
   rightTitle,
   rightSubtitle,
-  rightHandleLabel = 'Diario',
   rightContent,
 }: MobileSideDrawersProps) {
   const [openSide, setOpenSide] = useState<MobileDrawerSide | null>(null);
@@ -464,7 +462,7 @@ export function MobileSideDrawers({
           <ChevronLeft className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
         </div>
 
-        {/* Pestaña lateral izquierda físicamente unida al cajón (arrastrar o tocar) */}
+        {/* Luz lateral izquierda ultradiscreta unida al cajón (sin texto ni caja) */}
         <button
           type="button"
           data-mobile-drawer-handle="true"
@@ -485,28 +483,17 @@ export function MobileSideDrawers({
               setOpenSide((prev) => (prev === 'left' ? null : 'left'));
             }
           }}
-          className={`touch-none select-none absolute left-full top-[42%] -translate-y-1/2 w-7 min-h-[104px] py-2.5 px-1 bg-slate-900/95 hover:bg-slate-800 text-white border border-l-0 border-indigo-400/40 rounded-r-2xl shadow-[4px_6px_22px_rgba(2,6,23,0.4)] flex flex-col items-center justify-center gap-1.5 cursor-grab active:cursor-grabbing transition-opacity duration-150 focus-visible:outline-2 focus-visible:outline-indigo-400 ${
+          className={`group touch-none select-none absolute left-full top-[44%] -translate-y-1/2 w-7 h-28 bg-transparent flex items-center justify-start cursor-grab active:cursor-grabbing transition-opacity duration-200 focus-visible:outline-none ${
             hideLeftHandle ? 'opacity-0 pointer-events-none' : 'opacity-100 pointer-events-auto'
           }`}
         >
-          {/* Expansión táctil invisible para alcanzar objetivo >=44px sin ensanchar visualmente la pestaña */}
-          <span aria-hidden="true" className="absolute -inset-y-2 -right-3 left-0" />
-          <Calendar className="w-3.5 h-3.5 text-indigo-300 shrink-0" aria-hidden="true" />
-          <span
-            className="text-[10px] font-semibold tracking-wide text-slate-200 leading-none select-none"
-            style={{ writingMode: 'vertical-rl', transform: 'rotate(180deg)' }}
-          >
-            {leftHandleLabel}
-          </span>
           <span
             aria-hidden="true"
-            className="w-1 h-4 rounded-full bg-indigo-400/80 shrink-0"
-          />
-          <ChevronRight
-            className={`w-3 h-3 text-slate-300 shrink-0 transition-transform duration-200 ${
-              openSide === 'left' ? 'rotate-180' : ''
+            className={`rounded-r-full transition-all duration-200 group-focus-visible:ring-2 group-focus-visible:ring-indigo-300 ${
+              openSide === 'left' || isLeftDragging
+                ? 'w-[6px] h-24 bg-gradient-to-b from-indigo-200/70 via-indigo-400 to-indigo-200/70 shadow-[0_0_16px_3px_rgba(99,102,241,0.85)] opacity-100'
+                : 'w-[4px] h-20 bg-gradient-to-b from-indigo-400/20 via-indigo-400/85 to-indigo-400/20 shadow-[0_0_12px_2px_rgba(99,102,241,0.55)] opacity-65 group-hover:opacity-100 group-hover:w-[5px] group-active:opacity-100'
             }`}
-            aria-hidden="true"
           />
         </button>
       </aside>
@@ -559,7 +546,7 @@ export function MobileSideDrawers({
           <span>Desliza hacia la derecha para cerrar</span>
         </div>
 
-        {/* Pestaña lateral derecha físicamente unida al cajón (arrastrar o tocar) */}
+        {/* Luz lateral derecha ultradiscreta unida al cajón (sin texto ni caja) */}
         <button
           type="button"
           data-mobile-drawer-handle="true"
@@ -580,28 +567,17 @@ export function MobileSideDrawers({
               setOpenSide((prev) => (prev === 'right' ? null : 'right'));
             }
           }}
-          className={`touch-none select-none absolute right-full top-[42%] -translate-y-1/2 w-7 min-h-[104px] py-2.5 px-1 bg-slate-900/95 hover:bg-slate-800 text-white border border-r-0 border-cyan-400/40 rounded-l-2xl shadow-[-4px_6px_22px_rgba(2,6,23,0.4)] flex flex-col items-center justify-center gap-1.5 cursor-grab active:cursor-grabbing transition-opacity duration-150 focus-visible:outline-2 focus-visible:outline-cyan-400 ${
+          className={`group touch-none select-none absolute right-full top-[44%] -translate-y-1/2 w-7 h-28 bg-transparent flex items-center justify-end cursor-grab active:cursor-grabbing transition-opacity duration-200 focus-visible:outline-none ${
             hideRightHandle ? 'opacity-0 pointer-events-none' : 'opacity-100 pointer-events-auto'
           }`}
         >
-          {/* Expansión táctil invisible hacia adentro para facilitar el arrastre con el pulgar derecho */}
-          <span aria-hidden="true" className="absolute -inset-y-2 -left-3 right-0" />
-          <BookOpen className="w-3.5 h-3.5 text-cyan-300 shrink-0" aria-hidden="true" />
-          <span
-            className="text-[10px] font-semibold tracking-wide text-slate-200 leading-none select-none"
-            style={{ writingMode: 'vertical-rl' }}
-          >
-            {rightHandleLabel}
-          </span>
           <span
             aria-hidden="true"
-            className="w-1 h-4 rounded-full bg-cyan-400/80 shrink-0"
-          />
-          <ChevronLeft
-            className={`w-3 h-3 text-slate-300 shrink-0 transition-transform duration-200 ${
-              openSide === 'right' ? 'rotate-180' : ''
+            className={`rounded-l-full transition-all duration-200 group-focus-visible:ring-2 group-focus-visible:ring-cyan-300 ${
+              openSide === 'right' || isRightDragging
+                ? 'w-[6px] h-24 bg-gradient-to-b from-cyan-200/70 via-cyan-400 to-cyan-200/70 shadow-[0_0_16px_3px_rgba(34,211,238,0.85)] opacity-100'
+                : 'w-[4px] h-20 bg-gradient-to-b from-cyan-400/20 via-cyan-400/85 to-cyan-400/20 shadow-[0_0_12px_2px_rgba(34,211,238,0.55)] opacity-65 group-hover:opacity-100 group-hover:w-[5px] group-active:opacity-100'
             }`}
-            aria-hidden="true"
           />
         </button>
       </aside>

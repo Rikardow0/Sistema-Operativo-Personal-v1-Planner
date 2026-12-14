@@ -241,27 +241,30 @@ import {
   type SnoozedNotificationItem,
 } from './utils/notifications';
 
-const DEFAULT_UI_STATE: UiState = {
-  mainTab: 'agenda',
-  navSubView: 'semana',
-  mobileDrill: 'days',
-  agendaViewMode: 'tabla',
-  quickMarkMode: false,
-  modoBase24h: 'asignadas',
-  autoSyncHoy: true,
-  selectedBlockId: 'manana',
-  selectedPeriodo: 'P1',
-  selectedYear: String(new Date().getFullYear()),
-  selectedSemester: Math.floor(new Date().getMonth() / 6) + 1,
-  selectedTrimester: Math.floor(new Date().getMonth() / 3) + 1,
-  selectedMonthIdx: new Date().getMonth(),
-  selectedWeekNum: 1,
-  selectedDia: DIAS[(new Date().getDay() + 6) % 7],
-  selectedHora: 6,
-  botMatrixTab: 'enfoques',
-  toolsSubTab: 'pinceles',
-  diasReplica: [],
-};
+function buildDefaultUiState(now: Date = new Date()): UiState {
+  const info = mapearDateObjACalendarioSOP(now, now.getFullYear());
+  return {
+    mainTab: 'agenda',
+    navSubView: 'semana',
+    mobileDrill: 'days',
+    agendaViewMode: 'tabla',
+    quickMarkMode: false,
+    modoBase24h: 'asignadas',
+    autoSyncHoy: true,
+    selectedBlockId: 'manana',
+    selectedPeriodo: info.periodoId,
+    selectedYear: info.anio,
+    selectedSemester: Math.floor(info.mesIdx / 6) + 1,
+    selectedTrimester: Math.floor(info.mesIdx / 3) + 1,
+    selectedMonthIdx: info.mesIdx,
+    selectedWeekNum: info.semanaNum,
+    selectedDia: info.diaNombre,
+    selectedHora: 6,
+    botMatrixTab: 'enfoques',
+    toolsSubTab: 'pinceles',
+    diasReplica: [],
+  };
+}
 
 export default function App() {
   const [hydrated, setHydrated] = useState(false);
@@ -324,7 +327,7 @@ export default function App() {
   // Estados principales
   const [cicloConfig, setCicloConfig] = useState<CicloConfig | null>(null);
   const [setupYearInput, setSetupYearInput] = useState<number>(new Date().getFullYear());
-  const [uiState, setUiState] = useState<UiState>(DEFAULT_UI_STATE);
+  const [uiState, setUiState] = useState<UiState>(() => buildDefaultUiState());
 
   const [categorias, setCategorias] = useState<Record<string, Categoria>>(CANONES_PRECONFIGURADOS);
   const [bloquesDia, setBloquesDia] = useState<BloqueDia[]>(DEFAULT_BLOQUES_DIA);
@@ -368,6 +371,7 @@ export default function App() {
   const [newsRep, setNewsRep] = useState(1);
   const [tickerCycleKey, setTickerCycleKey] = useState(0);
   const [clusterTargetIso, setClusterTargetIso] = useState('');
+  const ultimoSyncIsoRef = useRef('');
   const [showTomorrowPopup, setShowTomorrowPopup] = useState(false);
   const [tomorrowPopupExpanded, setTomorrowPopupExpanded] = useState(false);
   const [showRadarPanel, setShowRadarPanel] = useState(false);
@@ -545,8 +549,10 @@ export default function App() {
   }, []);
 
   const resetEstadoEnMemoria = useCallback(() => {
+    ultimoSyncIsoRef.current = '';
+    setClusterTargetIso('');
     setCicloConfig(null);
-    setUiState(DEFAULT_UI_STATE);
+    setUiState(buildDefaultUiState());
     setCategorias(CANONES_PRECONFIGURADOS);
     setBloquesDia(DEFAULT_BLOQUES_DIA);
     setHistorialBloques([]);
@@ -1129,16 +1135,26 @@ export default function App() {
     return () => clearTimeout(t);
   }, [hydrated, cicloConfig, buildSnapshot, cloudUser, cloudHydrated, showSaveNotice, triggerJustSaved]);
 
+  // Año base efectivo: siempre cubre el año real actual para que "Hoy" nunca quede fuera de rango
+  const effectiveBaseYear = useMemo(() => {
+    const todayYear = parseIsoDate(realTodayIso).getFullYear();
+    const configured = Number(cicloConfig?.anioBase);
+    if (!Number.isFinite(configured) || configured <= 0) return todayYear;
+    if (todayYear < configured) return todayYear;
+    if (todayYear > configured + 15) return todayYear - 15;
+    return configured;
+  }, [cicloConfig?.anioBase, realTodayIso]);
+
   // Periodos presidenciales (4 periodos × 4 años = 16 años)
   const mapaPeriodos = useMemo(() => {
-    const base = Number(cicloConfig?.anioBase) || new Date().getFullYear();
+    const base = effectiveBaseYear;
     return {
       P1: { id: 'P1' as PeriodoId, label: 'P1', anios: [base, base + 1, base + 2, base + 3].map(String) },
       P2: { id: 'P2' as PeriodoId, label: 'P2', anios: [base + 4, base + 5, base + 6, base + 7].map(String) },
       P3: { id: 'P3' as PeriodoId, label: 'P3', anios: [base + 8, base + 9, base + 10, base + 11].map(String) },
       P4: { id: 'P4' as PeriodoId, label: 'P4', anios: [base + 12, base + 13, base + 14, base + 15].map(String) },
     };
-  }, [cicloConfig]);
+  }, [effectiveBaseYear]);
 
   const aniosDelPeriodoActivo = mapaPeriodos[uiState.selectedPeriodo]?.anios || ['2026', '2027', '2028', '2029'];
 
@@ -1191,20 +1207,17 @@ export default function App() {
     return () => window.removeEventListener('mouseup', stopPaint);
   }, []);
 
-  // Sincronización con hoy (con dependencias correctas en visibilitychange!)
-  const ultimoSyncIsoRef = useRef('');
+  // Sincronización con hoy (al iniciar, al cambiar de día a medianoche y al volver a la pestaña/PWA)
   const sincronizarConHoy = useCallback(
     (forzar = false, avisar = false) => {
       if (!cicloConfig) return;
       const hoy = new Date();
-      const base = Number(cicloConfig.anioBase) || hoy.getFullYear();
-      if (hoy.getFullYear() < base || hoy.getFullYear() > base + 15) {
-        if (avisar) showToast(`Hoy (${hoy.getFullYear()}) queda fuera de tu ciclo ${base}–${base + 15}`);
-        return;
-      }
+      const base = effectiveBaseYear;
       const info = mapearDateObjACalendarioSOP(hoy, base);
+      setRealTodayIso((prev) => (prev === info.isoDate ? prev : info.isoDate));
       if (!forzar && ultimoSyncIsoRef.current === info.isoDate) return;
       ultimoSyncIsoRef.current = info.isoDate;
+      setClusterTargetIso('');
       updateUi({
         selectedPeriodo: info.periodoId,
         selectedYear: info.anio,
@@ -1220,7 +1233,7 @@ export default function App() {
         showToast(`Sincronizado con hoy: ${info.diaNombre} ${info.diaNumero} de ${info.mesNombre}`);
       }
     },
-    [cicloConfig, showToast, updateUi]
+    [cicloConfig, effectiveBaseYear, showToast, updateUi]
   );
 
   useEffect(() => {
@@ -1232,19 +1245,29 @@ export default function App() {
   useEffect(() => {
     const refreshToday = () => {
       const isoNow = formatIsoDate(new Date());
-      setRealTodayIso((prev) => (prev === isoNow ? prev : isoNow));
+      setRealTodayIso((prev) => {
+        if (prev === isoNow) return prev;
+        if (uiState.autoSyncHoy) {
+          queueMicrotask(() => sincronizarConHoy(false, false));
+        }
+        return isoNow;
+      });
     };
     const alVolver = () => {
-      if (!document.hidden) {
+      if (document.visibilityState !== 'hidden') {
         refreshToday();
         if (uiState.autoSyncHoy) sincronizarConHoy(false, false);
       }
     };
     const timer = window.setInterval(refreshToday, 60_000);
     document.addEventListener('visibilitychange', alVolver);
+    window.addEventListener('focus', alVolver);
+    window.addEventListener('pageshow', alVolver);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', alVolver);
+      window.removeEventListener('focus', alVolver);
+      window.removeEventListener('pageshow', alVolver);
     };
   }, [uiState.autoSyncHoy, sincronizarConHoy]);
 
@@ -1538,21 +1561,21 @@ export default function App() {
     return resolverFechasNoPasadas(
       fechaDiaActivo.dateObj,
       realTodayDate,
-      cicloConfig?.anioBase || realTodayDate.getFullYear()
+      effectiveBaseYear
     );
-  }, [fechaDiaActivo.dateObj, realTodayIso, cicloConfig?.anioBase]);
+  }, [fechaDiaActivo.dateObj, realTodayIso, effectiveBaseYear]);
 
   const datosManana = useMemo(() => {
     const dNext = fechasNoPasadas.diaSiguienteInfo.dateObj;
     const { info, horasVacias } = obtenerHorasVaciasDeFecha(
       dNext,
       schedulesByDate,
-      cicloConfig?.anioBase || dNext.getFullYear()
+      effectiveBaseYear
     );
     const clusterObj = resolveClusterForDate(dailyClusters, info.isoDate);
     const clusterStats = contarCamposCluster(clusterObj);
     return { info, horasVacias, clusterObj, clusterStats };
-  }, [fechasNoPasadas, schedulesByDate, dailyClusters, cicloConfig]);
+  }, [fechasNoPasadas, schedulesByDate, dailyClusters, effectiveBaseYear]);
 
   // Diario & Proyecto de la semana (indexado por semana ISO!)
   const configDiarioSemanaActiva = useMemo(() => {
@@ -1994,7 +2017,7 @@ export default function App() {
       clusterIso?: string;
     } = {}
   ) => {
-    const info = mapearDateObjACalendarioSOP(dateObj, cicloConfig?.anioBase || new Date().getFullYear());
+    const info = mapearDateObjACalendarioSOP(dateObj, effectiveBaseYear);
     const patch: Partial<UiState> = {
       selectedPeriodo: info.periodoId,
       selectedYear: info.anio,
@@ -2479,7 +2502,7 @@ export default function App() {
     const refIso = fechasNoPasadas.diaReferenciaInfo.isoDate;
     const stHoy = contarCamposCluster(resolveClusterForDate(dailyClusters, refIso));
     if (stHoy.completo) return null;
-    const dpHoy = getDiarioProyectoDeDia(uiState.selectedDia);
+    const dpHoy = getDiarioProyectoDeDia(fechasNoPasadas.diaReferenciaInfo.diaNombre);
     return (
       <div className="bg-slate-900 text-white rounded-2xl p-4 border border-slate-800 flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1" data-spy-sensitive="true">
@@ -3886,20 +3909,37 @@ export default function App() {
                           </th>
                           {DIAS.map((d) => {
                             const fInfo = fechasSemanaActiva[d];
+                            const isHoy = fInfo.isoDate === realTodayIso;
                             const mks = evaluarMarcadoresDelDia(fInfo, calendarMarkers);
                             const rgsDia = rangosSemanaActiva[d] || [];
                             const stCl = contarCamposCluster(resolveClusterForDate(dailyClusters, fInfo.isoDate));
                             return (
-                              <th key={d} className="p-1.5 text-center align-top">
+                              <th
+                                key={d}
+                                className={`p-1.5 text-center align-top ${
+                                  isHoy
+                                    ? 'bg-indigo-50/90 dark:bg-indigo-950/60 ring-1 ring-inset ring-indigo-300 dark:ring-indigo-700'
+                                    : ''
+                                }`}
+                              >
                                 <button
                                   type="button"
                                   onClick={() => {
                                     updateUi({ selectedDia: d });
                                     setMiniInformeDia(d);
                                   }}
-                                  className="font-bold text-[11px] text-slate-800 dark:text-slate-100 hover:text-indigo-600 dark:hover:text-indigo-300 inline-flex items-center gap-0.5 cursor-pointer max-w-full"
+                                  className={`font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer max-w-full ${
+                                    isHoy
+                                      ? 'text-indigo-700 dark:text-indigo-300'
+                                      : 'text-slate-800 dark:text-slate-100 hover:text-indigo-600 dark:hover:text-indigo-300'
+                                  }`}
                                 >
                                   <span className="truncate">{fInfo.etiquetaCorta}</span>
+                                  {isHoy && (
+                                    <span className="text-[9px] font-bold text-indigo-600 dark:text-indigo-300 shrink-0">
+                                      · Hoy
+                                    </span>
+                                  )}
                                   <Info className="w-3 h-3 text-indigo-500 shrink-0" aria-hidden="true" />
                                 </button>
                                 <div
@@ -4168,10 +4208,11 @@ export default function App() {
           </div>
         </div>
 
-        {/* Menús laterales desplegables y arrastrables para celular (Izquierda: Agenda y Herramientas · Derecha: Diario y Clúster) */}
-        <MobileSideDrawers
-          enabled={isMobileViewActive}
-          leftTitle={`Semana ${uiState.selectedWeekNum} · ${MESES[uiState.selectedMonthIdx]}`}
+        {/* Menús laterales desplegables y arrastrables para celular (solo en el apartado de Agenda) */}
+        {uiState.mainTab === 'agenda' && (
+          <MobileSideDrawers
+            enabled={isMobileViewActive}
+            leftTitle={`Semana ${uiState.selectedWeekNum} · ${MESES[uiState.selectedMonthIdx]}`}
           leftSubtitle={`${mapaPeriodos[uiState.selectedPeriodo].label} · Año ${uiState.selectedYear}`}
           leftHandleLabel="Agenda"
           leftContent={(closeDrawer) => {
@@ -4400,7 +4441,7 @@ export default function App() {
           rightContent={(closeDrawer) => {
             const refIso = fechasNoPasadas.diaReferenciaInfo.isoDate;
             const stHoy = contarCamposCluster(resolveClusterForDate(dailyClusters, refIso));
-            const dpHoy = getDiarioProyectoDeDia(uiState.selectedDia);
+            const dpHoy = getDiarioProyectoDeDia(fechasNoPasadas.diaReferenciaInfo.diaNombre);
             const totalProgreso = Math.round(
               ((stHoy.monthlyLlenos + stHoy.dailyLlenos) / 9) * 100
             );
@@ -4490,6 +4531,7 @@ export default function App() {
             );
           }}
         />
+        )}
 
         {uiState.mainTab === 'agenda' ? (
           <div className="p-4 max-w-md mx-auto space-y-4 animate-fade-in">
@@ -4549,22 +4591,44 @@ export default function App() {
                   <div className="space-y-2.5">
                     {DIAS.map((dia) => {
                       const fInfo = fechasSemanaActiva[dia];
+                      const isHoy = fInfo.isoDate === realTodayIso;
                       const rgsDia = rangosSemanaActiva[dia] || [];
                       return (
                         <button
                           key={dia}
                           type="button"
                           onClick={() => updateUi({ selectedDia: dia, mobileDrill: 'blocks' })}
-                          className="w-full text-left bg-white dark:bg-slate-900 rounded-2xl p-3.5 border border-slate-200 dark:border-slate-800 flex items-center justify-between cursor-pointer"
+                          className={`w-full text-left rounded-2xl p-3.5 border flex items-center justify-between cursor-pointer transition-colors ${
+                            isHoy
+                              ? 'bg-indigo-50/70 dark:bg-indigo-950/40 border-indigo-300 dark:border-indigo-700'
+                              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
+                          }`}
                         >
                           <div className="flex items-center gap-3">
-                            <div className="w-11 h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex flex-col items-center justify-center font-mono-num font-bold text-slate-900 dark:text-slate-100">
+                            <div
+                              className={`w-11 h-11 rounded-xl border flex flex-col items-center justify-center font-mono-num font-bold ${
+                                isHoy
+                                  ? 'bg-indigo-600 border-indigo-500 text-white'
+                                  : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
+                              }`}
+                            >
                               <span className="text-sm">{fInfo.diaNumero}</span>
-                              <span className="text-[10px] text-slate-500 dark:text-slate-400">{fInfo.mesCorto}</span>
+                              <span
+                                className={`text-[10px] ${
+                                  isHoy ? 'text-indigo-100' : 'text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                {fInfo.mesCorto}
+                              </span>
                             </div>
                             <div>
-                              <span className="text-sm font-bold text-slate-900 dark:text-slate-100 block">
-                                {fInfo.diaNombre}
+                              <span className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                                <span>{fInfo.diaNombre}</span>
+                                {isHoy && (
+                                  <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                                    · Hoy
+                                  </span>
+                                )}
                               </span>
                               <span className="text-xs text-slate-500 dark:text-slate-400" data-spy-sensitive="true">
                                 {getDiarioProyectoDeDia(dia).diario} · {rgsDia.length} rango(s)
@@ -4902,7 +4966,7 @@ export default function App() {
           baseDate={fechasNoPasadas.diaReferenciaInfo.dateObj}
           schedulesByDate={schedulesByDate}
           dailyClusters={dailyClusters}
-          anioBase={cicloConfig.anioBase}
+          anioBase={effectiveBaseYear}
           onClose={() => setShowRadarPanel(false)}
           onJumpToHour={(d, h) =>
             navegarAFechaSOP(d, { hora: h, mainTab: 'agenda', navSubView: 'hora', mobileDrill: 'hourCommand' })

@@ -1648,6 +1648,52 @@ test('programmable notification engine evaluates daily, weekly, exact-date, inte
   }
 });
 
+test('parseIsoDate preserves exact local calendar date for YYYY-MM-DD and full ISO timestamps', async () => {
+  const { formatIsoDate, parseIsoDate } = await import('./dates');
+
+  const fromDateOnly = parseIsoDate('2026-12-14');
+  assert.equal(formatIsoDate(fromDateOnly), '2026-12-14');
+  assert.equal(fromDateOnly.getFullYear(), 2026);
+  assert.equal(fromDateOnly.getMonth(), 11);
+  assert.equal(fromDateOnly.getDate(), 14);
+
+  const fromUtcTimestamp = parseIsoDate('2026-12-14T00:00:00.000Z');
+  assert.equal(formatIsoDate(fromUtcTimestamp), '2026-12-14');
+  assert.equal(fromUtcTimestamp.getDate(), 14);
+
+  const fromOffsetTimestamp = parseIsoDate('2026-04-09T23:59:59-05:00');
+  assert.equal(formatIsoDate(fromOffsetTimestamp), '2026-04-09');
+  assert.equal(fromOffsetTimestamp.getDate(), 9);
+});
+
+test('mapearDateObjACalendarioSOP roundtrips cleanly through getFechaDia for every day across 2026-2028', async () => {
+  const { formatIsoDate, mapearDateObjACalendarioSOP } = await import('./dates');
+
+  const cursor = new Date(2026, 0, 1);
+  const end = new Date(2028, 11, 31);
+  let checkedDays = 0;
+
+  while (cursor <= end) {
+    const expectedIso = formatIsoDate(cursor);
+    const mapped = mapearDateObjACalendarioSOP(cursor, 2026);
+    const resolved = getFechaDia(mapped.anio, mapped.mesIdx, mapped.semanaNum, mapped.diaNombre);
+    assert.equal(
+      resolved.isoDate,
+      expectedIso,
+      `Mismatch on ${expectedIso}: mapped=${JSON.stringify({
+        anio: mapped.anio,
+        mesIdx: mapped.mesIdx,
+        semanaNum: mapped.semanaNum,
+        diaNombre: mapped.diaNombre,
+      })} resolved=${resolved.isoDate}`
+    );
+    cursor.setDate(cursor.getDate() + 1);
+    checkedDays++;
+  }
+
+  assert.equal(checkedDays, 365 + 365 + 366);
+});
+
 
 
 

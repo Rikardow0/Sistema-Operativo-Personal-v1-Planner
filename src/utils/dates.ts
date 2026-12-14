@@ -48,8 +48,12 @@ export function formatIsoDate(dateObj: Date): string {
 }
 
 export function parseIsoDate(isoDate: string): Date {
-  const [y, m, d] = String(isoDate || '2026-01-01').split('-').map(Number);
-  return new Date(y || 2026, (m || 1) - 1, d || 1);
+  const match = String(isoDate || '').trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (!match) return new Date(2026, 0, 1);
+  const y = Number(match[1]) || 2026;
+  const m = Number(match[2]) || 1;
+  const d = Number(match[3]) || 1;
+  return new Date(y, m - 1, d);
 }
 
 /** Clave de semana ISO-8601 (ej. "2026-W49") para referencias semanales sin colisiones. */

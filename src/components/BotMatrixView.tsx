@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Brain,
   CalendarCheck,
@@ -198,6 +198,10 @@ export function BotMatrixView(props: BotMatrixViewProps) {
   const [mkMes, setMkMes] = useState(0);
   const [mkIsoDate, setMkIsoDate] = useState(props.fechaDiaActivo.isoDate);
   const [mkColor, setMkColor] = useState('#059669');
+
+  useEffect(() => {
+    setMkIsoDate(props.fechaDiaActivo.isoDate);
+  }, [props.fechaDiaActivo.isoDate]);
 
   const tabs: Array<{ id: BotMatrixTab; label: string; Icon: typeof Target }> = [
     { id: 'enfoques', label: 'Enfoques', Icon: Target },
