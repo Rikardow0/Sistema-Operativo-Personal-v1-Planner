@@ -14,7 +14,7 @@ import {
 import { BTN, CARD, COLORES_SUBRAYADO, INP } from '../constants/catalogs';
 import type {
   Categoria,
-  DailyClusterEntry,
+  DailyClusterFieldKey,
   DailyClusters,
   DiaNombre,
   DiarioMatrix,
@@ -78,7 +78,7 @@ interface DiaryViewProps {
   dailyClusters: DailyClusters;
   schedulesByDate: SchedulesByDate;
   anioBase: number;
-  onSetCampoCluster: (isoDate: string, key: keyof DailyClusterEntry, valor: string) => void;
+  onSetCampoCluster: (isoDate: string, key: DailyClusterFieldKey, valor: string) => void;
   onNavigateToHour: (dateObj: Date, hora: number) => void;
   onSyncClusterWithDayFocus: (isoDate: string, text: string) => void;
   banner: React.ReactNode;

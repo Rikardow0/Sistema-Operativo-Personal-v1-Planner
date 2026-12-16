@@ -55,7 +55,6 @@ import {
   TIPOS_SEMANA,
 } from './constants/catalogs';
 import type {
-  AgendaViewMode,
   BloqueDia,
   BotMatrixTab,
   CalendarMarker,
@@ -64,7 +63,7 @@ import type {
   CHRItem,
   CicloConfig,
   CustomRangeSpace,
-  DailyClusterEntry,
+  DailyClusterFieldKey,
   DailyClusters,
   DailyObjective,
   DailyObjectiveMarks,
@@ -118,6 +117,8 @@ import {
   contarCamposCluster,
   isMonthlyClusterField,
   resolveClusterForDate,
+  toggleDailyLogroConseguido,
+  toggleDayReportLogroConseguido,
   verificarCumplimientoObjetivoEnFecha,
 } from './utils/metrics';
 import { construirPoolNoticias } from './utils/news';
@@ -189,6 +190,7 @@ import {
 } from './utils/antiSpy';
 
 import { AgendaAiModal } from './components/AgendaAiModal';
+import { AgendaToolbar } from './components/AgendaToolbar';
 import { AiSettingsModal, type AiSettingsInitialTab } from './components/AiSettingsModal';
 import {
   AntiSpyHeaderControl,
@@ -2278,12 +2280,20 @@ export default function App() {
     if (opciones.clusterIso) setClusterTargetIso(opciones.clusterIso);
   };
 
-  const setCampoCluster = (isoOrMonth: string, key: keyof DailyClusterEntry, valor: string) => {
+  const setCampoCluster = (isoOrMonth: string, key: DailyClusterFieldKey, valor: string) => {
     setDailyClusters((prev) => applyClusterFieldUpdate(prev, isoOrMonth, key, valor));
   };
 
-  const setCampoDayReport = (isoDate: string, key: keyof DailyClusterEntry, valor: string) => {
+  const setCampoDayReport = (isoDate: string, key: DailyClusterFieldKey, valor: string) => {
     setDailyClusters((prev) => applyDayReportClusterFieldUpdate(prev, isoDate, key, valor));
+  };
+
+  const toggleLogroConseguido = (isoDate: string) => {
+    setDailyClusters((prev) => toggleDailyLogroConseguido(prev, isoDate));
+  };
+
+  const toggleDayReportLogro = (isoDate: string) => {
+    setDailyClusters((prev) => toggleDayReportLogroConseguido(prev, isoDate));
   };
 
   const setEnfoqueNivel = (nivel: string, key: string, val: string) => {
@@ -2614,134 +2624,17 @@ export default function App() {
       selectedSemester: Math.floor(m / 6) + 1,
     });
 
-  const renderNavegador = () => {
-    const compactSel = `${SEL} !py-1 !px-2 text-xs shadow-2xs`;
-    return (
-      <div className="w-full flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <select
-            aria-label="Periodo presidencial"
-            className={compactSel}
-            value={uiState.selectedPeriodo}
-            onChange={(e) => updateUi({ selectedPeriodo: e.target.value as PeriodoId })}
-          >
-            {PERIODOS_PRESIDENCIALES.map((p) => (
-              <option key={p} value={p}>
-                {mapaPeriodos[p].label}
-              </option>
-            ))}
-          </select>
-          <select
-            aria-label="Año"
-            className={compactSel}
-            value={uiState.selectedYear}
-            onChange={(e) => updateUi({ selectedYear: e.target.value })}
-          >
-            {aniosDelPeriodoActivo.map((y) => (
-              <option key={y} value={y}>
-                Año {y}
-              </option>
-            ))}
-          </select>
-          <select
-            aria-label="Semestre"
-            className={compactSel}
-            value={Math.floor(uiState.selectedMonthIdx / 6) + 1}
-            onChange={(e) => irAMes((Number(e.target.value) - 1) * 6)}
-          >
-            <option value={1}>Semestre 1</option>
-            <option value={2}>Semestre 2</option>
-          </select>
-          <select
-            aria-label="Trimestre"
-            className={compactSel}
-            value={Math.floor(uiState.selectedMonthIdx / 3) + 1}
-            onChange={(e) => irAMes((Number(e.target.value) - 1) * 3)}
-          >
-            {[1, 2, 3, 4].map((t) => (
-              <option key={t} value={t}>
-                Q{t}
-              </option>
-            ))}
-          </select>
-          <select
-            aria-label="Mes"
-            className={compactSel}
-            value={uiState.selectedMonthIdx}
-            onChange={(e) => irAMes(Number(e.target.value))}
-          >
-            {MESES.map((m, i) => (
-              <option key={m} value={i}>
-                {m}
-              </option>
-            ))}
-          </select>
-          <select
-            aria-label="Semana"
-            className={compactSel}
-            value={uiState.selectedWeekNum}
-            onChange={(e) => updateUi({ selectedWeekNum: Number(e.target.value) })}
-          >
-            {[1, 2, 3, 4, 5].map((w) => (
-              <option key={w} value={w}>
-                Sem {w}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => {
-              setGcalPrefillSlot(null);
-              setGcalConnectError(null);
-              setShowGoogleCalendarModal(true);
-            }}
-            title="Sincronización bidireccional con Google Calendar (calendario Informe)"
-            className="bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/70 dark:text-emerald-200 dark:border-emerald-800/80 font-semibold text-xs px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors shadow-2xs"
-          >
-            <Calendar className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            <span>Google Calendar</span>
-            {gcalAccessToken && (
-              <span
-                className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"
-                title="Conectado"
-              />
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowSopTemplateModal(true)}
-            title="Abrir interfaz de Plantilla Semanal 7×24 y copiado de semanas"
-            className="bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/70 dark:text-indigo-200 dark:border-indigo-800/80 font-semibold text-xs px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors shadow-2xs"
-          >
-            <Zap className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            <span>Plantilla S.O.P.</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowAgendaAiModal(true)}
-            className="bg-indigo-600 hover:bg-indigo-500 text-white border border-indigo-500 font-semibold text-xs px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors shadow-xs"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-cyan-200 shrink-0" aria-hidden="true" />
-            <span>Rellenar con IA</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setAiSettingsInitialTab('conexion');
-              setShowAiSettingsModal(true);
-            }}
-            title="Configuración IA (Modo Proxy / Directo, modelo y cuentas con permiso)"
-            aria-label="Configuración IA"
-            className="bg-white hover:bg-slate-100 text-slate-600 hover:text-slate-900 border border-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300 dark:hover:text-white dark:border-slate-700 font-semibold text-xs p-1.5 rounded-lg inline-flex items-center justify-center cursor-pointer transition-colors shadow-2xs"
-          >
-            <Settings className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-    );
+  const stepAgendaWeek = (delta: -1 | 1) => {
+    const nextIso = sumarDiasAFechaIso(fechaDiaActivo.isoDate, delta * 7);
+    const mapped = mapearDateObjACalendarioSOP(parseIsoDate(nextIso), effectiveBaseYear);
+    updateUi({
+      selectedPeriodo: mapped.periodoId,
+      selectedYear: mapped.anio,
+      selectedMonthIdx: mapped.mesIdx,
+      selectedTrimester: Math.floor(mapped.mesIdx / 3) + 1,
+      selectedSemester: Math.floor(mapped.mesIdx / 6) + 1,
+      selectedWeekNum: mapped.semanaNum,
+    });
   };
 
   const renderBannerDiarioSemana = () => {
@@ -2796,50 +2689,47 @@ export default function App() {
     );
   };
 
-  const renderBarraVistasAgenda = () => {
-    const stSintesisDia = contarCamposCluster(resolveClusterForDate(dailyClusters, fechaDiaActivo.isoDate));
+  const renderAgendaToolbar = (compact = false, showWeekControls = true) => {
+    const clusterDiaActivo = resolveClusterForDate(dailyClusters, fechaDiaActivo.isoDate);
+    const stSintesisDia = contarCamposCluster(clusterDiaActivo);
+    const planBrushTone = !planBrushActive
+      ? 'default'
+      : activeBrushTool.kind === 'markX'
+        ? 'markX'
+        : activeBrushTool.kind === 'eraser'
+          ? 'eraser'
+          : 'cat';
+    const planBrushLabel =
+      activeBrushTool.kind === 'markX'
+        ? 'Pincel: Marcar (X)'
+        : activeBrushTool.kind === 'eraser'
+          ? 'Pincel: Borrador'
+          : `Pincel: ${categorias[activeBrushTool.catKey]?.shortLabel || 'Categoría'}`;
+
     return (
-    <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 dark:bg-slate-800/80 p-1.5 rounded-xl border border-slate-200 dark:border-slate-700">
-      <button
-        type="button"
-        onClick={() => sincronizarConHoy(true, true)}
-        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 dark:bg-slate-950 hover:bg-slate-800 text-white whitespace-nowrap cursor-pointer"
-      >
-        Ir a hoy
-      </button>
-      <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 px-2 cursor-pointer">
-        <input
-          type="checkbox"
-          checked={uiState.autoSyncHoy}
-          onChange={() => updateUi({ autoSyncHoy: !uiState.autoSyncHoy })}
-        />
-        Auto-hoy
-      </label>
-      {(
-        [
-          ['tabla', 'Tabla 24h'],
-          ['tableroDoble', 'Tablero Doble'],
-          ['modoManana', 'Lectura Matutina'],
-        ] as Array<[AgendaViewMode, string]>
-      ).map(([id, label]) => (
-        <button
-          key={id}
-          type="button"
-          aria-pressed={uiState.agendaViewMode === id}
-          onClick={() => updateUi({ agendaViewMode: id })}
-          className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-            uiState.agendaViewMode === id
-              ? 'bg-indigo-600 text-white shadow-sm'
-              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200/80 dark:border-slate-700'
-          }`}
-        >
-          {label}
-        </button>
-      ))}
-      <button
-        type="button"
-        aria-pressed={planBrushActive}
-        onClick={() => {
+      <AgendaToolbar
+        compact={compact}
+        showWeekControls={showWeekControls}
+        selectedPeriodo={uiState.selectedPeriodo}
+        mapaPeriodos={mapaPeriodos}
+        selectedYear={uiState.selectedYear}
+        aniosDelPeriodoActivo={aniosDelPeriodoActivo}
+        selectedMonthIdx={uiState.selectedMonthIdx}
+        selectedWeekNum={uiState.selectedWeekNum}
+        autoSyncHoy={uiState.autoSyncHoy}
+        onChangePeriodo={(p) => updateUi({ selectedPeriodo: p })}
+        onChangeYear={(y) => updateUi({ selectedYear: y })}
+        onChangeMonth={irAMes}
+        onChangeWeek={(w) => updateUi({ selectedWeekNum: w })}
+        onStepWeek={stepAgendaWeek}
+        onGoToday={() => sincronizarConHoy(true, true)}
+        onToggleAutoSyncHoy={() => updateUi({ autoSyncHoy: !uiState.autoSyncHoy })}
+        agendaViewMode={uiState.agendaViewMode}
+        onChangeAgendaViewMode={(mode) => updateUi({ agendaViewMode: mode })}
+        planBrushActive={planBrushActive}
+        planBrushLabel={planBrushLabel}
+        planBrushTone={planBrushTone}
+        onTogglePlanBrush={() => {
           const nextActive = !planBrushActive;
           setPlanBrushActive(nextActive);
           if (uiState.quickMarkMode) updateUi({ quickMarkMode: false });
@@ -2850,48 +2740,27 @@ export default function App() {
             showToast('Modo Pincel activo: elige una categoría en Progreso Sem y arrastra sobre el calendario');
           }
         }}
-        className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer ${
-          planBrushActive
-            ? activeBrushTool.kind === 'markX'
-              ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
-              : activeBrushTool.kind === 'eraser'
-                ? 'bg-rose-600 text-white border-rose-700 shadow-xs'
-                : 'bg-indigo-600 text-white border-indigo-700 shadow-xs'
-            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
-        }`}
-      >
-        <Paintbrush className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-        <span>
-          {planBrushActive
-            ? activeBrushTool.kind === 'markX'
-              ? 'Pincel: Marcar (X)'
-              : activeBrushTool.kind === 'eraser'
-                ? 'Pincel: Borrador'
-                : `Pincel: ${categorias[activeBrushTool.catKey]?.shortLabel || 'Categoría'}`
-            : 'Modo Planificar'}
-        </span>
-      </button>
-      <button
-        type="button"
-        onClick={() => setSynthesisTargetIso(fechaDiaActivo.isoDate)}
-        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-indigo-800 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-800/70 whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
-      >
-        <Compass className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-        <span>
-          Síntesis del Día ({stSintesisDia.dailyLlenos}/{stSintesisDia.dailyTotal})
-        </span>
-      </button>
-      <button
-        type="button"
-        onClick={() => {
+        sintesisLlenos={stSintesisDia.dailyLlenos}
+        sintesisTotal={stSintesisDia.dailyTotal}
+        logroDiaActivoOk={Boolean(clusterDiaActivo.logroConseguido)}
+        onOpenSynthesis={() => setSynthesisTargetIso(fechaDiaActivo.isoDate)}
+        gcalConnected={Boolean(gcalAccessToken)}
+        onOpenGoogleCalendar={() => {
+          setGcalPrefillSlot(null);
+          setGcalConnectError(null);
+          setShowGoogleCalendarModal(true);
+        }}
+        onOpenSopTemplate={() => setShowSopTemplateModal(true)}
+        onOpenAgendaAi={() => setShowAgendaAiModal(true)}
+        onOpenAiSettings={() => {
+          setAiSettingsInitialTab('conexion');
+          setShowAiSettingsModal(true);
+        }}
+        onOpenSundayWizard={() => {
           setSundayStep(1);
           setShowSundayWizard(true);
         }}
-        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900/60 text-amber-900 dark:text-amber-200 border border-amber-200 dark:border-amber-800/70 whitespace-nowrap cursor-pointer"
-      >
-        Planificar Semana
-      </button>
-    </div>
+      />
     );
   };
 
@@ -4109,12 +3978,8 @@ export default function App() {
           <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 min-w-0 overflow-hidden transition-colors">
             {uiState.mainTab === 'agenda' ? (
               <div className="flex flex-col gap-4 animate-fade-in">
-                <div className="w-full rounded-xl bg-slate-50/90 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/70 px-3 py-2.5 transition-colors">
-                  {renderNavegador()}
-                </div>
-
+                {renderAgendaToolbar(false, uiState.navSubView === 'semana')}
                 {renderBannerDiarioSemana()}
-                {uiState.navSubView === 'semana' && renderBarraVistasAgenda()}
 
                 {uiState.navSubView !== 'semana' ? (
                   renderHourCommandView(false)
@@ -4173,6 +4038,7 @@ export default function App() {
                     dayMetrics={metricasCumplimientoSem.porDia[uiState.selectedDia]}
                     onToggleCumplimientoHora={(d, h) => toggleCumplimientoHora(d, h)}
                     onToggleObjetivoFranklin={toggleObjetivoFranklin}
+                    onToggleLogroConseguido={toggleLogroConseguido}
                   />
                 ) : (
                   <div className="w-full overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
@@ -4198,7 +4064,9 @@ export default function App() {
                             const isHoy = fInfo.isoDate === realTodayIso;
                             const mks = evaluarMarcadoresDelDia(fInfo, calendarMarkers);
                             const rgsDia = rangosSemanaActiva[d] || [];
-                            const stCl = contarCamposCluster(resolveClusterForDate(dailyClusters, fInfo.isoDate));
+                            const clusterDiaCol = resolveClusterForDate(dailyClusters, fInfo.isoDate);
+                            const stCl = contarCamposCluster(clusterDiaCol);
+                            const logroDiaOk = Boolean(clusterDiaCol.logroConseguido);
                             return (
                               <th
                                 key={d}
@@ -4238,16 +4106,23 @@ export default function App() {
                                       updateUi({ selectedDia: d });
                                       setSynthesisTargetIso(fInfo.isoDate);
                                     }}
-                                    title={`Editar Síntesis y Dirección de ${fInfo.etiquetaCorta}`}
-                                    aria-label={`Síntesis de ${fInfo.etiquetaCorta} (${stCl.dailyLlenos} de ${stCl.dailyTotal})`}
+                                    title={
+                                      logroDiaOk
+                                        ? `Editar Síntesis y Dirección de ${fInfo.etiquetaCorta} · Logro conseguido`
+                                        : `Editar Síntesis y Dirección de ${fInfo.etiquetaCorta}`
+                                    }
+                                    aria-label={`Síntesis de ${fInfo.etiquetaCorta} (${stCl.dailyLlenos} de ${stCl.dailyTotal})${logroDiaOk ? ' · Logro conseguido' : ''}`}
                                     className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-md border transition-colors inline-flex items-center gap-1 cursor-pointer max-w-full ${
-                                      stCl.dailyCompleto
+                                      stCl.dailyCompleto || logroDiaOk
                                         ? 'bg-emerald-50/80 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/70 hover:bg-emerald-100 dark:hover:bg-emerald-900/60'
                                         : 'bg-white/80 dark:bg-slate-900/80 text-indigo-700 dark:text-indigo-300 border-indigo-200/80 dark:border-indigo-800/70 hover:bg-indigo-50 dark:hover:bg-indigo-950/60'
                                     }`}
                                   >
                                     <Compass className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
                                     <span className="truncate">Síntesis {stCl.dailyLlenos}/{stCl.dailyTotal}</span>
+                                    {logroDiaOk && (
+                                      <Check className="w-2.5 h-2.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                                    )}
                                   </button>
                                 </div>
                                 {(mks.length > 0 || rgsDia.length > 0) && (
@@ -4859,7 +4734,7 @@ export default function App() {
           <div className="p-4 max-w-md mx-auto space-y-4 animate-fade-in">
             {uiState.mobileDrill === 'days' && (
               <>
-                {renderBarraVistasAgenda()}
+                {renderAgendaToolbar(true, true)}
 
                 {uiState.agendaViewMode === 'tableroDoble' ? (
                   <DualBoardView
@@ -4908,6 +4783,7 @@ export default function App() {
                     dayMetrics={metricasCumplimientoSem.porDia[uiState.selectedDia]}
                     onToggleCumplimientoHora={(d, h) => toggleCumplimientoHora(d, h)}
                     onToggleObjetivoFranklin={toggleObjetivoFranklin}
+                    onToggleLogroConseguido={toggleLogroConseguido}
                   />
                 ) : (
                   <div className="space-y-2.5">
@@ -4995,17 +4871,24 @@ export default function App() {
                     <Sun className={`w-5 h-5 ${b.iconColor}`} aria-hidden="true" />
                   </button>
                 ))}
-                <button
-                  type="button"
-                  onClick={() => setSynthesisTargetIso(fechaDiaActivo.isoDate)}
-                  className="w-full py-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-indigo-800 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-800/70 font-semibold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <Compass className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>
-                    Síntesis y Dirección del Día (
-                    {contarCamposCluster(resolveClusterForDate(dailyClusters, fechaDiaActivo.isoDate)).dailyLlenos}/2)
-                  </span>
-                </button>
+                {(() => {
+                  const clusterMob = resolveClusterForDate(dailyClusters, fechaDiaActivo.isoDate);
+                  const stMob = contarCamposCluster(clusterMob);
+                  const logroMobOk = Boolean(clusterMob.logroConseguido);
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => setSynthesisTargetIso(fechaDiaActivo.isoDate)}
+                      className="w-full py-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-indigo-800 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-800/70 font-semibold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Compass className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Síntesis y Dirección del Día ({stMob.dailyLlenos}/2)</span>
+                      {logroMobOk && (
+                        <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                      )}
+                    </button>
+                  );
+                })()}
                 <button
                   type="button"
                   onClick={() => setMiniInformeDia(uiState.selectedDia)}
@@ -5334,6 +5217,7 @@ export default function App() {
             setMiniInformeDia(d);
           }}
           onSetCampoCluster={setCampoDayReport}
+          onToggleLogroConseguido={toggleDayReportLogro}
           onGoRanges={() => {
             setMiniInformeDia(null);
             updateUi({ mainTab: 'botmatrix', botMatrixTab: 'ciclos10y15' });
@@ -5364,6 +5248,7 @@ export default function App() {
           schedulesByDate={schedulesByDate}
           anioBase={effectiveBaseYear}
           onSetCampoCluster={setCampoCluster}
+          onToggleLogroConseguido={toggleLogroConseguido}
           onNavigateToHour={(d, h) =>
             navegarAFechaSOP(d, {
               hora: h,

@@ -1,7 +1,7 @@
-import { Clock, Compass, Link2, X } from 'lucide-react';
+import { Check, Clock, Compass, Link2, Trophy, X } from 'lucide-react';
 import { CLUSTER_FIELDS, DIAS, INP } from '../constants/catalogs';
 import type {
-  DailyClusterEntry,
+  DailyClusterFieldKey,
   DailyClusters,
   DiaNombre,
   FechaDiaInfo,
@@ -19,7 +19,8 @@ interface DaySynthesisModalProps {
   dailyClusters: DailyClusters;
   schedulesByDate: SchedulesByDate;
   anioBase: number;
-  onSetCampoCluster: (isoDate: string, key: keyof DailyClusterEntry, valor: string) => void;
+  onSetCampoCluster: (isoDate: string, key: DailyClusterFieldKey, valor: string) => void;
+  onToggleLogroConseguido: (isoDate: string) => void;
   onNavigateToHour: (dateObj: Date, hora: number) => void;
   onSyncWithDayFocus?: (isoDate: string, text: string) => void;
   onClose: () => void;
@@ -35,12 +36,14 @@ export function DaySynthesisModal({
   schedulesByDate,
   anioBase,
   onSetCampoCluster,
+  onToggleLogroConseguido,
   onNavigateToHour,
   onSyncWithDayFocus,
   onClose,
 }: DaySynthesisModalProps) {
   const activeIso = targetIso || hoyRealInfo.isoDate;
   const clusterActual = resolveClusterForDate(dailyClusters, activeIso);
+  const logroConseguido = Boolean(clusterActual.logroConseguido);
   const dailyStats = contarCamposDiariosCluster(clusterActual);
   const mananaStats = contarCamposDiariosCluster(
     resolveClusterForDate(dailyClusters, mananaRealInfo.isoDate)
@@ -143,9 +146,9 @@ export function DaySynthesisModal({
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
             {DIAS.map((dName) => {
               const fDia = fechasSemanaActiva[dName];
-              const stDia = contarCamposDiariosCluster(
-                resolveClusterForDate(dailyClusters, fDia.isoDate)
-              );
+              const clusterDia = resolveClusterForDate(dailyClusters, fDia.isoDate);
+              const stDia = contarCamposDiariosCluster(clusterDia);
+              const logroOkDia = Boolean(clusterDia.logroConseguido);
               const active = fDia.isoDate === activeIso;
               const esHoyStrip = fDia.isoDate === hoyRealInfo.isoDate;
               return (
@@ -168,6 +171,12 @@ export function DaySynthesisModal({
                   <span className="font-mono-num text-[10px] opacity-80">
                     {stDia.llenos}/{stDia.total}
                   </span>
+                  {logroOkDia && (
+                    <Check
+                      className={`w-3 h-3 shrink-0 ${active ? 'text-emerald-300' : 'text-emerald-600 dark:text-emerald-400'}`}
+                      aria-hidden="true"
+                    />
+                  )}
                 </button>
               );
             })}
@@ -208,23 +217,65 @@ export function DaySynthesisModal({
 
         {/* Campos editables de Síntesis y Dirección del Día */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {grupoSintesis.map((fl) => (
-            <label
-              key={fl.key}
-              className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 rounded-xl p-3 block"
-            >
-              <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1.5">
-                {fl.label}
-              </span>
-              <input
-                type="text"
-                className={INP}
-                placeholder={fl.placeholder}
-                value={clusterActual[fl.key] || ''}
-                onChange={(e) => onSetCampoCluster(activeIso, fl.key, e.target.value)}
-              />
-            </label>
-          ))}
+          {grupoSintesis.map((fl) => {
+            const isLogro = fl.key === 'logro';
+            return (
+              <div
+                key={fl.key}
+                className={`border rounded-xl p-3 transition-colors ${
+                  isLogro && logroConseguido
+                    ? 'bg-emerald-50/70 dark:bg-emerald-950/35 border-emerald-300 dark:border-emerald-800/80'
+                    : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700/80'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label
+                    htmlFor={`synthesis-field-${fl.key}`}
+                    className="text-xs font-semibold text-slate-700 dark:text-slate-300"
+                  >
+                    {fl.label}
+                  </label>
+                  {isLogro && (
+                    <button
+                      type="button"
+                      aria-pressed={logroConseguido}
+                      title={
+                        logroConseguido
+                          ? `Logro conseguido en ${infoTarget.etiquetaCorta} (clic para desmarcar)`
+                          : `Marcar logro de ${infoTarget.etiquetaCorta} como conseguido`
+                      }
+                      aria-label={
+                        logroConseguido
+                          ? `Desmarcar logro del día (${infoTarget.etiquetaCorta}) conseguido`
+                          : `Marcar logro del día (${infoTarget.etiquetaCorta}) como conseguido`
+                      }
+                      onClick={() => onToggleLogroConseguido(activeIso)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 border transition-colors cursor-pointer shrink-0 ${
+                        logroConseguido
+                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600'
+                          : 'bg-white dark:bg-slate-900 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-300 dark:hover:border-emerald-700'
+                      }`}
+                    >
+                      {logroConseguido ? (
+                        <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                      ) : (
+                        <Trophy className="w-3.5 h-3.5 text-amber-500" aria-hidden="true" />
+                      )}
+                      <span>{logroConseguido ? 'Conseguido' : 'Marcar conseguido'}</span>
+                    </button>
+                  )}
+                </div>
+                <input
+                  id={`synthesis-field-${fl.key}`}
+                  type="text"
+                  className={INP}
+                  placeholder={fl.placeholder}
+                  value={clusterActual[fl.key] || ''}
+                  onChange={(e) => onSetCampoCluster(activeIso, fl.key, e.target.value)}
+                />
+              </div>
+            );
+          })}
         </div>
 
         {/* Pie con acciones rápidas */}

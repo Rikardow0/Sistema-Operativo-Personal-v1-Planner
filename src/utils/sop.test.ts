@@ -1789,4 +1789,35 @@ test('day mini report cluster edits stay strictly isolated to the selected day w
   assert.equal(resolveClusterForDayReport(clusters, '2026-12-17').audiolibro, 'Nuevo valor mensual');
 });
 
+test('toggleDailyLogroConseguido and toggleDayReportLogroConseguido mark daily achievements cleanly and preserve isolation', async () => {
+  const {
+    resolveClusterForDayReport,
+    toggleDailyLogroConseguido,
+    toggleDayReportLogroConseguido,
+  } = await import('./metrics');
+
+  let clusters = applyClusterFieldUpdate({}, '2026-12-16', 'logro', 'Cerrar sprint');
+  assert.equal(Boolean(resolveClusterForDate(clusters, '2026-12-16').logroConseguido), false);
+
+  // Toggle ON for 2026-12-16
+  clusters = toggleDailyLogroConseguido(clusters, '2026-12-16');
+  assert.equal(resolveClusterForDate(clusters, '2026-12-16').logroConseguido, true);
+  assert.equal(resolveClusterForDate(clusters, '2026-12-16').logro, 'Cerrar sprint');
+  // Other day unaffected
+  assert.equal(Boolean(resolveClusterForDate(clusters, '2026-12-17').logroConseguido), false);
+
+  // Mini Informe inherits true when no override exists yet, then toggles independently
+  assert.equal(resolveClusterForDayReport(clusters, '2026-12-16').logroConseguido, true);
+  clusters = toggleDayReportLogroConseguido(clusters, '2026-12-16');
+  assert.equal(Boolean(resolveClusterForDayReport(clusters, '2026-12-16').logroConseguido), false);
+  // Main day synthesis remains true
+  assert.equal(resolveClusterForDate(clusters, '2026-12-16').logroConseguido, true);
+
+  // Toggle OFF on main day
+  clusters = toggleDailyLogroConseguido(clusters, '2026-12-16');
+  assert.equal(Boolean(resolveClusterForDate(clusters, '2026-12-16').logroConseguido), false);
+  assert.equal(resolveClusterForDate(clusters, '2026-12-16').logro, 'Cerrar sprint');
+});
+
+
 

@@ -1,9 +1,9 @@
 import { useMemo } from 'react';
-import { X } from 'lucide-react';
+import { Check, Trophy, X } from 'lucide-react';
 import { BTN, CLUSTER_FIELDS, DIAS, HORAS, INP, MESES } from '../constants/catalogs';
 import type {
   ActiveRangeInfo,
-  DailyClusterEntry,
+  DailyClusterFieldKey,
   DailyClusters,
   DailyObjective,
   DiaNombre,
@@ -527,6 +527,7 @@ export function DayMiniReportModal({
   enfoquesMatrix,
   onSelectDia,
   onSetCampoCluster,
+  onToggleLogroConseguido,
   onGoRanges,
   onGoTasks,
   onAssignTaskToDay,
@@ -548,7 +549,8 @@ export function DayMiniReportModal({
   currentIsoWeekKey: string;
   enfoquesMatrix: EnfoquesMatrix;
   onSelectDia: (d: DiaNombre) => void;
-  onSetCampoCluster: (iso: string, key: keyof DailyClusterEntry, val: string) => void;
+  onSetCampoCluster: (iso: string, key: DailyClusterFieldKey, val: string) => void;
+  onToggleLogroConseguido: (iso: string) => void;
   onGoRanges: () => void;
   onGoTasks: () => void;
   onAssignTaskToDay: (t: TaskItem, d: DiaNombre) => void;
@@ -558,6 +560,7 @@ export function DayMiniReportModal({
   const rgsHoy = rangosSemanaActiva[dia] || [];
   const dpHoy = getDiarioProyectoDeDia(dia);
   const cHoy = resolveClusterForDayReport(dailyClusters, fInfo.isoDate);
+  const logroConseguido = Boolean(cHoy.logroConseguido);
   const stCluster = contarCamposCluster(cHoy);
   const tareasSinAsignar = tasks.filter((t) => !t.asignada);
   const notasDelDia = diaryEntries.filter((n) => n.fecha === fInfo.isoDate);
@@ -719,20 +722,60 @@ export function DayMiniReportModal({
             </span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            {CLUSTER_FIELDS.map((fl) => (
-              <label key={fl.key} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2 block">
-                <span className="text-[11px] font-semibold text-purple-700 dark:text-purple-300 block truncate">
-                  {fl.label}
-                </span>
-                <input
-                  type="text"
-                  className="w-full text-xs text-slate-800 dark:text-slate-100 bg-transparent border-b border-transparent focus:border-purple-400 focus:outline-none mt-1"
-                  placeholder="Sin definir..."
-                  value={cHoy[fl.key] || ''}
-                  onChange={(e) => onSetCampoCluster(fInfo.isoDate, fl.key, e.target.value)}
-                />
-              </label>
-            ))}
+            {CLUSTER_FIELDS.map((fl) => {
+              const isLogro = fl.key === 'logro';
+              return (
+                <div
+                  key={fl.key}
+                  className={`border rounded-lg p-2 transition-colors ${
+                    isLogro && logroConseguido
+                      ? 'bg-emerald-50/70 dark:bg-emerald-950/35 border-emerald-300 dark:border-emerald-800/80'
+                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <label
+                      htmlFor={`mini-report-field-${fl.key}`}
+                      className="text-[11px] font-semibold text-purple-700 dark:text-purple-300 truncate"
+                    >
+                      {fl.label}
+                    </label>
+                    {isLogro && (
+                      <button
+                        type="button"
+                        aria-pressed={logroConseguido}
+                        aria-label={
+                          logroConseguido
+                            ? 'Desmarcar logro del día conseguido'
+                            : 'Marcar logro del día como conseguido'
+                        }
+                        onClick={() => onToggleLogroConseguido(fInfo.isoDate)}
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-semibold inline-flex items-center gap-1 border transition-colors cursor-pointer shrink-0 ${
+                          logroConseguido
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300'
+                        }`}
+                      >
+                        {logroConseguido ? (
+                          <Check className="w-3 h-3" aria-hidden="true" />
+                        ) : (
+                          <Trophy className="w-3 h-3 text-amber-500" aria-hidden="true" />
+                        )}
+                        <span>{logroConseguido ? 'Conseguido' : 'Logrado'}</span>
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    id={`mini-report-field-${fl.key}`}
+                    type="text"
+                    className="w-full text-xs text-slate-800 dark:text-slate-100 bg-transparent border-b border-transparent focus:border-purple-400 focus:outline-none mt-1"
+                    placeholder="Sin definir..."
+                    value={cHoy[fl.key] || ''}
+                    onChange={(e) => onSetCampoCluster(fInfo.isoDate, fl.key, e.target.value)}
+                  />
+                </div>
+              );
+            })}
           </div>
         </div>
 

@@ -29,7 +29,7 @@ import type {
   CeldaHora,
   CHRItem,
   CustomRangeSpace,
-  DailyClusterEntry,
+  DailyClusterFieldKey,
   DailyClusters,
   DailyObjective,
   DailyObjectiveMarks,
@@ -99,7 +99,7 @@ interface BotMatrixViewProps {
   dailyClusters: DailyClusters;
   schedulesByDate: SchedulesByDate;
   anioBase: number;
-  onSetCampoCluster: (isoDate: string, key: keyof DailyClusterEntry, valor: string) => void;
+  onSetCampoCluster: (isoDate: string, key: DailyClusterFieldKey, valor: string) => void;
   onNavigateToHour: (dateObj: Date, hora: number) => void;
   onSyncClusterWithDayFocus: (isoDate: string, text: string) => void;
   bloquesDia: BloqueDia[];

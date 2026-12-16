@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Calendar, ChevronLeft, ChevronRight } from 'lucide-react';
 import { CARD, CLUSTER_FIELDS, INP, MESES } from '../constants/catalogs';
-import type { DailyClusterEntry, DailyClusters } from '../types/sop';
+import type { DailyClusterFieldKey, DailyClusters } from '../types/sop';
 import {
   contarCamposMensualesCluster,
   getClusterMonthKey,
@@ -14,7 +14,7 @@ interface ClusterSkillPanelProps {
   /** Mes real actual (YYYY-MM) para ofrecer acceso rápido "Mes actual" */
   currentMonthKey?: string;
   dailyClusters: DailyClusters;
-  onSetCampoCluster: (monthKey: string, key: keyof DailyClusterEntry, valor: string) => void;
+  onSetCampoCluster: (monthKey: string, key: DailyClusterFieldKey, valor: string) => void;
 }
 
 export function formatClusterMonthLabel(monthKey: string): string {

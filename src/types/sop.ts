@@ -266,12 +266,20 @@ export interface DiaryEntry {
   notificar: boolean;
 }
 
-export type DailyClusterEntry = Partial<
-  Record<
-    'tema' | 'logro' | 'pildoras' | 'podcast' | 'audiolibro' | 'libro' | 'cursos' | 'documental' | 'teoria',
-    string
-  >
->;
+export type DailyClusterFieldKey =
+  | 'tema'
+  | 'logro'
+  | 'pildoras'
+  | 'podcast'
+  | 'audiolibro'
+  | 'libro'
+  | 'cursos'
+  | 'documental'
+  | 'teoria';
+
+export type DailyClusterEntry = Partial<Record<DailyClusterFieldKey, string>> & {
+  logroConseguido?: boolean;
+};
 
 export type DailyClusters = Record<string, DailyClusterEntry>;
 

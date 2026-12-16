@@ -1,3 +1,4 @@
+import { Check, Trophy } from 'lucide-react';
 import { CANONES_PRECONFIGURADOS } from '../constants/catalogs';
 import type {
   ActiveRangeInfo,
@@ -31,6 +32,7 @@ interface MorningReadViewProps {
   dayMetrics: DayComplianceMetric | undefined;
   onToggleCumplimientoHora: (dia: DiaNombre, hora: number) => void;
   onToggleObjetivoFranklin: (obj: DailyObjective, iso: string) => void;
+  onToggleLogroConseguido: (isoDate: string) => void;
 }
 
 export function MorningReadView({
@@ -51,9 +53,11 @@ export function MorningReadView({
   dayMetrics,
   onToggleCumplimientoHora,
   onToggleObjetivoFranklin,
+  onToggleLogroConseguido,
 }: MorningReadViewProps) {
   const iso = fechaDiaActivo.isoDate;
   const objs = dailyObjectives.filter((o) => o.activo !== false);
+  const logroConseguido = Boolean(clusterHoy.logroConseguido);
 
   return (
     <section
@@ -68,9 +72,33 @@ export function MorningReadView({
           Enfoque{enfoqueVigente ? ` (${enfoqueVigente[0]})` : ''}:{' '}
           {enfoqueVigente ? enfoqueVigente[1] : 'sin definir'}
         </p>
-        <p data-spy-sensitive="true" className="text-xs text-slate-300">
-          Tema: {clusterHoy.tema || 'sin definir'} · Logro: {clusterHoy.logro || 'sin definir'}
-        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <p data-spy-sensitive="true" className="text-xs text-slate-300">
+            Tema: {clusterHoy.tema || 'sin definir'} · Logro: {clusterHoy.logro || 'sin definir'}
+          </p>
+          <button
+            type="button"
+            aria-pressed={logroConseguido}
+            aria-label={
+              logroConseguido
+                ? 'Desmarcar logro del día conseguido'
+                : 'Marcar logro del día como conseguido'
+            }
+            onClick={() => onToggleLogroConseguido(iso)}
+            className={`px-2 py-0.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 border transition-colors cursor-pointer ${
+              logroConseguido
+                ? 'bg-emerald-600 text-white border-emerald-500'
+                : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+            }`}
+          >
+            {logroConseguido ? (
+              <Check className="w-3 h-3" aria-hidden="true" />
+            ) : (
+              <Trophy className="w-3 h-3 text-amber-400" aria-hidden="true" />
+            )}
+            <span>{logroConseguido ? 'Logro conseguido' : 'Marcar logro'}</span>
+          </button>
+        </div>
         {rangosDiaActivo.length > 0 && (
           <div className="flex flex-wrap gap-2 pt-1 text-xs">
             {rangosDiaActivo.map((r) => (

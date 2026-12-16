@@ -4,6 +4,7 @@ import type {
   CeldaHora,
   CHRItem,
   DailyClusterEntry,
+  DailyClusterFieldKey,
   DailyClusters,
   DailyObjective,
   DailyObjectiveMarks,
@@ -24,8 +25,8 @@ export function colorPct(p: number): string {
   return p >= 80 ? '#059669' : p >= 50 ? '#d97706' : '#dc2626';
 }
 
-export const CLUSTER_DAILY_KEYS: ReadonlySet<keyof DailyClusterEntry> = new Set(['tema', 'logro']);
-export const CLUSTER_MONTHLY_KEYS: ReadonlySet<keyof DailyClusterEntry> = new Set([
+export const CLUSTER_DAILY_KEYS: ReadonlySet<DailyClusterFieldKey> = new Set(['tema', 'logro']);
+export const CLUSTER_MONTHLY_KEYS: ReadonlySet<DailyClusterFieldKey> = new Set([
   'pildoras',
   'podcast',
   'audiolibro',
@@ -35,7 +36,7 @@ export const CLUSTER_MONTHLY_KEYS: ReadonlySet<keyof DailyClusterEntry> = new Se
   'teoria',
 ]);
 
-export function isMonthlyClusterField(key: keyof DailyClusterEntry): boolean {
+export function isMonthlyClusterField(key: DailyClusterFieldKey): boolean {
   return CLUSTER_MONTHLY_KEYS.has(key);
 }
 
@@ -78,6 +79,10 @@ export function resolveClusterForDate(
       resolved[key] = dayEntry[key];
     }
   });
+
+  if (dayEntry.logroConseguido) {
+    resolved.logroConseguido = true;
+  }
 
   return resolved;
 }
@@ -122,7 +127,7 @@ export function resolveClusterMonthlyValues(
 export function applyClusterFieldUpdate(
   prev: DailyClusters,
   isoOrMonth: string,
-  key: keyof DailyClusterEntry,
+  key: DailyClusterFieldKey,
   valor: string
 ): DailyClusters {
   const next: DailyClusters = { ...prev };
@@ -190,6 +195,10 @@ export function resolveClusterForDayReport(
       }
     }
   });
+  if (Object.prototype.hasOwnProperty.call(reportEntry, 'logroConseguido')) {
+    if (reportEntry.logroConseguido) resolved.logroConseguido = true;
+    else delete resolved.logroConseguido;
+  }
   return resolved;
 }
 
@@ -200,7 +209,7 @@ export function resolveClusterForDayReport(
 export function applyDayReportClusterFieldUpdate(
   prev: DailyClusters,
   isoDate: string,
-  key: keyof DailyClusterEntry,
+  key: DailyClusterFieldKey,
   valor: string
 ): DailyClusters {
   if (!isoDate) return prev;
@@ -216,6 +225,53 @@ export function applyDayReportClusterFieldUpdate(
     cur[key] = '';
   } else {
     delete cur[key];
+  }
+
+  if (Object.keys(cur).length > 0) next[reportKey] = cur;
+  else delete next[reportKey];
+  return next;
+}
+
+/**
+ * Marca o desmarca el Logro del Día como conseguido para una fecha específica ('YYYY-MM-DD').
+ */
+export function toggleDailyLogroConseguido(
+  prev: DailyClusters,
+  isoDate: string
+): DailyClusters {
+  if (!isoDate) return prev;
+  const next: DailyClusters = { ...prev };
+  const cur: DailyClusterEntry = { ...(next[isoDate] || {}) };
+  if (cur.logroConseguido) {
+    delete cur.logroConseguido;
+  } else {
+    cur.logroConseguido = true;
+  }
+  if (Object.keys(cur).length > 0) next[isoDate] = cur;
+  else delete next[isoDate];
+  return next;
+}
+
+/**
+ * Marca o desmarca el Logro del Día únicamente dentro del Mini Informe de esa fecha,
+ * sin modificar el registro principal ni la Matrix.
+ */
+export function toggleDayReportLogroConseguido(
+  prev: DailyClusters,
+  isoDate: string
+): DailyClusters {
+  if (!isoDate) return prev;
+  const reportKey = getDayReportClusterKey(isoDate);
+  const next: DailyClusters = { ...prev };
+  const cur: DailyClusterEntry = { ...(next[reportKey] || {}) };
+  const currentResolved = Boolean(resolveClusterForDayReport(prev, isoDate).logroConseguido);
+  const baseDone = Boolean(resolveClusterForDate(prev, isoDate).logroConseguido);
+  const nextDone = !currentResolved;
+
+  if (nextDone === baseDone) {
+    delete cur.logroConseguido;
+  } else {
+    cur.logroConseguido = nextDone;
   }
 
   if (Object.keys(cur).length > 0) next[reportKey] = cur;
