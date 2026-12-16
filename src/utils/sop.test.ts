@@ -1694,7 +1694,99 @@ test('mapearDateObjACalendarioSOP roundtrips cleanly through getFechaDia for eve
   assert.equal(checkedDays, 365 + 365 + 366);
 });
 
+test('cluster month helpers format and shift strictly by month without weekday labels', async () => {
+  const { formatClusterMonthLabel, shiftClusterMonthKey } = await import('../components/ClusterSkillPanel');
 
+  assert.equal(formatClusterMonthLabel('2026-12'), 'Diciembre 2026');
+  assert.equal(formatClusterMonthLabel('2027-01'), 'Enero 2027');
+  assert.equal(shiftClusterMonthKey('2026-12', 1), '2027-01');
+  assert.equal(shiftClusterMonthKey('2026-01', -1), '2025-12');
+});
 
+test('dispatchSystemNotification reports blocked when device permission is unavailable (never in-app-only)', async () => {
+  const { dispatchSystemNotification } = await import('./notifications');
+
+  const res = await dispatchSystemNotification({
+    titulo: 'Alerta de prueba',
+    mensaje: 'Solo dispositivo',
+    tag: 'test-device-only',
+  });
+  assert.equal(res.deliveredVia, 'blocked');
+  assert.ok(res.error && res.error.length > 0);
+});
+
+test('exitSave guards beforeunload strictly for unsaved changes or active save and suppresses after save', async () => {
+  const { hasSnapshotChanged, shouldWarnOnPageUnload } = await import('./exitSave');
+
+  // Clean state does not warn
+  assert.equal(
+    shouldWarnOnPageUnload({ hasUnsavedChanges: false, isExitSaving: false, allowImmediateUnload: false }),
+    false
+  );
+  // Unsaved changes warn
+  assert.equal(
+    shouldWarnOnPageUnload({ hasUnsavedChanges: true, isExitSaving: false, allowImmediateUnload: false }),
+    true
+  );
+  // Active exit-save warns while flushing
+  assert.equal(
+    shouldWarnOnPageUnload({ hasUnsavedChanges: false, isExitSaving: true, allowImmediateUnload: false }),
+    true
+  );
+  // Once allowImmediateUnload is enabled (after save finishes or user accepts close), never warn
+  assert.equal(
+    shouldWarnOnPageUnload({ hasUnsavedChanges: true, isExitSaving: true, allowImmediateUnload: true }),
+    false
+  );
+
+  // Dirty-state detector avoids false positives before baseline is ready
+  assert.equal(hasSnapshotChanged('key-1', '', false), false);
+  assert.equal(hasSnapshotChanged('key-1', 'key-1', false), false);
+  assert.equal(hasSnapshotChanged('key-1', 'key-1', true), false);
+  assert.equal(hasSnapshotChanged('key-2', 'key-1', true), true);
+});
+
+test('day mini report cluster edits stay strictly isolated to the selected day without modifying Matrix', async () => {
+  const { applyDayReportClusterFieldUpdate, resolveClusterForDayReport } = await import('./metrics');
+
+  // Seed Matrix monthly values + day synthesis
+  let clusters = applyClusterFieldUpdate({}, '2026-12', 'audiolibro', 'Cero');
+  clusters = applyClusterFieldUpdate(clusters, '2026-12', 'podcast', 'Psi Mamuliti');
+  clusters = applyClusterFieldUpdate(clusters, '2026-12-16', 'tema', 'Tema original');
+
+  // Edit audiolibro and tema inside the Mini Informe for 2026-12-16 only
+  clusters = applyDayReportClusterFieldUpdate(clusters, '2026-12-16', 'audiolibro', 'Audiolibro solo hoy');
+  clusters = applyDayReportClusterFieldUpdate(clusters, '2026-12-16', 'tema', 'Tema solo informe');
+
+  // Selected day Mini Informe reflects the isolated edits
+  const report16 = resolveClusterForDayReport(clusters, '2026-12-16');
+  assert.equal(report16.audiolibro, 'Audiolibro solo hoy');
+  assert.equal(report16.tema, 'Tema solo informe');
+  assert.equal(report16.podcast, 'Psi Mamuliti');
+
+  // Matrix (Clúster Mensual) remains 100% untouched!
+  const matrixDec = resolveClusterMonthlyValues(clusters, '2026-12');
+  assert.equal(matrixDec.audiolibro, 'Cero');
+  assert.equal(matrixDec.podcast, 'Psi Mamuliti');
+
+  // Day Synthesis outside Mini Informe remains untouched!
+  assert.equal(resolveClusterForDate(clusters, '2026-12-16').tema, 'Tema original');
+  assert.equal(resolveClusterForDate(clusters, '2026-12-16').audiolibro, 'Cero');
+
+  // Another day in the same month remains untouched!
+  const report17 = resolveClusterForDayReport(clusters, '2026-12-17');
+  assert.equal(report17.audiolibro, 'Cero');
+
+  // Clearing a field to empty in Mini Informe blanks only that single day without pulling Matrix back
+  clusters = applyDayReportClusterFieldUpdate(clusters, '2026-12-16', 'podcast', '');
+  assert.equal(resolveClusterForDayReport(clusters, '2026-12-16').podcast, undefined);
+  assert.equal(resolveClusterMonthlyValues(clusters, '2026-12').podcast, 'Psi Mamuliti');
+  assert.equal(resolveClusterForDayReport(clusters, '2026-12-17').podcast, 'Psi Mamuliti');
+
+  // Subsequent Matrix edits do NOT wipe out the isolated day override on 2026-12-16
+  clusters = applyClusterFieldUpdate(clusters, '2026-12', 'audiolibro', 'Nuevo valor mensual');
+  assert.equal(resolveClusterForDayReport(clusters, '2026-12-16').audiolibro, 'Audiolibro solo hoy');
+  assert.equal(resolveClusterForDayReport(clusters, '2026-12-17').audiolibro, 'Nuevo valor mensual');
+});
 
 

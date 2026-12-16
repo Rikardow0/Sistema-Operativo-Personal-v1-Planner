@@ -98,7 +98,7 @@ export function ComplianceLineChart({ metrics }: { metrics: WeekComplianceMetric
   return (
     <div className="chart-card">
       <div className="flex justify-between mb-2">
-        <h4 className="text-xs font-bold text-emerald-700">4. Cumplimiento Dual % (Meta 80%)</h4>
+        <h4 className="text-xs font-bold text-emerald-700">Cumplimiento Dual % (Meta 80%)</h4>
       </div>
       <div className="chart-canvas-wrap">
         <canvas ref={ref} aria-label="Gráfica de cumplimiento dual semanal" />
@@ -249,19 +249,19 @@ export function AnalyticsChartsPanel({ analysisData, categorias }: AnalyticsChar
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
       <div className="chart-card">
-        <h4 className="text-xs font-bold text-slate-700 mb-2">1. Distribución por Canon (%)</h4>
+        <h4 className="text-xs font-bold text-slate-700 mb-2">Distribución por Canon (%)</h4>
         <div className="chart-canvas-wrap">
           <canvas ref={doughnutRef} aria-label="Gráfica de distribución porcentual" />
         </div>
       </div>
       <div className="chart-card">
-        <h4 className="text-xs font-bold text-slate-700 mb-2">2. Horas Apiladas por Día</h4>
+        <h4 className="text-xs font-bold text-slate-700 mb-2">Horas Apiladas por Día</h4>
         <div className="chart-canvas-wrap">
           <canvas ref={barRef} aria-label="Gráfica de horas apiladas" />
         </div>
       </div>
       <div className="chart-card">
-        <h4 className="text-xs font-bold text-slate-700 mb-2">3. Comparativa vs. Semana Anterior</h4>
+        <h4 className="text-xs font-bold text-slate-700 mb-2">Comparativa vs. Semana Anterior</h4>
         <div className="chart-canvas-wrap">
           <canvas ref={curveRef} aria-label="Gráfica comparativa contra semana anterior" />
         </div>

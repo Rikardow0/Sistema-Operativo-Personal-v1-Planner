@@ -1104,7 +1104,7 @@ export function GoogleCalendarModal({
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <label className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                    1. Elige el Especialista (Etiqueta obligatoria)
+                    Elige el Especialista (Etiqueta obligatoria)
                   </label>
                   <span className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400">
                     Tope: {selectedTagSpec.tokenLimit.toLocaleString('es-CO')} / {SCRIPT_CYCLE_TOKEN_LIMIT.toLocaleString('es-CO')} tokens por ciclo
@@ -1205,7 +1205,7 @@ export function GoogleCalendarModal({
               {/* Title + Live Preview */}
               <div className="space-y-1.5">
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  2. Tema o título conciso
+                  Tema o título conciso
                   <input
                     type="text"
                     className={`${INP} mt-1`}
@@ -1228,7 +1228,7 @@ export function GoogleCalendarModal({
               {/* Description + #Documento Drive Tag Builder */}
               <div className="space-y-2">
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  3. Contexto, instrucciones y referencias de Google Drive
+                  Contexto, instrucciones y referencias de Google Drive
                   <textarea
                     rows={3}
                     className={`${INP} mt-1`}
@@ -1335,7 +1335,7 @@ export function GoogleCalendarModal({
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 space-y-1">
                   <div className="font-bold text-slate-900 dark:text-slate-100">
-                    1. Calendario exclusivo
+                    Calendario exclusivo
                   </div>
                   <p className="text-[11px] text-slate-600 dark:text-slate-400">
                     Tu script monitorea únicamente el calendario llamado <strong>"{INFORME_CALENDAR_NAME}"</strong>. Los documentos generados se guardan en la carpeta <strong>"{INFORME_CALENDAR_NAME}"</strong> de Drive.
@@ -1343,7 +1343,7 @@ export function GoogleCalendarModal({
                 </div>
                 <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 space-y-1">
                   <div className="font-bold text-slate-900 dark:text-slate-100">
-                    2. Ventana y 7.000 tokens
+                    Ventana y 7.000 tokens
                   </div>
                   <p className="text-[11px] text-slate-600 dark:text-slate-400">
                     Revisa desde <strong>1 hora atrás hasta 15 min adelante</strong> con tope de <strong>7.000 tokens por ciclo</strong>. Espacia múltiples investigaciones <strong>15 a 30 minutos</strong>.
@@ -1351,7 +1351,7 @@ export function GoogleCalendarModal({
                 </div>
                 <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 space-y-1">
                   <div className="font-bold text-slate-900 dark:text-slate-100">
-                    3. #Archivo y Estados
+                    #Archivo y Estados
                   </div>
                   <p className="text-[11px] text-slate-600 dark:text-slate-400">
                     Usa <code className="font-mono-num">#NombreSinEspacios</code> en la descripción para leer un Doc de Drive. Al finalizar cambia a <code className="font-mono-num">[Procesado]</code> (con link) o <code className="font-mono-num">[ERROR]</code> (reintentable).

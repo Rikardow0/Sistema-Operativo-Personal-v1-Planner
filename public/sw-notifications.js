@@ -29,7 +29,8 @@ self.addEventListener('notificationclick', (event) => {
     return;
   }
 
-  const targetUrl = typeof data.url === 'string' && data.url ? data.url : '/';
+  const fallbackUrl = (self.registration && self.registration.scope) || './';
+  const targetUrl = typeof data.url === 'string' && data.url ? data.url : fallbackUrl;
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientsList) => {
@@ -68,14 +69,17 @@ self.addEventListener('push', (event) => {
     payload.body = event.data.text() || payload.body;
   }
 
+  const scopeUrl = (self.registration && self.registration.scope) || './';
+  const iconUrl = new URL('pwa-192x192.png', scopeUrl).href;
+
   event.waitUntil(
     self.registration.showNotification(payload.title, {
       body: payload.body,
-      icon: '/pwa-192x192.png',
-      badge: '/pwa-192x192.png',
+      icon: iconUrl,
+      badge: iconUrl,
       vibrate: [180, 90, 180],
       tag: 'sop-push-alert',
-      data: { url: '/', targetTab: 'agenda' },
+      data: { url: scopeUrl, targetTab: 'agenda' },
     })
   );
 });

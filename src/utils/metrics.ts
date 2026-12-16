@@ -157,6 +157,72 @@ export function applyClusterFieldUpdate(
   return next;
 }
 
+export const DAY_REPORT_CLUSTER_PREFIX = 'dayreport_';
+
+export function getDayReportClusterKey(isoDate: string): string {
+  return `${DAY_REPORT_CLUSTER_PREFIX}${isoDate}`;
+}
+
+/**
+ * Resuelve los valores del Mini Informe del Día para una fecha específica ('YYYY-MM-DD').
+ * Toma como base los valores del día/mes, pero cualquier edición realizada en el Mini Informe
+ * vive aislada bajo `dayreport_YYYY-MM-DD` sin conectarse ni modificar la Matrix.
+ */
+export function resolveClusterForDayReport(
+  dailyClusters: DailyClusters | undefined | null,
+  isoDate: string
+): DailyClusterEntry {
+  if (!isoDate) return {};
+  const base = resolveClusterForDate(dailyClusters, isoDate);
+  if (!dailyClusters) return base;
+  const reportEntry = dailyClusters[getDayReportClusterKey(isoDate)];
+  if (!reportEntry) return base;
+
+  const resolved: DailyClusterEntry = { ...base };
+  CLUSTER_FIELDS.forEach((f) => {
+    const key = f.key;
+    if (Object.prototype.hasOwnProperty.call(reportEntry, key)) {
+      const val = reportEntry[key];
+      if (val !== undefined && val.trim() !== '') {
+        resolved[key] = val;
+      } else {
+        delete resolved[key];
+      }
+    }
+  });
+  return resolved;
+}
+
+/**
+ * Aplica una modificación únicamente para el día seleccionado dentro del Mini Informe del Día.
+ * Nunca escribe ni altera el Clúster Mensual (Matrix) ni otros días.
+ */
+export function applyDayReportClusterFieldUpdate(
+  prev: DailyClusters,
+  isoDate: string,
+  key: keyof DailyClusterEntry,
+  valor: string
+): DailyClusters {
+  if (!isoDate) return prev;
+  const reportKey = getDayReportClusterKey(isoDate);
+  const next: DailyClusters = { ...prev };
+  const cur: DailyClusterEntry = { ...(next[reportKey] || {}) };
+  const baseVal = resolveClusterForDate(prev, isoDate)[key] || '';
+
+  if (valor.trim() !== '') {
+    cur[key] = valor;
+  } else if (baseVal.trim() !== '') {
+    // Guardar vacío explícito para que limpiar un campo en este día no vuelva a heredar la Matrix
+    cur[key] = '';
+  } else {
+    delete cur[key];
+  }
+
+  if (Object.keys(cur).length > 0) next[reportKey] = cur;
+  else delete next[reportKey];
+  return next;
+}
+
 export function contarCamposDiariosCluster(clusterDiaObj?: DailyClusterEntry | null) {
   const dailyFields = CLUSTER_FIELDS.filter((f) => !isMonthlyClusterField(f.key));
   const faltantes: string[] = [];

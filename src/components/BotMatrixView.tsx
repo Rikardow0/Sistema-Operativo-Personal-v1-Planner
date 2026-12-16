@@ -288,18 +288,10 @@ export function BotMatrixView(props: BotMatrixViewProps) {
       {activeTab === 'diarioCfg' && (
         <div className="space-y-4">
           <ClusterSkillPanel
-            targetIso={props.clusterTargetIso}
-            onChangeTargetIso={props.onChangeClusterTargetIso}
-            fechaDiaActivo={props.fechaDiaActivo}
-            hoyRealInfo={props.hoyRealInfo}
-            fechasSemanaActiva={props.fechasSemanaActiva}
-            datosManana={props.datosManana}
+            defaultMonthIso={props.clusterTargetIso || props.fechaDiaActivo.isoDate}
+            currentMonthKey={props.hoyRealInfo?.isoDate?.slice(0, 7)}
             dailyClusters={props.dailyClusters}
-            schedulesByDate={props.schedulesByDate}
-            anioBase={props.anioBase}
             onSetCampoCluster={props.onSetCampoCluster}
-            onNavigateToHour={props.onNavigateToHour}
-            onSyncWithDayFocus={props.onSyncClusterWithDayFocus}
           />
 
           <div className={`${CARD} space-y-3`}>

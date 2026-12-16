@@ -88,7 +88,6 @@ interface DiaryViewProps {
 export function DiaryView({
   fechaDiaActivo,
   hoyRealInfo,
-  fechasSemanaActiva,
   dpHoy,
   diarioMatrix,
   categorias,
@@ -99,14 +98,8 @@ export function DiaryView({
   onToggleNotify,
   onDeleteEntry,
   clusterTargetIso,
-  onChangeClusterTargetIso,
-  datosManana,
   dailyClusters,
-  schedulesByDate,
-  anioBase,
   onSetCampoCluster,
-  onNavigateToHour,
-  onSyncClusterWithDayFocus,
   banner,
   showToast,
 }: DiaryViewProps) {
@@ -265,18 +258,10 @@ export function DiaryView({
     <div className="space-y-4 animate-fade-in">
       {banner}
       <ClusterSkillPanel
-        targetIso={clusterTargetIso}
-        onChangeTargetIso={onChangeClusterTargetIso}
-        fechaDiaActivo={fechaDiaActivo}
-        hoyRealInfo={hoyRealInfo}
-        fechasSemanaActiva={fechasSemanaActiva}
-        datosManana={datosManana}
+        defaultMonthIso={clusterTargetIso || fechaDiaActivo.isoDate}
+        currentMonthKey={hoyRealInfo?.isoDate?.slice(0, 7)}
         dailyClusters={dailyClusters}
-        schedulesByDate={schedulesByDate}
-        anioBase={anioBase}
         onSetCampoCluster={onSetCampoCluster}
-        onNavigateToHour={onNavigateToHour}
-        onSyncWithDayFocus={onSyncClusterWithDayFocus}
       />
 
       {onImportKeepNotes && (

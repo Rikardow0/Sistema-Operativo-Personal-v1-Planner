@@ -69,12 +69,12 @@ export interface NotificationHistoryItem {
   titulo: string;
   mensaje: string;
   firedAtIso: string;
-  deliveredVia: 'service-worker' | 'window' | 'in-app-only';
+  deliveredVia: 'service-worker' | 'window' | 'blocked' | 'in-app-only';
   targetTab: MainTab;
 }
 
 export interface DispatchNotificationResult {
-  deliveredVia: 'service-worker' | 'window' | 'in-app-only';
+  deliveredVia: 'service-worker' | 'window' | 'blocked';
   error?: string;
 }
 
@@ -637,48 +637,59 @@ export async function dispatchSystemNotification(params: {
   sonido?: boolean;
   vibrar?: boolean;
 }): Promise<DispatchNotificationResult> {
-  if (params.sonido) {
-    playNotificationChime();
-  }
-
-  if (
-    params.vibrar &&
-    typeof navigator !== 'undefined' &&
-    typeof navigator.vibrate === 'function'
-  ) {
-    try {
-      navigator.vibrate([180, 80, 180]);
-    } catch {
-      // ignore vibration errors
-    }
-  }
-
   if (typeof window === 'undefined' || typeof Notification === 'undefined') {
-    return { deliveredVia: 'in-app-only', error: 'Este navegador no soporta la API de Notificaciones.' };
+    return {
+      deliveredVia: 'blocked',
+      error: 'Este navegador no soporta notificaciones nativas del dispositivo.',
+    };
   }
 
   if (Notification.permission !== 'granted') {
     return {
-      deliveredVia: 'in-app-only',
-      error: 'Permiso de notificaciones del sistema no concedido todavía.',
+      deliveredVia: 'blocked',
+      error: 'Autoriza las notificaciones en este dispositivo para recibir avisos del sistema.',
     };
   }
 
+  const baseHref = window.location.href;
+  const iconUrl = new URL('pwa-192x192.png', baseHref).href;
+
   const notifData = {
-    url: '/',
+    url: baseHref,
     targetTab: params.targetTab || 'agenda',
     isoDate: params.isoDate || null,
     hour: typeof params.hour === 'number' ? params.hour : null,
     ruleId: params.ruleId || null,
   };
 
+  const triggerDeviceFeedback = () => {
+    if (params.sonido) {
+      playNotificationChime();
+    }
+    if (
+      params.vibrar &&
+      typeof navigator !== 'undefined' &&
+      typeof navigator.vibrate === 'function'
+    ) {
+      try {
+        navigator.vibrate([180, 80, 180]);
+      } catch {
+        // ignore vibration errors
+      }
+    }
+  };
+
   // 1. Vía Service Worker (OBLIGATORIA en Android Chrome e iOS PWA, y recomendada en PC)
   if ('serviceWorker' in navigator) {
     try {
-      const reg = await Promise.race([
-        navigator.serviceWorker.ready,
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
-      ]);
+      let reg: ServiceWorkerRegistration | null | undefined =
+        await navigator.serviceWorker.getRegistration();
+      if (!reg) {
+        reg = await Promise.race([
+          navigator.serviceWorker.ready,
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
+        ]);
+      }
       if (reg && typeof reg.showNotification === 'function') {
         const swOptions: NotificationOptions & {
           vibrate?: number[];
@@ -686,8 +697,8 @@ export async function dispatchSystemNotification(params: {
           actions?: Array<{ action: string; title: string }>;
         } = {
           body: params.mensaje,
-          icon: '/pwa-192x192.png',
-          badge: '/pwa-192x192.png',
+          icon: iconUrl,
+          badge: iconUrl,
           tag: params.tag,
           renotify: true,
           silent: !params.sonido,
@@ -705,18 +716,19 @@ export async function dispatchSystemNotification(params: {
           const { actions: _omit, ...fallbackOpts } = swOptions;
           await reg.showNotification(params.titulo, fallbackOpts);
         }
+        triggerDeviceFeedback();
         return { deliveredVia: 'service-worker' };
       }
     } catch {
-      // Continuamos al fallback de escritorio
+      // Continuamos al fallback nativo de escritorio
     }
   }
 
-  // 2. Fallback directo para navegadores de escritorio sin SW activo aún
+  // 2. Fallback nativo del sistema operativo para escritorio cuando no hay Service Worker activo
   try {
     const n = new Notification(params.titulo, {
       body: params.mensaje,
-      icon: '/pwa-192x192.png',
+      icon: iconUrl,
       tag: params.tag,
       silent: !params.sonido,
       data: notifData,
@@ -729,11 +741,12 @@ export async function dispatchSystemNotification(params: {
       }
       n.close();
     };
+    triggerDeviceFeedback();
     return { deliveredVia: 'window' };
   } catch (err) {
     return {
-      deliveredVia: 'in-app-only',
-      error: err instanceof Error ? err.message : 'No se pudo mostrar la notificación del sistema.',
+      deliveredVia: 'blocked',
+      error: err instanceof Error ? err.message : 'No se pudo enviar la notificación al dispositivo.',
     };
   }
 }

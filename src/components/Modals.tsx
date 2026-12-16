@@ -19,8 +19,7 @@ import {
   colorPct,
   contarCamposCluster,
   escanearRadarVacios,
-  isMonthlyClusterField,
-  resolveClusterForDate,
+  resolveClusterForDayReport,
   type WeekComplianceMetrics,
 } from '../utils/metrics';
 
@@ -529,7 +528,6 @@ export function DayMiniReportModal({
   onSelectDia,
   onSetCampoCluster,
   onGoRanges,
-  onGoClusterMatrix,
   onGoTasks,
   onAssignTaskToDay,
   onClose,
@@ -552,7 +550,6 @@ export function DayMiniReportModal({
   onSelectDia: (d: DiaNombre) => void;
   onSetCampoCluster: (iso: string, key: keyof DailyClusterEntry, val: string) => void;
   onGoRanges: () => void;
-  onGoClusterMatrix: (iso: string) => void;
   onGoTasks: () => void;
   onAssignTaskToDay: (t: TaskItem, d: DiaNombre) => void;
   onClose: () => void;
@@ -560,7 +557,7 @@ export function DayMiniReportModal({
   const fInfo = fechasSemanaActiva[dia];
   const rgsHoy = rangosSemanaActiva[dia] || [];
   const dpHoy = getDiarioProyectoDeDia(dia);
-  const cHoy = resolveClusterForDate(dailyClusters, fInfo.isoDate);
+  const cHoy = resolveClusterForDayReport(dailyClusters, fInfo.isoDate);
   const stCluster = contarCamposCluster(cHoy);
   const tareasSinAsignar = tasks.filter((t) => !t.asignada);
   const notasDelDia = diaryEntries.filter((n) => n.fecha === fInfo.isoDate);
@@ -649,7 +646,7 @@ export function DayMiniReportModal({
 
         <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5 space-y-2">
           <div className="flex items-center justify-between">
-            <h4 className="text-xs font-bold text-slate-800 dark:text-slate-100">1. Rangos de Tiempo Activos ({rgsHoy.length})</h4>
+            <h4 className="text-xs font-bold text-slate-800 dark:text-slate-100">Rangos de Tiempo Activos ({rgsHoy.length})</h4>
             <button type="button" onClick={onGoRanges} className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer">
               Configurar rangos
             </button>
@@ -676,7 +673,7 @@ export function DayMiniReportModal({
         </div>
 
         <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5 space-y-2">
-          <h4 className="text-xs font-bold text-slate-800 dark:text-slate-100">2. Enfoques Activos</h4>
+          <h4 className="text-xs font-bold text-slate-800 dark:text-slate-100">Enfoques Activos</h4>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
             {listaEnfoques.map(([nom, sub, val]) => (
               <div key={String(nom)} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2">
@@ -693,7 +690,7 @@ export function DayMiniReportModal({
 
         <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5 space-y-2">
           <div className="flex flex-wrap justify-between gap-2 text-xs">
-            <h4 className="font-bold text-slate-800 dark:text-slate-100">3. Diario y Proyecto</h4>
+            <h4 className="font-bold text-slate-800 dark:text-slate-100">Diario y Proyecto</h4>
             <span data-spy-sensitive="true" className="text-slate-600 dark:text-slate-300 font-medium">
               {dpHoy.diario} · {dpHoy.proyecto}
             </span>
@@ -712,27 +709,20 @@ export function DayMiniReportModal({
         </div>
 
         <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5 space-y-2">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <h4 className="text-xs font-bold text-slate-800 dark:text-slate-100">
-              4. Síntesis ({stCluster.dailyLlenos}/{stCluster.dailyTotal}) y Clúster ({stCluster.monthlyLlenos}/
+              Síntesis ({stCluster.dailyLlenos}/{stCluster.dailyTotal}) y Clúster ({stCluster.monthlyLlenos}/
               {stCluster.monthlyTotal})
             </h4>
-            <button
-              type="button"
-              onClick={() => onGoClusterMatrix(fInfo.isoDate)}
-              className="text-xs font-semibold text-purple-700 dark:text-purple-300 hover:underline cursor-pointer"
-            >
-              Editar en Matrix
-            </button>
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              Solo {fInfo.etiquetaCorta}
+            </span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             {CLUSTER_FIELDS.map((fl) => (
               <label key={fl.key} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2 block">
-                <span className="text-[11px] font-semibold text-purple-700 dark:text-purple-300 flex items-center justify-between gap-1">
-                  <span className="truncate">{fl.label}</span>
-                  <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500 shrink-0">
-                    {isMonthlyClusterField(fl.key) ? 'Mes' : 'Día'}
-                  </span>
+                <span className="text-[11px] font-semibold text-purple-700 dark:text-purple-300 block truncate">
+                  {fl.label}
                 </span>
                 <input
                   type="text"
@@ -749,7 +739,7 @@ export function DayMiniReportModal({
         <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5 space-y-2">
           <div className="flex items-center justify-between">
             <h4 className="text-xs font-bold text-slate-800 dark:text-slate-100">
-              5. Tareas Pendientes sin Asignar ({tareasSinAsignar.length})
+              Tareas Pendientes sin Asignar ({tareasSinAsignar.length})
             </h4>
             <button type="button" onClick={onGoTasks} className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer">
               Ir a Tareas

@@ -15,6 +15,7 @@ import {
   Info,
   Loader2,
   LogIn,
+  LogOut,
   Monitor,
   Paintbrush,
   Radar,
@@ -111,6 +112,7 @@ import {
 } from './utils/dates';
 import {
   applyClusterFieldUpdate,
+  applyDayReportClusterFieldUpdate,
   calcularAnalisisSemanal,
   calcularMetricasCumplimientoSemana,
   contarCamposCluster,
@@ -195,8 +197,16 @@ import {
 } from './components/AntiSpyControls';
 import { AuthGate, AuthLoadingScreen } from './components/AuthGate';
 import { BotMatrixView } from './components/BotMatrixView';
+import { DaySynthesisModal } from './components/DaySynthesisModal';
 import { DiaryView } from './components/DiaryView';
 import { DualBoardView } from './components/DualBoardView';
+import { ExitSaveModal } from './components/ExitSaveModal';
+import {
+  INITIAL_EXIT_SAVE_STATE,
+  hasSnapshotChanged,
+  shouldWarnOnPageUnload,
+  type ExitSaveState,
+} from './utils/exitSave';
 import {
   GoogleCalendarModal,
   type GoogleCalendarPrefillSlot,
@@ -215,10 +225,8 @@ import { MorningReadView } from './components/MorningReadView';
 import { NewsTicker } from './components/NewsTicker';
 import { NotificationCenterModal } from './components/NotificationCenterModal';
 import {
-  ActiveNotificationBanner,
   OfflineIndicator,
   PWAInstallButton,
-  type ActiveInAppAlert,
 } from './components/PWAInstallBanner';
 import { SopTemplateModal } from './components/SopTemplateModal';
 import { ToolsView } from './components/ToolsView';
@@ -371,6 +379,7 @@ export default function App() {
   const [newsRep, setNewsRep] = useState(1);
   const [tickerCycleKey, setTickerCycleKey] = useState(0);
   const [clusterTargetIso, setClusterTargetIso] = useState('');
+  const [synthesisTargetIso, setSynthesisTargetIso] = useState<string | null>(null);
   const ultimoSyncIsoRef = useRef('');
   const [showTomorrowPopup, setShowTomorrowPopup] = useState(false);
   const [tomorrowPopupExpanded, setTomorrowPopupExpanded] = useState(false);
@@ -378,7 +387,6 @@ export default function App() {
   const [showNotificationsModal, setShowNotificationsModal] = useState(false);
   const [notificationPermission, setNotificationPermission] =
     useState<BrowserNotificationPermission>(() => getBrowserNotificationPermission());
-  const [activeInAppAlert, setActiveInAppAlert] = useState<ActiveInAppAlert | null>(null);
   const [snoozedNotifications, setSnoozedNotifications] = useState<SnoozedNotificationItem[]>(() =>
     loadSnoozedNotifications()
   );
@@ -833,13 +841,13 @@ export default function App() {
               setCloudSyncStatus(
                 res.quotaExceeded
                   ? res.error || 'Cuota diaria de Firestore alcanzada · respaldo local activo'
-                  : 'Cuenta verificada · sincronizando respaldo local'
+                  : 'Cuenta verificada · respaldo local cargado (guarda manual o al cerrar)'
               );
             } else if (decision.source === 'migrate_guest_local' && guestBrowser?.data) {
               aplicarSnapshot(guestBrowser.data);
               void savePersistedSnapshot(guestBrowser.data as SopSnapshot, cloudUser.uid);
-              setCloudSyncStatus('Vinculando tus datos locales con la nube…');
-              showToast('Tus datos locales se vincularon automáticamente a tu cuenta de Google');
+              setCloudSyncStatus('Datos locales vinculados · guarda manual o al cerrar para subir a la nube');
+              showToast('Tus datos locales se vincularon a tu cuenta de Google');
             } else {
               setCloudSyncStatus(
                 res.quotaExceeded
@@ -947,25 +955,99 @@ export default function App() {
     setAuthSuggestRedirect(false);
   }, [cicloConfig, cloudUser, buildSnapshot]);
 
-  // Persistencia debounced en IndexedDB (aislada por UID) + Firestore autenticado + Drive Bridge opcional
-  useEffect(() => {
-    if (!hydrated || (!cloudUser && isFirebaseConfigured() && !guestMode)) return;
-    const t = setTimeout(() => {
-      void savePersistedUiState(uiState, cloudUser?.uid || null);
-    }, 300);
-    return () => clearTimeout(t);
-  }, [hydrated, uiState, cloudUser, guestMode]);
-
   const lastDriveContentKeyRef = useRef<string>('');
   const lastLocalSavedKeyRef = useRef<string>('');
   const initialLocalBaselineSetRef = useRef<boolean>(false);
+
+  // Estado y referencias para el guardado al cerrar la página (sin guardado automático en segundo plano)
+  const [exitSaveState, setExitSaveState] = useState<ExitSaveState>(INITIAL_EXIT_SAVE_STATE);
+  const exitSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const exitSaveIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const allowImmediateUnloadRef = useRef<boolean>(false);
+  const hasUnsavedChangesRef = useRef<boolean>(false);
+  const exitSavePhaseRef = useRef<ExitSaveState['phase']>('idle');
+  const buildSnapshotRef = useRef(buildSnapshot);
+  const uiStateRef = useRef(uiState);
+  const cloudUserIdRef = useRef<string | null>(cloudUser?.uid || null);
+  const cicloConfigRef = useRef(cicloConfig);
+
+  useEffect(() => {
+    hasUnsavedChangesRef.current = hasUnsavedChanges;
+  }, [hasUnsavedChanges]);
+
+  useEffect(() => {
+    exitSavePhaseRef.current = exitSaveState.phase;
+  }, [exitSaveState.phase]);
+
+  useEffect(() => {
+    buildSnapshotRef.current = buildSnapshot;
+  }, [buildSnapshot]);
+
+  useEffect(() => {
+    uiStateRef.current = uiState;
+  }, [uiState]);
+
+  useEffect(() => {
+    cloudUserIdRef.current = cloudUser?.uid || null;
+  }, [cloudUser?.uid]);
+
+  useEffect(() => {
+    cicloConfigRef.current = cicloConfig;
+  }, [cicloConfig]);
+
+  const clearExitSaveTimers = useCallback(() => {
+    if (exitSaveTimerRef.current) {
+      clearTimeout(exitSaveTimerRef.current);
+      exitSaveTimerRef.current = null;
+    }
+    if (exitSaveIntervalRef.current) {
+      clearInterval(exitSaveIntervalRef.current);
+      exitSaveIntervalRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearExitSaveTimers();
+    };
+  }, [clearExitSaveTimers]);
 
   // Reinicia la línea base local cuando cambia de usuario/sesión
   useEffect(() => {
     initialLocalBaselineSetRef.current = false;
     lastLocalSavedKeyRef.current = '';
+    allowImmediateUnloadRef.current = false;
     setHasUnsavedChanges(false);
-  }, [cloudUser?.uid, guestMode]);
+    clearExitSaveTimers();
+    setExitSaveState(INITIAL_EXIT_SAVE_STATE);
+  }, [cloudUser?.uid, guestMode, clearExitSaveTimers]);
+
+  // Detecta cambios pendientes SIN ejecutar guardados automáticos en segundo plano
+  useEffect(() => {
+    if (!hydrated || !cicloConfig || (!cloudUser && isFirebaseConfigured() && !guestMode)) return;
+    if (cloudUser && !cloudHydrated) return;
+
+    const snap = buildSnapshot();
+    const contentKey = computeSnapshotContentKey(snap);
+
+    if (!initialLocalBaselineSetRef.current) {
+      lastLocalSavedKeyRef.current = contentKey;
+      initialLocalBaselineSetRef.current = true;
+      setHasUnsavedChanges(false);
+      return;
+    }
+
+    const dirty = hasSnapshotChanged(contentKey, lastLocalSavedKeyRef.current, true);
+    setHasUnsavedChanges(dirty);
+    if (dirty) {
+      allowImmediateUnloadRef.current = false;
+    }
+  }, [hydrated, cloudHydrated, cicloConfig, guestMode, buildSnapshot, cloudUser]);
+
+  const isDriveBridgeReady =
+    driveBridgeCfg.autoSync &&
+    driveBridgeCfg.webhookUrl.trim().startsWith('https://script.google.com/macros/') &&
+    driveBridgeCfg.token.trim().length >= 12;
 
   // Guardado manual inmediato (botón Guardar + Ctrl/Cmd+S)
   const handleManualSave = useCallback(async () => {
@@ -974,7 +1056,11 @@ export default function App() {
     try {
       const snap = buildSnapshot();
       const contentKey = computeSnapshotContentKey(snap);
-      const localRes = await savePersistedSnapshot(snap, cloudUser?.uid || null);
+      const uidScope = cloudUser?.uid || null;
+      const [localRes] = await Promise.all([
+        savePersistedSnapshot(snap, uidScope),
+        savePersistedUiState(uiState, uidScope),
+      ]);
       if (!localRes.ok) {
         setStorageError(localRes.error || 'Error guardando en IndexedDB');
         showSaveNotice('Error al guardar en local', 'warn');
@@ -983,6 +1069,18 @@ export default function App() {
       setStorageError(null);
       lastLocalSavedKeyRef.current = contentKey;
       initialLocalBaselineSetRef.current = true;
+      setHasUnsavedChanges(false);
+
+      if (isDriveBridgeReady && lastDriveContentKeyRef.current !== contentKey) {
+        lastDriveContentKeyRef.current = contentKey;
+        const driveRes = await syncSnapshotToDriveWebhook(driveBridgeCfg, snap);
+        setDriveBridgeCfg((prev) => ({
+          ...prev,
+          lastSync: driveRes.ok ? new Date().toLocaleString('es-CO') : prev.lastSync,
+          lastStatus: driveRes.ok ? 'ok' : 'error',
+          lastError: driveRes.ok ? null : driveRes.message,
+        }));
+      }
 
       if (cloudUser) {
         setCloudSyncStatus('Guardando…');
@@ -1024,7 +1122,251 @@ export default function App() {
     } finally {
       setIsSavingNow(false);
     }
-  }, [buildSnapshot, cicloConfig, cloudUser, isSavingNow, showSaveNotice, triggerJustSaved]);
+  }, [
+    buildSnapshot,
+    cicloConfig,
+    cloudUser,
+    driveBridgeCfg,
+    isDriveBridgeReady,
+    isSavingNow,
+    showSaveNotice,
+    triggerJustSaved,
+    uiState,
+  ]);
+
+  const attemptAutoCloseWindow = useCallback(() => {
+    clearExitSaveTimers();
+    allowImmediateUnloadRef.current = true;
+    setHasUnsavedChanges(false);
+    try {
+      window.close();
+    } catch {
+      // Algunos navegadores bloquean el cierre programático en pestañas abiertas por el usuario
+    }
+    exitSaveTimerRef.current = setTimeout(() => {
+      setExitSaveState((prev) =>
+        prev.phase === 'closing' || prev.phase === 'ready_to_close' || prev.phase === 'error'
+          ? {
+              ...prev,
+              phase: 'ready_to_close',
+              countdownSec: 0,
+            }
+          : prev
+      );
+    }, 260);
+  }, [clearExitSaveTimers]);
+
+  const handleStayAfterExitSave = useCallback(() => {
+    clearExitSaveTimers();
+    allowImmediateUnloadRef.current = false;
+    setExitSaveState(INITIAL_EXIT_SAVE_STATE);
+  }, [clearExitSaveTimers]);
+
+  const handleAllowCloseAnyway = useCallback(() => {
+    attemptAutoCloseWindow();
+  }, [attemptAutoCloseWindow]);
+
+  const runExitSaveFlow = useCallback(
+    async (origin: 'button' | 'beforeunload') => {
+      if (!cicloConfig || exitSavePhaseRef.current === 'saving') return;
+
+      clearExitSaveTimers();
+      allowImmediateUnloadRef.current = false;
+      setIsSavingNow(true);
+
+      const showCloud = Boolean(cloudUser);
+      const showDrive = isDriveBridgeReady;
+
+      setExitSaveState({
+        phase: 'saving',
+        origin,
+        localStatus: 'saving',
+        cloudStatus: showCloud ? 'pending' : 'skipped',
+        driveStatus: showDrive ? 'pending' : 'skipped',
+        countdownSec: 0,
+        detailMessage: null,
+      });
+
+      let localOk = false;
+      let cloudFailed = false;
+      let driveFailed = false;
+      let failureDetail: string | null = null;
+
+      try {
+        const snap = buildSnapshot();
+        const contentKey = computeSnapshotContentKey(snap);
+        const uidScope = cloudUser?.uid || null;
+
+        const [localRes] = await Promise.all([
+          savePersistedSnapshot(snap, uidScope),
+          savePersistedUiState(uiState, uidScope),
+        ]);
+
+        if (!localRes.ok) {
+          const errMsg = localRes.error || 'No se pudo guardar en el almacenamiento local.';
+          setStorageError(errMsg);
+          setExitSaveState((prev) => ({
+            ...prev,
+            phase: 'error',
+            localStatus: 'error',
+            detailMessage: errMsg,
+          }));
+          return;
+        }
+
+        localOk = true;
+        setStorageError(null);
+        lastLocalSavedKeyRef.current = contentKey;
+        initialLocalBaselineSetRef.current = true;
+
+        setExitSaveState((prev) => ({
+          ...prev,
+          localStatus: 'done',
+          cloudStatus: showCloud ? 'saving' : prev.cloudStatus,
+        }));
+
+        if (cloudUser) {
+          if (isCloudQuotaPaused()) {
+            cloudFailed = true;
+            failureDetail =
+              'Tus cambios quedaron seguros en local, pero la cuota diaria de Firebase Firestore está pausada temporalmente.';
+            setWriteQuota(getFirestoreWriteQuotaEstimate());
+            setCloudSyncStatus('Guardado en local · cuota diaria de la nube agotada');
+            setExitSaveState((prev) => ({ ...prev, cloudStatus: 'error' }));
+          } else {
+            setCloudSyncStatus('Guardando antes de cerrar…');
+            try {
+              const cloudRes = await saveSnapshotToFirestore(cloudUser, snap, { force: true });
+              const nextEstimate = cloudRes.quotaEstimate || getFirestoreWriteQuotaEstimate();
+              setWriteQuota(nextEstimate);
+              if (cloudRes.ok) {
+                setCloudSyncStatus(
+                  cloudRes.trimmedDrawings
+                    ? 'Sincronizado (dibujos pesados solo en local)'
+                    : 'Sincronizado en la nube'
+                );
+                setExitSaveState((prev) => ({ ...prev, cloudStatus: 'done' }));
+              } else {
+                cloudFailed = true;
+                failureDetail =
+                  cloudRes.error ||
+                  'Los cambios se guardaron en local, pero falló la sincronización con la nube.';
+                setCloudSyncStatus(failureDetail);
+                setExitSaveState((prev) => ({ ...prev, cloudStatus: 'error' }));
+              }
+            } catch (err) {
+              cloudFailed = true;
+              failureDetail = formatCloudErrorForUi(err);
+              setCloudSyncStatus(failureDetail);
+              setExitSaveState((prev) => ({ ...prev, cloudStatus: 'error' }));
+            }
+          }
+        }
+
+        if (showDrive) {
+          setExitSaveState((prev) => ({ ...prev, driveStatus: 'saving' }));
+          const driveRes = await syncSnapshotToDriveWebhook(driveBridgeCfg, snap);
+          setDriveBridgeCfg((prev) => ({
+            ...prev,
+            lastSync: driveRes.ok ? new Date().toLocaleString('es-CO') : prev.lastSync,
+            lastStatus: driveRes.ok ? 'ok' : 'error',
+            lastError: driveRes.ok ? null : driveRes.message,
+          }));
+          if (driveRes.ok) {
+            lastDriveContentKeyRef.current = contentKey;
+            setExitSaveState((prev) => ({ ...prev, driveStatus: 'done' }));
+          } else {
+            driveFailed = true;
+            failureDetail = failureDetail || driveRes.message || 'No se pudo respaldar en Drive Bridge.';
+            setExitSaveState((prev) => ({ ...prev, driveStatus: 'error' }));
+          }
+        }
+
+        if (localOk && !cloudFailed && !driveFailed) {
+          setHasUnsavedChanges(false);
+          allowImmediateUnloadRef.current = true;
+          triggerJustSaved();
+
+          let remaining = 2;
+          setExitSaveState((prev) => ({
+            ...prev,
+            phase: 'closing',
+            countdownSec: remaining,
+            detailMessage: null,
+          }));
+
+          exitSaveIntervalRef.current = setInterval(() => {
+            remaining -= 1;
+            if (remaining <= 0) {
+              attemptAutoCloseWindow();
+            } else {
+              setExitSaveState((prev) => ({ ...prev, countdownSec: remaining }));
+            }
+          }, 800);
+        } else {
+          setExitSaveState((prev) => ({
+            ...prev,
+            phase: 'error',
+            detailMessage:
+              failureDetail ||
+              'Tu respaldo local está completo, pero faltó sincronizar un destino externo.',
+          }));
+        }
+      } finally {
+        setIsSavingNow(false);
+      }
+    },
+    [
+      attemptAutoCloseWindow,
+      buildSnapshot,
+      cicloConfig,
+      clearExitSaveTimers,
+      cloudUser,
+      driveBridgeCfg,
+      isDriveBridgeReady,
+      triggerJustSaved,
+      uiState,
+    ]
+  );
+
+  const runExitSaveFlowRef = useRef(runExitSaveFlow);
+  useEffect(() => {
+    runExitSaveFlowRef.current = runExitSaveFlow;
+  }, [runExitSaveFlow]);
+
+  // Intercepta el cierre o recarga de la página para esperar a guardar y luego cerrar automáticamente
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (
+        !shouldWarnOnPageUnload({
+          hasUnsavedChanges: hasUnsavedChangesRef.current,
+          isExitSaving: exitSavePhaseRef.current === 'saving',
+          allowImmediateUnload: allowImmediateUnloadRef.current,
+        })
+      ) {
+        return;
+      }
+      e.preventDefault();
+      e.returnValue = '';
+      if (exitSavePhaseRef.current === 'idle' && cicloConfigRef.current) {
+        void runExitSaveFlowRef.current('beforeunload');
+      }
+    };
+
+    const onPageHide = () => {
+      if (!cicloConfigRef.current || !hasUnsavedChangesRef.current) return;
+      const uidScope = cloudUserIdRef.current;
+      void savePersistedSnapshot(buildSnapshotRef.current(), uidScope);
+      void savePersistedUiState(uiStateRef.current, uidScope);
+    };
+
+    window.addEventListener('beforeunload', onBeforeUnload);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, []);
 
   // Atajo de teclado Ctrl+S / Cmd+S para guardar al instante
   useEffect(() => {
@@ -1037,103 +1379,6 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleManualSave]);
-
-  // Persistencia local rápida en IndexedDB (700ms) para cero pérdida de cambios
-  useEffect(() => {
-    if (!hydrated || !cicloConfig || (!cloudUser && isFirebaseConfigured() && !guestMode)) return;
-    if (initialLocalBaselineSetRef.current) {
-      setHasUnsavedChanges(true);
-    }
-    const t = setTimeout(async () => {
-      const snap = buildSnapshot();
-      const contentKey = computeSnapshotContentKey(snap);
-      const isBaseline = !initialLocalBaselineSetRef.current;
-      const changed = contentKey !== lastLocalSavedKeyRef.current;
-
-      const res = await savePersistedSnapshot(snap, cloudUser?.uid || null);
-      if (!res.ok) {
-        setStorageError(res.error || 'Error guardando en IndexedDB');
-      } else {
-        setStorageError(null);
-        lastLocalSavedKeyRef.current = contentKey;
-        initialLocalBaselineSetRef.current = true;
-        if (!isBaseline && changed && !cloudUser) {
-          triggerJustSaved();
-          showSaveNotice('Cambios guardados en local', 'local');
-        }
-      }
-
-      if (
-        driveBridgeCfg.autoSync &&
-        driveBridgeCfg.webhookUrl.trim().startsWith('https://script.google.com/macros/') &&
-        driveBridgeCfg.token.trim().length >= 12
-      ) {
-        if (lastDriveContentKeyRef.current !== contentKey) {
-          lastDriveContentKeyRef.current = contentKey;
-          const driveRes = await syncSnapshotToDriveWebhook(driveBridgeCfg, snap);
-          setDriveBridgeCfg((prev) => ({
-            ...prev,
-            lastSync: driveRes.ok ? new Date().toLocaleString('es-CO') : prev.lastSync,
-            lastStatus: driveRes.ok ? 'ok' : 'error',
-            lastError: driveRes.ok ? null : driveRes.message,
-          }));
-        }
-      }
-    }, 700);
-    return () => clearTimeout(t);
-  }, [
-    hydrated,
-    cicloConfig,
-    guestMode,
-    buildSnapshot,
-    cloudUser,
-    driveBridgeCfg.autoSync,
-    driveBridgeCfg.webhookUrl,
-    driveBridgeCfg.token,
-    showSaveNotice,
-    triggerJustSaved,
-  ]);
-
-  // Sincronización agrupada hacia Firestore (6s de calma + deduplicación + circuit breaker de cuota)
-  useEffect(() => {
-    if (!hydrated || !cicloConfig || !cloudUser || !cloudHydrated) return;
-    if (isCloudQuotaPaused()) {
-      setCloudSyncStatus(
-        'Cuota diaria de Firestore alcanzada (se reinicia a medianoche hora del Pacífico; respaldo local activo).'
-      );
-      setWriteQuota(getFirestoreWriteQuotaEstimate());
-      return;
-    }
-
-    const t = setTimeout(async () => {
-      const snap = buildSnapshot();
-      try {
-        const cloudRes = await saveSnapshotToFirestore(cloudUser, snap);
-        if (cloudRes.skipped) {
-          setHasUnsavedChanges(false);
-          return;
-        }
-        const nextEstimate = cloudRes.quotaEstimate || getFirestoreWriteQuotaEstimate();
-        setWriteQuota(nextEstimate);
-        setCloudSyncStatus(
-          cloudRes.ok
-            ? cloudRes.trimmedDrawings
-              ? 'Sincronizado (dibujos pesados solo en local)'
-              : 'Sincronizado en la nube'
-            : cloudRes.error || 'Error sincronizando en la nube'
-        );
-        if (cloudRes.ok) {
-          triggerJustSaved();
-          showSaveNotice('Guardado en la nube', 'cloud');
-        } else if (cloudRes.quotaExceeded) {
-          showSaveNotice('Guardado en local · cuota diaria agotada', 'warn');
-        }
-      } catch (err) {
-        setCloudSyncStatus(formatCloudErrorForUi(err));
-      }
-    }, 6000);
-    return () => clearTimeout(t);
-  }, [hydrated, cicloConfig, buildSnapshot, cloudUser, cloudHydrated, showSaveNotice, triggerJustSaved]);
 
   // Año base efectivo: siempre cubre el año real actual para que "Hoy" nunca quede fuera de rango
   const effectiveBaseYear = useMemo(() => {
@@ -1307,7 +1552,6 @@ export default function App() {
         saveSnoozedNotifications(next);
         return next;
       });
-      setActiveInAppAlert(null);
       showToast(`Notificación pospuesta ${minutes} min`);
     },
     [showToast]
@@ -1360,15 +1604,6 @@ export default function App() {
         vibrar: rule ? rule.vibrar && notificationsConfig.vibrateEnabled : notificationsConfig.vibrateEnabled,
       });
 
-      setActiveInAppAlert({
-        id: `alert_test_${Date.now()}`,
-        titulo,
-        mensaje,
-        targetTab,
-        ruleId: rule?.id,
-        deliveredVia: res.deliveredVia,
-      });
-
       const nextHist = appendNotificationHistory({
         id: `hist_${Date.now()}`,
         occurrenceKey: `test:${Date.now()}`,
@@ -1381,10 +1616,12 @@ export default function App() {
       });
       setNotificationHistory(nextHist);
 
-      if (res.deliveredVia === 'in-app-only') {
-        showToast(res.error || 'Mostrada en pantalla (autoriza notificaciones del navegador para que salte en el sistema)');
+      if (res.deliveredVia === 'blocked') {
+        showToast(
+          res.error || 'Autoriza las notificaciones del dispositivo para recibir avisos del sistema'
+        );
       } else {
-        showToast('Notificación de prueba enviada al sistema');
+        showToast('Notificación de prueba enviada al dispositivo');
       }
     },
     [
@@ -1472,17 +1709,6 @@ export default function App() {
         });
 
         if (cancelled) return;
-
-        setActiveInAppAlert({
-          id: `${item.occurrenceKey}_${now.getTime()}`,
-          titulo: item.titulo,
-          mensaje: item.mensaje,
-          targetTab: item.targetTab,
-          isoDate: item.isoDate,
-          hour: item.hour,
-          ruleId: item.ruleId,
-          deliveredVia: res.deliveredVia,
-        });
 
         const nextHist = appendNotificationHistory({
           id: `hist_${now.getTime()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -2056,6 +2282,10 @@ export default function App() {
     setDailyClusters((prev) => applyClusterFieldUpdate(prev, isoOrMonth, key, valor));
   };
 
+  const setCampoDayReport = (isoDate: string, key: keyof DailyClusterEntry, valor: string) => {
+    setDailyClusters((prev) => applyDayReportClusterFieldUpdate(prev, isoDate, key, valor));
+  };
+
   const setEnfoqueNivel = (nivel: string, key: string, val: string) => {
     setEnfoquesMatrix((prev) => ({
       ...prev,
@@ -2546,20 +2776,29 @@ export default function App() {
           </button>
           <button
             type="button"
+            onClick={() => setSynthesisTargetIso(refIso)}
+            className="bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs px-3 py-1.5 rounded-lg whitespace-nowrap cursor-pointer"
+          >
+            Síntesis ({stHoy.dailyLlenos}/2)
+          </button>
+          <button
+            type="button"
             onClick={() => {
-              setClusterTargetIso(refIso);
+              setClusterTargetIso(refIso.slice(0, 7));
               updateUi({ mainTab: 'botmatrix', botMatrixTab: 'diarioCfg' });
             }}
             className="bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 font-semibold text-xs px-3 py-1.5 rounded-lg whitespace-nowrap cursor-pointer"
           >
-            Clúster ({stHoy.monthlyLlenos}/7 · Día {stHoy.dailyLlenos}/2)
+            Clúster Mensual ({stHoy.monthlyLlenos}/7)
           </button>
         </div>
       </div>
     );
   };
 
-  const renderBarraVistasAgenda = () => (
+  const renderBarraVistasAgenda = () => {
+    const stSintesisDia = contarCamposCluster(resolveClusterForDate(dailyClusters, fechaDiaActivo.isoDate));
+    return (
     <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 dark:bg-slate-800/80 p-1.5 rounded-xl border border-slate-200 dark:border-slate-700">
       <button
         type="button"
@@ -2634,6 +2873,16 @@ export default function App() {
       </button>
       <button
         type="button"
+        onClick={() => setSynthesisTargetIso(fechaDiaActivo.isoDate)}
+        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-indigo-800 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-800/70 whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
+      >
+        <Compass className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+        <span>
+          Síntesis del Día ({stSintesisDia.dailyLlenos}/{stSintesisDia.dailyTotal})
+        </span>
+      </button>
+      <button
+        type="button"
         onClick={() => {
           setSundayStep(1);
           setShowSundayWizard(true);
@@ -2643,7 +2892,8 @@ export default function App() {
         Planificar Semana
       </button>
     </div>
-  );
+    );
+  };
 
   const renderBarrasProgreso = () => {
     const doneTotalHours =
@@ -3052,10 +3302,6 @@ export default function App() {
           onAssignTaskWithBot={(t) => asignarTareaConBot(t)}
           onReplaceTasks={(nextTasks, toastMsg) => {
             setTasks(nextTasks);
-            void savePersistedSnapshot(
-              { ...buildSnapshot(), tasks: nextTasks },
-              cloudUser?.uid || null
-            );
             showToast(toastMsg);
           }}
           googleAccessToken={gcalAccessToken}
@@ -3257,10 +3503,6 @@ export default function App() {
             const nextTasks = extraTasks.length > 0 ? [...tasks, ...extraTasks] : tasks;
             if (newEntries.length > 0) setDiaryEntries(nextDiary);
             if (extraTasks.length > 0) setTasks(nextTasks);
-            void savePersistedSnapshot(
-              { ...buildSnapshot(), diaryEntries: nextDiary, tasks: nextTasks },
-              cloudUser?.uid || null
-            );
             trackAnalyticsEvent('google_keep_importado', {
               notas: newEntries.length,
               tareas: extraTasks.length,
@@ -3448,6 +3690,9 @@ export default function App() {
               }
               aplicarSnapshot(validated.data);
               void savePersistedSnapshot(validated.data as SopSnapshot, cloudUser.uid);
+              lastLocalSavedKeyRef.current = computeSnapshotContentKey(validated.data as SopSnapshot);
+              initialLocalBaselineSetRef.current = true;
+              setHasUnsavedChanges(false);
               showToast('Datos restaurados desde tu perfil en la nube');
             } catch (err) {
               showToast(formatCloudErrorForUi(err));
@@ -3603,6 +3848,17 @@ export default function App() {
                   />
                 )}
               </button>
+              <button
+                type="button"
+                disabled={isSavingNow}
+                onClick={() => void runExitSaveFlow('button')}
+                title="Guardar todos los cambios y cerrar automáticamente la página"
+                aria-label="Guardar y cerrar página"
+                className="border-l border-slate-200 dark:border-slate-700 px-2 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700/70 hover:text-indigo-700 dark:hover:text-indigo-300 inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden 2xl:inline">Salir</span>
+              </button>
               {isFirebaseConfigured() && (
                 <button
                   type="button"
@@ -3743,55 +3999,61 @@ export default function App() {
                 llenos: number;
                 total: number;
                 completo: boolean;
+                onClick: () => void;
               }> = [
                 {
                   key: `mes-${refInfo.isoDate.slice(0, 7)}`,
-                  label: `Mes (${mesLabel})`,
+                  label: `Clúster · ${mesLabel}`,
                   llenos: stHoySide.monthlyLlenos,
                   total: stHoySide.monthlyTotal,
                   completo: stHoySide.monthlyCompleto,
+                  onClick: () => {
+                    setClusterTargetIso(refInfo.isoDate.slice(0, 7));
+                    updateUi({ mainTab: 'botmatrix', botMatrixTab: 'diarioCfg' });
+                  },
                 },
-                ...(!stHoySide.dailyCompleto
-                  ? [
-                      {
-                        key: `hoy-${refInfo.isoDate}`,
-                        label: fechasNoPasadas.etiquetaDiaReferencia,
-                        llenos: stHoySide.dailyLlenos,
-                        total: stHoySide.dailyTotal,
-                        completo: stHoySide.dailyCompleto,
-                      },
-                    ]
-                  : []),
+                {
+                  key: `hoy-${refInfo.isoDate}`,
+                  label: `Síntesis · ${fechasNoPasadas.etiquetaDiaReferencia}`,
+                  llenos: stHoySide.dailyLlenos,
+                  total: stHoySide.dailyTotal,
+                  completo: stHoySide.dailyCompleto,
+                  onClick: () => setSynthesisTargetIso(refInfo.isoDate),
+                },
                 {
                   key: `manana-${datosManana.info.isoDate}`,
-                  label: fechasNoPasadas.etiquetaDiaSiguiente,
+                  label: `Síntesis · ${fechasNoPasadas.etiquetaDiaSiguiente}`,
                   llenos: datosManana.clusterStats.dailyLlenos,
                   total: datosManana.clusterStats.dailyTotal,
                   completo: datosManana.clusterStats.dailyCompleto,
+                  onClick: () => setSynthesisTargetIso(datosManana.info.isoDate),
                 },
               ];
               return (
                 <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-2.5">
                   <div className="flex items-center justify-between">
-                    <h2 className="text-xs font-bold text-slate-700 dark:text-slate-200">Clúster de Habilidad</h2>
+                    <h2 className="text-xs font-bold text-slate-700 dark:text-slate-200">Síntesis y Clúster</h2>
                     <button
                       type="button"
                       onClick={() => {
-                        setClusterTargetIso(
-                          stHoySide.dailyCompleto ? datosManana.info.isoDate : refInfo.isoDate
-                        );
+                        setClusterTargetIso(refInfo.isoDate.slice(0, 7));
                         updateUi({ mainTab: 'botmatrix', botMatrixTab: 'diarioCfg' });
                       }}
                       className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
                     >
-                      Abrir
+                      Mes
                     </button>
                   </div>
                   {clusterRows.map((row) => (
-                    <div key={row.key} className="bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/70 rounded-xl p-2.5 space-y-1">
-                      <div className="flex justify-between items-center text-xs font-semibold text-slate-800 dark:text-slate-200">
-                        <span>{row.label}</span>
-                        <span className={`font-mono-num ${row.completo ? 'text-emerald-700 dark:text-emerald-400' : 'text-purple-700 dark:text-purple-400'}`}>
+                    <button
+                      key={row.key}
+                      type="button"
+                      onClick={row.onClick}
+                      className="w-full text-left bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200/80 dark:border-slate-700/70 rounded-xl p-2.5 space-y-1 transition-colors cursor-pointer"
+                    >
+                      <div className="flex justify-between items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                        <span className="truncate">{row.label}</span>
+                        <span className={`font-mono-num shrink-0 ${row.completo ? 'text-emerald-700 dark:text-emerald-400' : 'text-purple-700 dark:text-purple-400'}`}>
                           {row.llenos}/{row.total}
                         </span>
                       </div>
@@ -3801,7 +4063,7 @@ export default function App() {
                           style={{ width: `${(row.llenos / row.total) * 100}%` }}
                         />
                       </div>
-                    </div>
+                    </button>
                   ))}
                 </div>
               );
@@ -3952,25 +4214,41 @@ export default function App() {
                                     updateUi({ selectedDia: d });
                                     setMiniInformeDia(d);
                                   }}
-                                  className={`font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer max-w-full ${
+                                  title={`Abrir Mini Informe de ${fInfo.etiquetaCompleta}`}
+                                  className={`font-bold text-[11px] inline-flex items-center justify-center gap-1 cursor-pointer max-w-full ${
                                     isHoy
                                       ? 'text-indigo-700 dark:text-indigo-300'
                                       : 'text-slate-800 dark:text-slate-100 hover:text-indigo-600 dark:hover:text-indigo-300'
                                   }`}
                                 >
-                                  <span className="truncate">{fInfo.etiquetaCorta}</span>
+                                  <span className="whitespace-nowrap">
+                                    {fInfo.diaNombre.slice(0, 3)} {fInfo.diaNumero} · {fInfo.mesCorto}
+                                  </span>
                                   {isHoy && (
-                                    <span className="text-[9px] font-bold text-indigo-600 dark:text-indigo-300 shrink-0">
-                                      · Hoy
+                                    <span className="text-[9px] font-bold px-1 py-0.25 rounded bg-indigo-600 text-white shrink-0">
+                                      Hoy
                                     </span>
                                   )}
                                   <Info className="w-3 h-3 text-indigo-500 shrink-0" aria-hidden="true" />
                                 </button>
-                                <div
-                                  data-spy-sensitive="true"
-                                  className="text-[10px] font-medium text-slate-500 dark:text-slate-400 mt-0.5 truncate mx-auto"
-                                >
-                                  {getDiarioProyectoDeDia(d).diario} · {stCl.dailyLlenos}/{stCl.dailyTotal}
+                                <div className="mt-1 flex items-center justify-center gap-1 max-w-full">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      updateUi({ selectedDia: d });
+                                      setSynthesisTargetIso(fInfo.isoDate);
+                                    }}
+                                    title={`Editar Síntesis y Dirección de ${fInfo.etiquetaCorta}`}
+                                    aria-label={`Síntesis de ${fInfo.etiquetaCorta} (${stCl.dailyLlenos} de ${stCl.dailyTotal})`}
+                                    className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-md border transition-colors inline-flex items-center gap-1 cursor-pointer max-w-full ${
+                                      stCl.dailyCompleto
+                                        ? 'bg-emerald-50/80 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/70 hover:bg-emerald-100 dark:hover:bg-emerald-900/60'
+                                        : 'bg-white/80 dark:bg-slate-900/80 text-indigo-700 dark:text-indigo-300 border-indigo-200/80 dark:border-indigo-800/70 hover:bg-indigo-50 dark:hover:bg-indigo-950/60'
+                                    }`}
+                                  >
+                                    <Compass className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                    <span className="truncate">Síntesis {stCl.dailyLlenos}/{stCl.dailyTotal}</span>
+                                  </button>
                                 </div>
                                 {(mks.length > 0 || rgsDia.length > 0) && (
                                   <div data-spy-sensitive="true" className="flex flex-col items-center gap-1 mt-1">
@@ -4203,6 +4481,16 @@ export default function App() {
                 {hasUnsavedChanges && !isSavingNow && !justSaved && (
                   <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
                 )}
+              </button>
+              <button
+                type="button"
+                disabled={isSavingNow}
+                onClick={() => void runExitSaveFlow('button')}
+                aria-label="Guardar y cerrar página"
+                title="Guardar y cerrar automáticamente"
+                className="border-l border-slate-200 dark:border-slate-700 px-1.5 py-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center cursor-pointer disabled:opacity-60"
+              >
+                <LogOut className="w-3 h-3" aria-hidden="true" />
               </button>
               {isFirebaseConfigured() && (
                 <button
@@ -4533,6 +4821,16 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       closeDrawer();
+                      setSynthesisTargetIso(refIso);
+                    }}
+                    className="w-full min-h-[44px] bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs px-4 py-2.5 rounded-xl whitespace-nowrap cursor-pointer transition-colors"
+                  >
+                    Síntesis del Día ({stHoy.dailyLlenos}/2)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      closeDrawer();
                       updateUi({ mainTab: 'diario' });
                     }}
                     className="w-full min-h-[44px] bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs px-4 py-2.5 rounded-xl whitespace-nowrap cursor-pointer transition-colors"
@@ -4543,12 +4841,12 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       closeDrawer();
-                      setClusterTargetIso(refIso);
+                      setClusterTargetIso(refIso.slice(0, 7));
                       updateUi({ mainTab: 'botmatrix', botMatrixTab: 'diarioCfg' });
                     }}
                     className="w-full min-h-[44px] bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 font-semibold text-xs px-4 py-2.5 rounded-xl whitespace-nowrap cursor-pointer transition-colors"
                   >
-                    Clúster ({stHoy.monthlyLlenos}/7 · Día {stHoy.dailyLlenos}/2)
+                    Clúster Mensual ({stHoy.monthlyLlenos}/7)
                   </button>
                 </div>
               </div>
@@ -4697,6 +4995,17 @@ export default function App() {
                     <Sun className={`w-5 h-5 ${b.iconColor}`} aria-hidden="true" />
                   </button>
                 ))}
+                <button
+                  type="button"
+                  onClick={() => setSynthesisTargetIso(fechaDiaActivo.isoDate)}
+                  className="w-full py-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-indigo-800 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-800/70 font-semibold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Compass className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>
+                    Síntesis y Dirección del Día (
+                    {contarCamposCluster(resolveClusterForDate(dailyClusters, fechaDiaActivo.isoDate)).dailyLlenos}/2)
+                  </span>
+                </button>
                 <button
                   type="button"
                   onClick={() => setMiniInformeDia(uiState.selectedDia)}
@@ -4956,13 +5265,12 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
-                setClusterTargetIso(datosMananaReal.info.isoDate);
-                updateUi({ mainTab: 'botmatrix', botMatrixTab: 'diarioCfg' });
+                setSynthesisTargetIso(datosMananaReal.info.isoDate);
                 setShowTomorrowPopup(false);
               }}
               className="flex-1 bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs py-2 rounded-xl cursor-pointer"
             >
-              Abrir Clúster Mañana
+              Abrir Síntesis Mañana
             </button>
             {datosMananaReal.horasVacias.length > 0 && (
               <button
@@ -5025,15 +5333,10 @@ export default function App() {
             updateUi({ selectedDia: d });
             setMiniInformeDia(d);
           }}
-          onSetCampoCluster={setCampoCluster}
+          onSetCampoCluster={setCampoDayReport}
           onGoRanges={() => {
             setMiniInformeDia(null);
             updateUi({ mainTab: 'botmatrix', botMatrixTab: 'ciclos10y15' });
-          }}
-          onGoClusterMatrix={(iso) => {
-            setClusterTargetIso(iso);
-            setMiniInformeDia(null);
-            updateUi({ mainTab: 'botmatrix', botMatrixTab: 'diarioCfg' });
           }}
           onGoTasks={() => {
             setMiniInformeDia(null);
@@ -5041,6 +5344,39 @@ export default function App() {
           }}
           onAssignTaskToDay={(t, d) => asignarTareaConBot(t, d)}
           onClose={() => setMiniInformeDia(null)}
+        />
+      )}
+
+      {synthesisTargetIso && (
+        <DaySynthesisModal
+          targetIso={synthesisTargetIso}
+          onChangeTargetIso={(iso) => setSynthesisTargetIso(iso)}
+          hoyRealInfo={{
+            isoDate: fechasNoPasadas.hoyRealInfo.isoDate,
+            etiquetaCorta: fechasNoPasadas.hoyRealInfo.etiquetaCorta,
+          }}
+          mananaRealInfo={{
+            isoDate: datosMananaReal.info.isoDate,
+            etiquetaCorta: datosMananaReal.info.etiquetaCorta,
+          }}
+          fechasSemanaActiva={fechasSemanaActiva}
+          dailyClusters={dailyClusters}
+          schedulesByDate={schedulesByDate}
+          anioBase={effectiveBaseYear}
+          onSetCampoCluster={setCampoCluster}
+          onNavigateToHour={(d, h) =>
+            navegarAFechaSOP(d, {
+              hora: h,
+              mainTab: 'agenda',
+              navSubView: 'hora',
+              mobileDrill: 'hourCommand',
+            })
+          }
+          onSyncWithDayFocus={(iso, text) => {
+            setEnfoqueNivel('dia', iso, text);
+            showToast('Tema sincronizado con Enfoque del Día');
+          }}
+          onClose={() => setSynthesisTargetIso(null)}
         />
       )}
 
@@ -5083,10 +5419,6 @@ export default function App() {
               onlyEmpty,
             });
             setSchedulesByDate(nextSchedules);
-            void savePersistedSnapshot(
-              { ...buildSnapshot(), schedulesByDate: nextSchedules },
-              cloudUser?.uid || null
-            );
             setShowAgendaAiModal(false);
             showToast(
               `IA aplicó ${appliedCells} ${appliedCells === 1 ? 'bloque' : 'bloques'} en ${touchedDays} ${touchedDays === 1 ? 'día' : 'días'} (${horizon.shortLabel})`
@@ -5162,10 +5494,6 @@ export default function App() {
           onConnectCalendar={handleConnectGoogleCalendar}
           onApplySchedulesUpdate={(nextSchedules, toastMsg) => {
             setSchedulesByDate(nextSchedules);
-            void savePersistedSnapshot(
-              { ...buildSnapshot(), schedulesByDate: nextSchedules },
-              cloudUser?.uid || null
-            );
             trackAnalyticsEvent('google_calendar_sincronizado');
             showToast(toastMsg);
           }}
@@ -5202,10 +5530,6 @@ export default function App() {
           history={notificationHistory}
           onUpdateConfig={(nextCfg) => {
             setNotificationsConfig(nextCfg);
-            void savePersistedSnapshot(
-              { ...buildSnapshot(), notificationsConfig: nextCfg },
-              cloudUser?.uid || null
-            );
             trackAnalyticsEvent('notificacion_programada', {
               activas: nextCfg.rules.filter((r) => r.activa).length,
             });
@@ -5227,27 +5551,14 @@ export default function App() {
         />
       )}
 
-      <ActiveNotificationBanner
-        alert={activeInAppAlert}
-        onOpen={(alert) => {
-          updateUi({ mainTab: alert.targetTab || 'agenda' });
-          if (typeof alert.hour === 'number') {
-            updateUi({ selectedHora: alert.hour });
-          }
-          setActiveInAppAlert(null);
-        }}
-        onSnooze={(alert, mins) =>
-          handleSnoozeNotification(
-            {
-              titulo: alert.titulo,
-              mensaje: alert.mensaje,
-              targetTab: alert.targetTab,
-              ruleId: alert.ruleId,
-            },
-            mins
-          )
-        }
-        onDismiss={() => setActiveInAppAlert(null)}
+      <ExitSaveModal
+        state={exitSaveState}
+        showCloudStep={Boolean(cloudUser)}
+        showDriveStep={isDriveBridgeReady}
+        onRetry={() => void runExitSaveFlow(exitSaveState.origin)}
+        onAttemptClose={attemptAutoCloseWindow}
+        onStay={handleStayAfterExitSave}
+        onAllowCloseAnyway={handleAllowCloseAnyway}
       />
 
       <OfflineIndicator />

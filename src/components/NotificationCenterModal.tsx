@@ -291,7 +291,7 @@ export function NotificationCenterModal({
                 Notificaciones Programables (PC y Celular)
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                Se sincronizan en tu cuenta para sonar en tu computadora y tu teléfono
+                Llegan directo como notificación del dispositivo (sin ventanas emergentes dentro de la página)
               </p>
             </div>
           </div>
@@ -337,8 +337,8 @@ export function NotificationCenterModal({
                 <span className="inline-flex items-center gap-1.5 font-semibold text-amber-700 dark:text-amber-300">
                   <Smartphone className="w-4 h-4 shrink-0" aria-hidden="true" />
                   {isIOS && !isInstalled
-                    ? 'En iPhone/iPad: agrega la app a tu Pantalla de Inicio primero'
-                    : 'Notificaciones nativas no disponibles aquí (se mostrarán alertas en pantalla)'}
+                    ? 'En iPhone/iPad: agrega la app a tu Pantalla de Inicio primero para recibir alertas del sistema'
+                    : 'Abre la app en una pestaña propia del navegador o instálala como app para recibir alertas del dispositivo'}
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1.5 font-semibold text-indigo-800 dark:text-indigo-200">
@@ -1194,12 +1194,18 @@ export function NotificationCenterModal({
                               minute: '2-digit',
                             })}
                           </div>
-                          <div className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                          <div
+                            className={`text-[10px] font-semibold ${
+                              item.deliveredVia === 'blocked' || item.deliveredVia === 'in-app-only'
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-emerald-600 dark:text-emerald-400'
+                            }`}
+                          >
                             {item.deliveredVia === 'service-worker'
-                              ? 'Sistema (PC/Móvil)'
+                              ? 'Dispositivo (Sistema)'
                               : item.deliveredVia === 'window'
-                                ? 'Escritorio'
-                                : 'En pantalla'}
+                                ? 'Dispositivo (Escritorio)'
+                                : 'Sin permiso del dispositivo'}
                           </div>
                         </div>
                       </div>
