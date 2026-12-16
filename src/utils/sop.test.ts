@@ -1085,9 +1085,10 @@ test('weekly 7x24 template configures days independently, copies any week of the
   };
   assert.notEqual(tpl.Lunes[9].actividad, tpl.Martes[9].actividad);
 
-  // Next week rolls cleanly across weeks and across year boundary
+  // Next week rolls cleanly +7 calendar days across weeks and year boundary (Dec Sem 5 is Dec 28–Jan 3, so next week is Jan 4–10 = Jan Sem 2)
   assert.deepEqual(getNextWeekTarget(2026, 11, 2), { year: 2026, monthIdx: 11, weekNum: 3 });
-  assert.deepEqual(getNextWeekTarget(2026, 11, 5), { year: 2027, monthIdx: 0, weekNum: 1 });
+  assert.deepEqual(getNextWeekTarget(2026, 11, 5), { year: 2027, monthIdx: 0, weekNum: 2 });
+  assert.equal(getFechasDeSemana(2027, 0, 2).Lunes.isoDate, '2027-01-04');
 
   // Apply to target Week 3 without touching Week 2
   const fechasSem2 = getFechasDeSemana(2026, 11, 2);
@@ -1818,6 +1819,80 @@ test('toggleDailyLogroConseguido and toggleDayReportLogroConseguido mark daily a
   assert.equal(Boolean(resolveClusterForDate(clusters, '2026-12-16').logroConseguido), false);
   assert.equal(resolveClusterForDate(clusters, '2026-12-16').logro, 'Cerrar sprint');
 });
+
+test('copyOrMoveWeekSchedule copies and moves full weeks including variable hours, minute blocks, and resets completion state', async () => {
+  const { copyOrMoveWeekSchedule, countAssignedHoursInFechas } = await import('./sopTemplate');
+
+  const sem3 = getFechasDeSemana(2026, 11, 3); // Dec 14–20
+  const sem4 = getFechasDeSemana(2026, 11, 4); // Dec 21–27
+
+  const schedules: SchedulesByDate = {
+    [sem3.Miércoles.isoDate]: {
+      10: {
+        ...crearCeldaHoraDefault(),
+        categoria: '⚡ Productividad',
+        actividad: 'Bloque Variable',
+        tipoAsignacion: 'Variable',
+        estado: 'Cumplido',
+      },
+    },
+  };
+  const minutes = {
+    [`${sem3.Jueves.isoDate}-11`]: {
+      15: {
+        minute: 15,
+        categoria: '🏃 Rutina Física',
+        actividad: 'Estiramiento',
+        estado: 'Cumplido' as const,
+      },
+    },
+  };
+
+  // Both regular hours and minute-only hours are counted so Copy button is never falsely disabled
+  assert.equal(countAssignedHoursInFechas(sem3, schedules, minutes), 2);
+
+  // Copy preserves source week, resets estado to Pendiente, and transfers minute blocks
+  const copied = copyOrMoveWeekSchedule({
+    schedulesByDate: schedules,
+    minutesByDateHour: minutes,
+    sourceFechas: sem3,
+    targetFechas: sem4,
+    mode: 'copy',
+  });
+  assert.equal(copied.sameWeek, false);
+  assert.equal(copied.copiedHours, 1);
+  assert.equal(copied.copiedMinuteHours, 1);
+  assert.equal(copied.nextSchedules[sem3.Miércoles.isoDate]?.[10]?.actividad, 'Bloque Variable');
+  assert.equal(copied.nextSchedules[sem4.Miércoles.isoDate]?.[10]?.actividad, 'Bloque Variable');
+  assert.equal(copied.nextSchedules[sem4.Miércoles.isoDate]?.[10]?.estado, 'Pendiente');
+  assert.equal(copied.nextMinutes[`${sem4.Jueves.isoDate}-11`]?.[15]?.actividad, 'Estiramiento');
+  assert.equal(copied.nextMinutes[`${sem4.Jueves.isoDate}-11`]?.[15]?.estado, 'Pendiente');
+
+  // Move transfers to target AND clears source week
+  const moved = copyOrMoveWeekSchedule({
+    schedulesByDate: schedules,
+    minutesByDateHour: minutes,
+    sourceFechas: sem3,
+    targetFechas: sem4,
+    mode: 'move',
+  });
+  assert.equal(moved.nextSchedules[sem3.Miércoles.isoDate], undefined);
+  assert.equal(moved.nextMinutes[`${sem3.Jueves.isoDate}-11`], undefined);
+  assert.equal(moved.nextSchedules[sem4.Miércoles.isoDate]?.[10]?.actividad, 'Bloque Variable');
+  assert.equal(moved.nextMinutes[`${sem4.Jueves.isoDate}-11`]?.[15]?.actividad, 'Estiramiento');
+
+  // Self-transfer guard prevents wiping out own week
+  const selfGuard = copyOrMoveWeekSchedule({
+    schedulesByDate: schedules,
+    minutesByDateHour: minutes,
+    sourceFechas: sem3,
+    targetFechas: sem3,
+    mode: 'move',
+  });
+  assert.equal(selfGuard.sameWeek, true);
+  assert.equal(selfGuard.nextSchedules[sem3.Miércoles.isoDate]?.[10]?.actividad, 'Bloque Variable');
+});
+
 
 
 

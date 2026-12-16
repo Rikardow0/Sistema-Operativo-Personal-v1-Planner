@@ -1,12 +1,19 @@
 import { DIAS, HORAS } from '../constants/catalogs';
 import type {
   CeldaHora,
+  CeldaMinuto,
   DiaNombre,
   FechaDiaInfo,
+  MinutesByDateHour,
   Prioridad,
   SchedulesByDate,
 } from '../types/sop';
-import { compactarDia, crearCeldaHoraDefault } from './dates';
+import {
+  compactarDia,
+  crearCeldaHoraDefault,
+  getFechasDeSemana,
+  mapearDateObjACalendarioSOP,
+} from './dates';
 
 export interface SopTemplateHourRule {
   hora: number;
@@ -269,17 +276,34 @@ export function extractWeeklyTemplateFromSchedule(
   return weekly;
 }
 
+function hasAssignedMinutes(
+  minutesByDateHour: MinutesByDateHour | undefined,
+  iso: string,
+  hora: number
+): boolean {
+  if (!minutesByDateHour) return false;
+  const minMap = minutesByDateHour[`${iso}-${hora}`];
+  if (!minMap) return false;
+  return Object.values(minMap).some(
+    (m) => Boolean(m && m.categoria && m.categoria !== 'Sin Asignar')
+  );
+}
+
 export function countAssignedHoursInFechas(
   fechasSemana: Record<DiaNombre, FechaDiaInfo>,
-  schedulesByDate: SchedulesByDate
+  schedulesByDate: SchedulesByDate,
+  minutesByDateHour?: MinutesByDateHour
 ): number {
   let count = 0;
   for (const dia of DIAS) {
-    const dayData = schedulesByDate[fechasSemana[dia].isoDate];
-    if (!dayData) continue;
+    const iso = fechasSemana[dia].isoDate;
+    const dayData = schedulesByDate[iso];
     for (const h of HORAS) {
-      const cell = dayData[h];
-      if (cell && cell.categoria && cell.categoria !== 'Sin Asignar') {
+      const cell = dayData?.[h];
+      if (
+        (cell && cell.categoria && cell.categoria !== 'Sin Asignar') ||
+        hasAssignedMinutes(minutesByDateHour, iso, h)
+      ) {
         count++;
       }
     }
@@ -337,12 +361,158 @@ export function applyWeeklyTemplateToFechas(
   return { nextSchedules: next, appliedCells };
 }
 
+function cloneCellForTransferredWeek(cell: CeldaHora): CeldaHora {
+  const {
+    gcalEventId: _gcalEventId,
+    gcalCalendarId: _gcalCalendarId,
+    gcalStatus: _gcalStatus,
+    gcalDocUrl: _gcalDocUrl,
+    gcalLastSync: _gcalLastSync,
+    ...rest
+  } = cell;
+  return {
+    ...crearCeldaHoraDefault(),
+    ...rest,
+    estado: 'Pendiente',
+    costumbresActivas: Array.isArray(cell.costumbresActivas) ? [...cell.costumbresActivas] : [],
+    seleccionesAcompanantes: Array.isArray(cell.seleccionesAcompanantes)
+      ? [...cell.seleccionesAcompanantes]
+      : [],
+    archivos: Array.isArray(cell.archivos) ? [...cell.archivos] : [],
+    subBloquesMinutos: Array.isArray(cell.subBloquesMinutos)
+      ? cell.subBloquesMinutos.map((sb) => ({ ...sb }))
+      : [],
+  };
+}
+
+function cloneMinuteMapForTransferredWeek(
+  minMap: Record<number, CeldaMinuto>
+): Record<number, CeldaMinuto> {
+  const out: Record<number, CeldaMinuto> = {};
+  for (const [k, v] of Object.entries(minMap)) {
+    if (!v || !v.categoria || v.categoria === 'Sin Asignar') continue;
+    out[Number(k)] = { ...v, estado: 'Pendiente' };
+  }
+  return out;
+}
+
+/**
+ * Copia o traslada (mueve) el horario completo (horas fijas y variables + sub-bloques por minuto)
+ * desde una semana origen hacia una semana destino, reseteando el estado de cumplimiento a Pendiente.
+ */
+export function copyOrMoveWeekSchedule(params: {
+  schedulesByDate: SchedulesByDate;
+  minutesByDateHour: MinutesByDateHour;
+  sourceFechas: Record<DiaNombre, FechaDiaInfo>;
+  targetFechas: Record<DiaNombre, FechaDiaInfo>;
+  mode: 'copy' | 'move';
+  onlyEmpty?: boolean;
+}): {
+  nextSchedules: SchedulesByDate;
+  nextMinutes: MinutesByDateHour;
+  copiedHours: number;
+  copiedMinuteHours: number;
+  sameWeek: boolean;
+} {
+  const { schedulesByDate, minutesByDateHour, sourceFechas, targetFechas, mode } = params;
+  const onlyEmpty = Boolean(params.onlyEmpty);
+
+  if (sourceFechas.Lunes.isoDate === targetFechas.Lunes.isoDate) {
+    return {
+      nextSchedules: schedulesByDate,
+      nextMinutes: minutesByDateHour,
+      copiedHours: 0,
+      copiedMinuteHours: 0,
+      sameWeek: true,
+    };
+  }
+
+  const nextSchedules: SchedulesByDate = { ...schedulesByDate };
+  const nextMinutes: MinutesByDateHour = { ...minutesByDateHour };
+  let copiedHours = 0;
+  let copiedMinuteHours = 0;
+
+  // Snapshot source days first so any partial overlap never corrupts reads
+  const sourceSnapshots = DIAS.map((dia) => {
+    const srcIso = sourceFechas[dia].isoDate;
+    const dstIso = targetFechas[dia].isoDate;
+    const srcDay = schedulesByDate[srcIso] || {};
+    const srcMinByHour: Record<number, Record<number, CeldaMinuto>> = {};
+    for (const h of HORAS) {
+      const mMap = minutesByDateHour[`${srcIso}-${h}`];
+      if (mMap && Object.keys(mMap).length > 0) {
+        const cloned = cloneMinuteMapForTransferredWeek(mMap);
+        if (Object.keys(cloned).length > 0) {
+          srcMinByHour[h] = cloned;
+        }
+      }
+    }
+    return { dia, srcIso, dstIso, srcDay, srcMinByHour };
+  });
+
+  if (mode === 'move') {
+    for (const snap of sourceSnapshots) {
+      delete nextSchedules[snap.srcIso];
+      for (const h of HORAS) {
+        delete nextMinutes[`${snap.srcIso}-${h}`];
+      }
+    }
+  }
+
+  for (const snap of sourceSnapshots) {
+    const dstDay: Record<number, CeldaHora> = onlyEmpty ? { ...(nextSchedules[snap.dstIso] || {}) } : {};
+    for (const h of HORAS) {
+      const srcCell = snap.srcDay[h];
+      const hasSrcCell = Boolean(srcCell && srcCell.categoria && srcCell.categoria !== 'Sin Asignar');
+      const curDstCell = dstDay[h];
+      const dstCellOccupied = Boolean(
+        curDstCell && curDstCell.categoria && curDstCell.categoria !== 'Sin Asignar'
+      );
+
+      if (hasSrcCell && (!onlyEmpty || !dstCellOccupied)) {
+        dstDay[h] = cloneCellForTransferredWeek(srcCell);
+        copiedHours++;
+      }
+
+      const dstMinKey = `${snap.dstIso}-${h}`;
+      const srcMin = snap.srcMinByHour[h];
+      const dstMinOccupied = hasAssignedMinutes(nextMinutes, snap.dstIso, h);
+      if (srcMin && Object.keys(srcMin).length > 0) {
+        if (!onlyEmpty || !dstMinOccupied) {
+          nextMinutes[dstMinKey] = srcMin;
+          copiedMinuteHours++;
+        }
+      } else if (!onlyEmpty) {
+        delete nextMinutes[dstMinKey];
+      }
+    }
+
+    const comp = compactarDia(dstDay);
+    if (comp) nextSchedules[snap.dstIso] = comp;
+    else delete nextSchedules[snap.dstIso];
+  }
+
+  return {
+    nextSchedules,
+    nextMinutes,
+    copiedHours,
+    copiedMinuteHours,
+    sameWeek: false,
+  };
+}
+
+/**
+ * Calcula la semana calendario exactamente +7 días después del lunes de la semana dada,
+ * evitando colisiones en el cambio de mes/año (p. ej. Sem 5 de Dic y Sem 1 de Ene compartiendo fechas).
+ */
 export function getNextWeekTarget(year: number, monthIdx: number, weekNum: number): WeekTargetSpec {
-  if (weekNum < 5) {
-    return { year, monthIdx, weekNum: weekNum + 1 };
-  }
-  if (monthIdx < 11) {
-    return { year, monthIdx: monthIdx + 1, weekNum: 1 };
-  }
-  return { year: year + 1, monthIdx: 0, weekNum: 1 };
+  const currFechas = getFechasDeSemana(year, monthIdx, weekNum);
+  const nextMonday = new Date(currFechas.Lunes.dateObj);
+  nextMonday.setDate(nextMonday.getDate() + 7);
+  const mapped = mapearDateObjACalendarioSOP(nextMonday);
+  return {
+    year: Number(mapped.anio),
+    monthIdx: mapped.mesIdx,
+    weekNum: mapped.semanaNum,
+  };
 }

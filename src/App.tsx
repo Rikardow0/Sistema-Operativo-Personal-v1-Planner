@@ -176,6 +176,7 @@ import { checkAiAccountPermission, type AiPermissionResult } from './utils/aiPer
 import { loadGeminiSessionConfig, type GeminiSessionConfig } from './utils/geminiClient';
 import {
   applyWeeklyTemplateToFechas,
+  copyOrMoveWeekSchedule,
   loadSopWeeklyTemplate,
   saveSopWeeklyTemplate,
   type SopWeeklyTemplate,
@@ -398,6 +399,7 @@ export default function App() {
   const [showAgendaAiModal, setShowAgendaAiModal] = useState(false);
   const [showAiSettingsModal, setShowAiSettingsModal] = useState(false);
   const [showSopTemplateModal, setShowSopTemplateModal] = useState(false);
+  const [sopTemplateInitialMode, setSopTemplateInitialMode] = useState<'editor' | 'copyCurrentWeek'>('editor');
   const [showGoogleCalendarModal, setShowGoogleCalendarModal] = useState(false);
   const [gcalPrefillSlot, setGcalPrefillSlot] = useState<GoogleCalendarPrefillSlot | null>(null);
   const [gcalAccessToken, setGcalAccessToken] = useState<string | null>(() =>
@@ -2091,63 +2093,100 @@ export default function App() {
     showToast(`Bloque fijo replicado hasta fin de ${c.alcanceFijo}`);
   };
 
+  const navegarAWeekTarget = (target: WeekTargetSpec) => {
+    const targetFechas = getFechasDeSemana(target.year, target.monthIdx, target.weekNum);
+    navegarAFechaSOP(targetFechas.Lunes.dateObj, { mainTab: 'agenda', navSubView: 'semana' });
+  };
+
   const aplicarPlantillaSemanalADestino = (
     templateToApply: SopWeeklyTemplate,
     target: WeekTargetSpec,
-    opts?: { onlyEmpty?: boolean; sourceLabel?: string }
+    opts?: { onlyEmpty?: boolean; sourceLabel?: string; navigateToTarget?: boolean }
   ) => {
     const targetFechas = getFechasDeSemana(target.year, target.monthIdx, target.weekNum);
     const onlyEmpty = Boolean(opts?.onlyEmpty);
-    let appliedCount = 0;
-    setSchedulesByDate((prev) => {
-      const res = applyWeeklyTemplateToFechas(prev, targetFechas, templateToApply, { onlyEmpty });
-      appliedCount = res.appliedCells;
-      return res.nextSchedules;
+    const res = applyWeeklyTemplateToFechas(schedulesByDate, targetFechas, templateToApply, {
+      onlyEmpty,
     });
+    setSchedulesByDate(res.nextSchedules);
+    if (opts?.navigateToTarget) {
+      navegarAWeekTarget(target);
+    }
     const destinoLabel = `Semana ${target.weekNum} · ${MESES[target.monthIdx]} ${target.year}`;
     showToast(
       onlyEmpty
-        ? `${opts?.sourceLabel || 'Plantilla 7×24'} aplicada en ${appliedCount} huecos de ${destinoLabel}`
-        : `${opts?.sourceLabel || 'Plantilla 7×24'} aplicada a ${destinoLabel}`
+        ? `${opts?.sourceLabel || 'Plantilla 7×24'} aplicada en ${res.appliedCells} huecos de ${destinoLabel}`
+        : `${opts?.sourceLabel || 'Plantilla 7×24'} aplicada a ${destinoLabel} (${res.appliedCells}h)`
+    );
+  };
+
+  const copiarOTrasladarSemana = (
+    source: WeekTargetSpec,
+    target: WeekTargetSpec,
+    opts: {
+      mode: 'copy' | 'move';
+      onlyEmpty?: boolean;
+      sourceLabel?: string;
+      navigateToTarget?: boolean;
+    }
+  ) => {
+    const sourceFechas = getFechasDeSemana(source.year, source.monthIdx, source.weekNum);
+    const targetFechas = getFechasDeSemana(target.year, target.monthIdx, target.weekNum);
+    const res = copyOrMoveWeekSchedule({
+      schedulesByDate,
+      minutesByDateHour,
+      sourceFechas,
+      targetFechas,
+      mode: opts.mode,
+      onlyEmpty: opts.onlyEmpty,
+    });
+    if (res.sameWeek) {
+      showToast('La semana destino es la misma que la semana origen; elige otra semana.');
+      return;
+    }
+    if (res.copiedHours === 0 && res.copiedMinuteHours === 0) {
+      showToast(
+        opts.onlyEmpty
+          ? 'La semana destino ya tiene esas horas ocupadas (no hubo huecos libres para copiar).'
+          : 'La semana origen no tiene horas asignadas para copiar.'
+      );
+      return;
+    }
+    setSchedulesByDate(res.nextSchedules);
+    setMinutesByDateHour(res.nextMinutes);
+    if (opts.navigateToTarget !== false) {
+      navegarAWeekTarget(target);
+    }
+    const destinoLabel = `Semana ${target.weekNum} · ${MESES[target.monthIdx]} ${target.year}`;
+    const verbo = opts.mode === 'move' ? 'trasladada' : 'copiada';
+    const totalDetalle =
+      res.copiedMinuteHours > 0
+        ? `${res.copiedHours}h + ${res.copiedMinuteHours} bloques por minuto`
+        : `${res.copiedHours}h`;
+    showToast(
+      `${opts.sourceLabel || 'Semana'} ${verbo} a ${destinoLabel} (${totalDetalle})`
     );
   };
 
   const clonarSemanaAnteriorAActual = () => {
     const prevFechas = getFechasDeSemanaAnterior(fechasSemanaActiva);
-    let copied = 0;
-    DIAS.forEach((d) => {
-      const prevDay = schedulesByDate[prevFechas[d].isoDate];
-      if (!prevDay) return;
-      HORAS.forEach((h) => {
-        if (prevDay[h]?.tipoAsignacion === 'Fija') copied++;
-      });
+    const res = copyOrMoveWeekSchedule({
+      schedulesByDate,
+      minutesByDateHour,
+      sourceFechas: prevFechas,
+      targetFechas: fechasSemanaActiva,
+      mode: 'copy',
+      onlyEmpty: false,
     });
 
-    if (copied === 0) {
-      showToast('La semana anterior no tiene bloques fijos; usa la Plantilla Base S.O.P.');
+    if (res.copiedHours === 0 && res.copiedMinuteHours === 0) {
+      showToast('La semana anterior no tiene horas asignadas; usa la Plantilla Base S.O.P.');
       return;
     }
 
-    setSchedulesByDate((prev) => {
-      const next = { ...prev };
-      DIAS.forEach((d) => {
-        const prevIso = prevFechas[d].isoDate;
-        const currIso = fechasSemanaActiva[d].isoDate;
-        const prevDay = prev[prevIso];
-        if (!prevDay) return;
-        const targetDay = { ...(next[currIso] || {}) };
-        HORAS.forEach((h) => {
-          const o = prevDay[h];
-          if (o && o.tipoAsignacion === 'Fija') {
-            targetDay[h] = { ...o, estado: 'Pendiente' };
-          }
-        });
-        const comp = compactarDia(targetDay);
-        if (comp) next[currIso] = comp;
-      });
-      return next;
-    });
-    showToast(`Se clonaron ${copied} bloques fijos desde la semana anterior`);
+    setSchedulesByDate(res.nextSchedules);
+    setMinutesByDateHour(res.nextMinutes);
+    showToast(`Se copiaron ${res.copiedHours} horas desde la semana anterior`);
   };
 
   const toggleObjetivoFranklin = (obj: DailyObjective, iso: string) => {
@@ -2625,8 +2664,9 @@ export default function App() {
     });
 
   const stepAgendaWeek = (delta: -1 | 1) => {
-    const nextIso = sumarDiasAFechaIso(fechaDiaActivo.isoDate, delta * 7);
-    const mapped = mapearDateObjACalendarioSOP(parseIsoDate(nextIso), effectiveBaseYear);
+    const nextDate = new Date(fechasSemanaActiva.Lunes.dateObj);
+    nextDate.setDate(nextDate.getDate() + delta * 7);
+    const mapped = mapearDateObjACalendarioSOP(nextDate, effectiveBaseYear);
     updateUi({
       selectedPeriodo: mapped.periodoId,
       selectedYear: mapped.anio,
@@ -2750,7 +2790,14 @@ export default function App() {
           setGcalConnectError(null);
           setShowGoogleCalendarModal(true);
         }}
-        onOpenSopTemplate={() => setShowSopTemplateModal(true)}
+        onOpenSopTemplate={() => {
+          setSopTemplateInitialMode('editor');
+          setShowSopTemplateModal(true);
+        }}
+        onCopyCurrentWeek={() => {
+          setSopTemplateInitialMode('copyCurrentWeek');
+          setShowSopTemplateModal(true);
+        }}
         onOpenAgendaAi={() => setShowAgendaAiModal(true)}
         onOpenAiSettings={() => {
           setAiSettingsInitialTab('conexion');
@@ -5069,6 +5116,7 @@ export default function App() {
           }}
           onApplyTemplate={() => {
             setShowSundayWizard(false);
+            setSopTemplateInitialMode('editor');
             setShowSopTemplateModal(true);
           }}
           onClonePrevWeek={clonarSemanaAnteriorAActual}
@@ -5318,8 +5366,10 @@ export default function App() {
           selectedYear={Number(uiState.selectedYear)}
           selectedMonthIdx={uiState.selectedMonthIdx}
           selectedWeekNum={uiState.selectedWeekNum}
+          initialMode={sopTemplateInitialMode}
           weeklyTemplate={sopWeeklyTemplate}
           schedulesByDate={schedulesByDate}
+          minutesByDateHour={minutesByDateHour}
           categorias={categorias}
           bloquesDia={bloquesDia}
           historialBloques={historialBloques}
@@ -5331,6 +5381,9 @@ export default function App() {
           }}
           onApplyWeeklyTemplateToTarget={(templateToApply, target, opts) => {
             aplicarPlantillaSemanalADestino(templateToApply, target, opts);
+          }}
+          onCopyOrMoveWeek={(source, target, opts) => {
+            copiarOTrasladarSemana(source, target, opts);
           }}
           onDistributeTasks={repartirTareasPendientes}
           onGuardarBloqueHorario={(id, campo, valor) => {

@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Compass,
+  Copy,
   MoreHorizontal,
   Paintbrush,
   Settings,
@@ -51,6 +52,7 @@ interface AgendaToolbarProps {
   gcalConnected: boolean;
   onOpenGoogleCalendar: () => void;
   onOpenSopTemplate: () => void;
+  onCopyCurrentWeek: () => void;
   onOpenAgendaAi: () => void;
   onOpenAiSettings: () => void;
   onOpenSundayWizard: () => void;
@@ -86,6 +88,7 @@ export function AgendaToolbar({
   gcalConnected,
   onOpenGoogleCalendar,
   onOpenSopTemplate,
+  onCopyCurrentWeek,
   onOpenAgendaAi,
   onOpenAiSettings,
   onOpenSundayWizard,
@@ -424,6 +427,26 @@ export function AgendaToolbar({
             aria-label="Herramientas de agenda"
             className="absolute right-0 top-full mt-2 z-40 w-64 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-1.5 space-y-0.5"
           >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpenMenu(null);
+                onCopyCurrentWeek();
+              }}
+              className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-indigo-50 dark:hover:bg-indigo-950/50 transition-colors flex items-center gap-2.5 cursor-pointer"
+            >
+              <Copy className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  Copiar / trasladar semana
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  Llevar esta semana a la siguiente
+                </div>
+              </div>
+            </button>
+
             <button
               type="button"
               role="menuitem"

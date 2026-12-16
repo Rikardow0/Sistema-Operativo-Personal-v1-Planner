@@ -21,6 +21,7 @@ import type {
   Categoria,
   DiaNombre,
   HistorialBloque,
+  MinutesByDateHour,
   Prioridad,
   SchedulesByDate,
 } from '../types/sop';
@@ -53,8 +54,10 @@ interface SopTemplateModalProps {
   selectedYear: number;
   selectedMonthIdx: number;
   selectedWeekNum: number;
+  initialMode?: 'editor' | 'copyCurrentWeek';
   weeklyTemplate: SopWeeklyTemplate;
   schedulesByDate: SchedulesByDate;
+  minutesByDateHour: MinutesByDateHour;
   categorias: Record<string, Categoria>;
   bloquesDia: BloqueDia[];
   historialBloques: HistorialBloque[];
@@ -63,7 +66,17 @@ interface SopTemplateModalProps {
   onApplyWeeklyTemplateToTarget: (
     templateToApply: SopWeeklyTemplate,
     target: WeekTargetSpec,
-    opts: { onlyEmpty: boolean; sourceLabel?: string }
+    opts: { onlyEmpty: boolean; sourceLabel?: string; navigateToTarget?: boolean }
+  ) => void;
+  onCopyOrMoveWeek: (
+    source: WeekTargetSpec,
+    target: WeekTargetSpec,
+    opts: {
+      mode: 'copy' | 'move';
+      onlyEmpty: boolean;
+      sourceLabel?: string;
+      navigateToTarget?: boolean;
+    }
   ) => void;
   onDistributeTasks: () => void;
   onGuardarBloqueHorario: (id: string, field: 'horaInicio' | 'horaFin', value: number) => void;
@@ -77,14 +90,17 @@ export function SopTemplateModal({
   selectedYear,
   selectedMonthIdx,
   selectedWeekNum,
+  initialMode = 'editor',
   weeklyTemplate,
   schedulesByDate,
+  minutesByDateHour,
   categorias,
   bloquesDia,
   historialBloques,
   pendingTasksCount,
   onSaveWeeklyTemplate,
   onApplyWeeklyTemplateToTarget,
+  onCopyOrMoveWeek,
   onDistributeTasks,
   onGuardarBloqueHorario,
   onUpdateCategoria,
@@ -108,11 +124,38 @@ export function SopTemplateModal({
     () => getNextWeekTarget(selectedYear, selectedMonthIdx, selectedWeekNum),
     [selectedYear, selectedMonthIdx, selectedWeekNum]
   );
-  const [pendingApply, setPendingApply] = useState<{
-    template: SopWeeklyTemplate;
-    sourceLabel: string;
-    saveAsDefaultTemplate: boolean;
-  } | null>(null);
+  const currentWeekSpec: WeekTargetSpec = useMemo(
+    () => ({ year: selectedYear, monthIdx: selectedMonthIdx, weekNum: selectedWeekNum }),
+    [selectedYear, selectedMonthIdx, selectedWeekNum]
+  );
+  const [pendingApply, setPendingApply] = useState<
+    | {
+        kind: 'template';
+        template: SopWeeklyTemplate;
+        sourceLabel: string;
+        saveAsDefaultTemplate: boolean;
+      }
+    | {
+        kind: 'weekTransfer';
+        source: WeekTargetSpec;
+        sourceHours: number;
+        sourceLabel: string;
+      }
+    | null
+  >(() => {
+    if (initialMode === 'copyCurrentWeek') {
+      const currFechas = getFechasDeSemana(selectedYear, selectedMonthIdx, selectedWeekNum);
+      return {
+        kind: 'weekTransfer',
+        source: { year: selectedYear, monthIdx: selectedMonthIdx, weekNum: selectedWeekNum },
+        sourceHours: countAssignedHoursInFechas(currFechas, schedulesByDate, minutesByDateHour),
+        sourceLabel: `Semana ${selectedWeekNum} · ${MESES[selectedMonthIdx]} ${selectedYear}`,
+      };
+    }
+    return null;
+  });
+  const [transferMode, setTransferMode] = useState<'copy' | 'move'>('copy');
+  const [navigateToTarget, setNavigateToTarget] = useState<boolean>(true);
   const [targetYear, setTargetYear] = useState<number>(nextWeekDefault.year);
   const [targetMonthIdx, setTargetMonthIdx] = useState<number>(nextWeekDefault.monthIdx);
   const [targetWeekNum, setTargetWeekNum] = useState<number>(nextWeekDefault.weekNum);
@@ -155,7 +198,7 @@ export function SopTemplateModal({
   const monthWeeksSummary = useMemo(() => {
     return [1, 2, 3, 4, 5].map((w) => {
       const fechas = getFechasDeSemana(selectedYear, copySourceMonthIdx, w);
-      const assigned = countAssignedHoursInFechas(fechas, schedulesByDate);
+      const assigned = countAssignedHoursInFechas(fechas, schedulesByDate, minutesByDateHour);
       return {
         weekNum: w,
         fechas,
@@ -163,7 +206,12 @@ export function SopTemplateModal({
         rangeLabel: `${fechas.Lunes.diaNumero} ${fechas.Lunes.mesCorto} – ${fechas.Domingo.diaNumero} ${fechas.Domingo.mesCorto}`,
       };
     });
-  }, [selectedYear, copySourceMonthIdx, schedulesByDate]);
+  }, [selectedYear, copySourceMonthIdx, schedulesByDate, minutesByDateHour]);
+
+  const currentWeekHours = useMemo(() => {
+    const fechas = getFechasDeSemana(selectedYear, selectedMonthIdx, selectedWeekNum);
+    return countAssignedHoursInFechas(fechas, schedulesByDate, minutesByDateHour);
+  }, [selectedYear, selectedMonthIdx, selectedWeekNum, schedulesByDate, minutesByDateHour]);
 
   const selectedSourceWeekInfo = monthWeeksSummary[copySourceWeekNum - 1] || monthWeeksSummary[0];
 
@@ -172,8 +220,23 @@ export function SopTemplateModal({
     [targetYear, targetMonthIdx, targetWeekNum]
   );
   const targetOccupiedHours = useMemo(
-    () => countAssignedHoursInFechas(targetFechasPreview, schedulesByDate),
-    [targetFechasPreview, schedulesByDate]
+    () => countAssignedHoursInFechas(targetFechasPreview, schedulesByDate, minutesByDateHour),
+    [targetFechasPreview, schedulesByDate, minutesByDateHour]
+  );
+  const pendingSourceFechas = useMemo(
+    () =>
+      pendingApply?.kind === 'weekTransfer'
+        ? getFechasDeSemana(
+            pendingApply.source.year,
+            pendingApply.source.monthIdx,
+            pendingApply.source.weekNum
+          )
+        : null,
+    [pendingApply]
+  );
+  const isSameWeekTransfer = Boolean(
+    pendingSourceFechas &&
+      pendingSourceFechas.Lunes.isoDate === targetFechasPreview.Lunes.isoDate
   );
 
   const updateHourRule = (hora: number, patch: Partial<SopTemplateHourRule>) => {
@@ -221,15 +284,28 @@ export function SopTemplateModal({
     sourceLabel: string;
     saveAsDefaultTemplate: boolean;
   }) => {
-    // Por defecto sugiere la siguiente semana para nunca pisar la actual sin querer
     setTargetYear(nextWeekDefault.year);
     setTargetMonthIdx(nextWeekDefault.monthIdx);
     setTargetWeekNum(nextWeekDefault.weekNum);
-    setPendingApply(opts);
+    setPendingApply({ kind: 'template', ...opts });
+  };
+
+  const openWeekTransferPrompt = (source: WeekTargetSpec, sourceHours: number, sourceLabel: string) => {
+    const suggestedNext = getNextWeekTarget(source.year, source.monthIdx, source.weekNum);
+    setTargetYear(suggestedNext.year);
+    setTargetMonthIdx(suggestedNext.monthIdx);
+    setTargetWeekNum(suggestedNext.weekNum);
+    setTransferMode('copy');
+    setPendingApply({ kind: 'weekTransfer', source, sourceHours, sourceLabel });
   };
 
   const yearOptions = useMemo(() => {
-    const set = new Set<number>([selectedYear, nextWeekDefault.year, targetYear]);
+    const set = new Set<number>([
+      selectedYear,
+      selectedYear + 1,
+      nextWeekDefault.year,
+      targetYear,
+    ]);
     return Array.from(set).sort((a, b) => a - b);
   }, [selectedYear, nextWeekDefault.year, targetYear]);
 
@@ -322,14 +398,58 @@ export function SopTemplateModal({
                 </div>
                 <div className="space-y-1 min-w-0">
                   <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    ¿A qué semana deseas aplicar esta configuración?
+                    {pendingApply.kind === 'weekTransfer'
+                      ? 'Copiar o trasladar semana completa'
+                      : '¿A qué semana deseas aplicar esta configuración?'}
                   </h3>
                   <p className="text-xs text-slate-600 dark:text-slate-300">
                     Origen: <strong className="text-slate-900 dark:text-white">{pendingApply.sourceLabel}</strong> (
-                    {countAssignedHoursInWeeklyTemplate(pendingApply.template)} horas asignadas en los 7 días).
+                    {pendingApply.kind === 'weekTransfer'
+                      ? pendingApply.sourceHours
+                      : countAssignedHoursInWeeklyTemplate(pendingApply.template)}{' '}
+                    horas asignadas en los 7 días).
                   </p>
                 </div>
               </div>
+
+              {pendingApply.kind === 'weekTransfer' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    aria-pressed={transferMode === 'copy'}
+                    onClick={() => setTransferMode('copy')}
+                    className={`text-left rounded-xl border p-3 transition-all cursor-pointer ${
+                      transferMode === 'copy'
+                        ? 'border-indigo-500 bg-indigo-50/80 dark:bg-indigo-950/50 ring-1 ring-indigo-500/40'
+                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/60 hover:border-slate-300 dark:hover:border-slate-600'
+                    }`}
+                  >
+                    <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                      Copiar a destino (mantener esta semana)
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      Duplica todas las horas y minutos sin borrar la semana actual.
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={transferMode === 'move'}
+                    onClick={() => setTransferMode('move')}
+                    className={`text-left rounded-xl border p-3 transition-all cursor-pointer ${
+                      transferMode === 'move'
+                        ? 'border-amber-500 bg-amber-50/80 dark:bg-amber-950/40 ring-1 ring-amber-500/40'
+                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/60 hover:border-slate-300 dark:hover:border-slate-600'
+                    }`}
+                  >
+                    <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                      Trasladar (mover y vaciar origen)
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      Lleva el horario a la semana destino y limpia la semana origen.
+                    </div>
+                  </button>
+                </div>
+              )}
 
               {/* Accesos rápidos de semana destino */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -472,15 +592,38 @@ export function SopTemplateModal({
                 </div>
               </div>
 
-              <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={onlyEmptyApply}
-                  onChange={(e) => setOnlyEmptyApply(e.target.checked)}
-                  className="rounded border-slate-300 dark:border-slate-600 accent-indigo-600 cursor-pointer"
-                />
-                <span>Respetar horas ya ocupadas en la semana destino (solo rellenar espacios libres)</span>
-              </label>
+              {isSameWeekTransfer && (
+                <div className="rounded-xl border border-rose-200 dark:border-rose-800/70 bg-rose-50/80 dark:bg-rose-950/40 px-3.5 py-2.5 text-xs font-semibold text-rose-700 dark:text-rose-200">
+                  La semana destino coincide con las mismas fechas que la semana origen. Elige una semana diferente (por ejemplo, la siguiente semana).
+                </div>
+              )}
+
+              {pendingApply.kind === 'weekTransfer' && pendingApply.sourceHours === 0 && (
+                <div className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/40 px-3.5 py-2.5 text-xs font-semibold text-amber-800 dark:text-amber-200">
+                  La semana origen no tiene horas asignadas todavía. Puedes volver al editor para elegir otra semana o aplicar tu Plantilla 7×24.
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={onlyEmptyApply}
+                    onChange={(e) => setOnlyEmptyApply(e.target.checked)}
+                    className="rounded border-slate-300 dark:border-slate-600 accent-indigo-600 cursor-pointer"
+                  />
+                  <span>Respetar horas ya ocupadas en la semana destino (solo rellenar espacios libres)</span>
+                </label>
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={navigateToTarget}
+                    onChange={(e) => setNavigateToTarget(e.target.checked)}
+                    className="rounded border-slate-300 dark:border-slate-600 accent-indigo-600 cursor-pointer"
+                  />
+                  <span>Ir automáticamente a la semana destino al confirmar</span>
+                </label>
+              </div>
 
               <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
                 <button
@@ -492,22 +635,38 @@ export function SopTemplateModal({
                 </button>
                 <button
                   type="button"
+                  disabled={
+                    isSameWeekTransfer ||
+                    (pendingApply.kind === 'weekTransfer' && pendingApply.sourceHours === 0)
+                  }
                   onClick={() => {
-                    if (pendingApply.saveAsDefaultTemplate) {
-                      onSaveWeeklyTemplate(pendingApply.template);
+                    const target = { year: targetYear, monthIdx: targetMonthIdx, weekNum: targetWeekNum };
+                    if (pendingApply.kind === 'weekTransfer') {
+                      onCopyOrMoveWeek(pendingApply.source, target, {
+                        mode: transferMode,
+                        onlyEmpty: onlyEmptyApply,
+                        sourceLabel: pendingApply.sourceLabel,
+                        navigateToTarget,
+                      });
+                    } else {
+                      if (pendingApply.saveAsDefaultTemplate) {
+                        onSaveWeeklyTemplate(pendingApply.template);
+                      }
+                      onApplyWeeklyTemplateToTarget(pendingApply.template, target, {
+                        onlyEmpty: onlyEmptyApply,
+                        sourceLabel: pendingApply.sourceLabel,
+                        navigateToTarget,
+                      });
                     }
-                    onApplyWeeklyTemplateToTarget(
-                      pendingApply.template,
-                      { year: targetYear, monthIdx: targetMonthIdx, weekNum: targetWeekNum },
-                      { onlyEmpty: onlyEmptyApply, sourceLabel: pendingApply.sourceLabel }
-                    );
                     onClose();
                   }}
-                  className="bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs px-4 py-2 rounded-lg inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                  className="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-45 disabled:cursor-not-allowed text-white font-semibold text-xs px-4 py-2 rounded-lg inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
                 >
                   <Check className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>
-                    Confirmar y aplicar a Sem {targetWeekNum} · {MESES[targetMonthIdx]}
+                    {pendingApply.kind === 'weekTransfer'
+                      ? `${transferMode === 'move' ? 'Trasladar' : 'Copiar'} a Sem ${targetWeekNum} · ${MESES[targetMonthIdx]}`
+                      : `Confirmar y aplicar a Sem ${targetWeekNum} · ${MESES[targetMonthIdx]}`}
                   </span>
                 </button>
               </div>
@@ -542,6 +701,21 @@ export function SopTemplateModal({
                       <div className="flex flex-wrap items-center gap-1.5">
                         <button
                           type="button"
+                          disabled={currentWeekHours === 0}
+                          onClick={() =>
+                            openWeekTransferPrompt(
+                              currentWeekSpec,
+                              currentWeekHours,
+                              `Semana ${selectedWeekNum} · ${MESES[selectedMonthIdx]} ${selectedYear}`
+                            )
+                          }
+                          className="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-45 disabled:cursor-not-allowed text-white font-semibold text-xs px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer shadow-xs"
+                        >
+                          <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Copiar / trasladar esta semana ({currentWeekHours}h)</span>
+                        </button>
+                        <button
+                          type="button"
                           onClick={() =>
                             loadWeekIntoEditor(
                               selectedYear,
@@ -553,7 +727,7 @@ export function SopTemplateModal({
                           className="bg-white dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/70 font-semibold text-xs px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                         >
                           <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>Capturar semana actual</span>
+                          <span>Capturar en editor</span>
                         </button>
                         <button
                           type="button"
@@ -626,21 +800,21 @@ export function SopTemplateModal({
                       <button
                         type="button"
                         disabled={selectedSourceWeekInfo.assigned === 0}
-                        onClick={() => {
-                          const extracted = extractWeeklyTemplateFromSchedule(
-                            selectedSourceWeekInfo.fechas,
-                            schedulesByDate
-                          );
-                          openApplyPrompt({
-                            template: extracted,
-                            sourceLabel: `Copia de Sem ${copySourceWeekNum} · ${MESES[copySourceMonthIdx]}`,
-                            saveAsDefaultTemplate: false,
-                          });
-                        }}
+                        onClick={() =>
+                          openWeekTransferPrompt(
+                            {
+                              year: selectedYear,
+                              monthIdx: copySourceMonthIdx,
+                              weekNum: copySourceWeekNum,
+                            },
+                            selectedSourceWeekInfo.assigned,
+                            `Sem ${copySourceWeekNum} · ${MESES[copySourceMonthIdx]} ${selectedYear}`
+                          )
+                        }
                         className="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-45 disabled:cursor-not-allowed text-white font-semibold text-xs px-3 py-1.5 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                       >
                         <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Copiar a otra semana…</span>
+                        <span>Copiar / trasladar a otra semana…</span>
                       </button>
                     </div>
                   </div>

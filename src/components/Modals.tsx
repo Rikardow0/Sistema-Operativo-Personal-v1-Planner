@@ -323,7 +323,7 @@ export function SundayWizardModal({
               onClick={onClonePrevWeek}
               className="w-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl py-2.5 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer"
             >
-              Clonar horas fijas de la semana anterior
+              Copiar horario completo de la semana anterior
             </button>
           </div>
         )}
