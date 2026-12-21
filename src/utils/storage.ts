@@ -153,6 +153,7 @@ const SNAPSHOT_KEY_PREFIX = 'sop_snapshot';
 const UI_KEY_PREFIX = 'sop_ui_state';
 const VALID_DIAS = new Set(['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo']);
 const VALID_BOT_TABS = new Set([
+  'coach',
   'enfoques',
   'diarioCfg',
   'ciclos10y15',

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Bot,
   Brain,
   CalendarCheck,
   CalendarHeart,
@@ -45,9 +46,11 @@ import type {
   SchedulesByDate,
   TaskItem,
 } from '../types/sop';
+import type { CoachSnapshot, CoachSuggestedView } from '../utils/coachAgent';
 import type { WeekComplianceMetrics, WeeklyAnalysisData } from '../utils/metrics';
 import { AnalyticsChartsPanel, ComplianceLineChart } from './ChartsPanel';
 import { ClusterSkillPanel } from './ClusterSkillPanel';
+import { CoachAgentPanel } from './CoachAgentPanel';
 import { DualBoardView } from './DualBoardView';
 import { GoogleTasksPanel } from './GoogleTasksPanel';
 
@@ -154,6 +157,8 @@ interface BotMatrixViewProps {
   onToggleObjetivoFranklin: (obj: DailyObjective, iso: string) => void;
   onToggleActivoObjetivo: (id: string, activo: boolean) => void;
   onAgregarObjetivo: (titulo: string) => void;
+  coachSnapshot: CoachSnapshot;
+  onCoachNavigateView?: (view: CoachSuggestedView) => void;
   showToast: (msg: string) => void;
 }
 
@@ -209,6 +214,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
   }, [props.fechaDiaActivo.isoDate]);
 
   const tabs: Array<{ id: BotMatrixTab; label: string; Icon: typeof Target }> = [
+    { id: 'coach', label: 'Agente Coach', Icon: Bot },
     { id: 'enfoques', label: 'Enfoques', Icon: Target },
     { id: 'diarioCfg', label: 'Clúster y Diario', Icon: Brain },
     { id: 'ciclos10y15', label: 'Rangos de tiempo', Icon: CalendarCheck },
@@ -269,6 +275,14 @@ export function BotMatrixView(props: BotMatrixViewProps) {
           <ChevronRight className="w-4 h-4" aria-hidden="true" />
         </button>
       </div>
+
+      {activeTab === 'coach' && (
+        <CoachAgentPanel
+          snapshot={props.coachSnapshot}
+          variant="embedded"
+          onNavigateView={props.onCoachNavigateView}
+        />
+      )}
 
       {activeTab === 'enfoques' && (
         <div className="grid gap-3 lg:grid-cols-2">

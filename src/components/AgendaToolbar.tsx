@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Bot,
   Calendar,
   CalendarRange,
   Check,
@@ -56,6 +57,7 @@ interface AgendaToolbarProps {
   onOpenSopTemplate: () => void;
   onCopyCurrentWeek: () => void;
   onOpenAgendaAi: () => void;
+  onOpenCoachAgent: () => void;
   onOpenAiSettings: () => void;
   onOpenSundayWizard: () => void;
 }
@@ -94,6 +96,7 @@ export function AgendaToolbar({
   onOpenSopTemplate,
   onCopyCurrentWeek,
   onOpenAgendaAi,
+  onOpenCoachAgent,
   onOpenAiSettings,
   onOpenSundayWizard,
 }: AgendaToolbarProps) {
@@ -509,6 +512,26 @@ export function AgendaToolbar({
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                   Propuesta automática de horarios
+                </div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpenMenu(null);
+                onOpenCoachAgent();
+              }}
+              className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-950/50 transition-colors flex items-center gap-2.5 cursor-pointer"
+            >
+              <Bot className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  Agente Coach
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  Métricas, diario, alertas y seguimiento
                 </div>
               </div>
             </button>

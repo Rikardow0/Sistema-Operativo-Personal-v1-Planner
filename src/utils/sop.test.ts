@@ -25,10 +25,16 @@ import { construirPoolNoticias } from './news';
 import { validarSnapshotImportado } from './validation';
 import {
   CANONES_PRECONFIGURADOS,
+  DEFAULT_BLOQUES_DIA,
   MARCADORES_DEFAULT,
   NEWS_CONFIG_DEFAULT,
   OBJETIVOS_DIARIOS_DEFAULT,
 } from '../constants/catalogs';
+import {
+  buildCoachSnapshot,
+  computeBlockPerformance,
+  computeLocalCoachAlerts,
+} from './coachAgent';
 import type { SchedulesByDate } from '../types/sop';
 
 test('ISO-date schedule indexing avoids cross-month duplicate dates', () => {
@@ -2572,6 +2578,192 @@ test('buildCurrentCalendarPosition and shouldAutoSnapCalendarToToday continuousl
     false
   );
 });
+
+test('computeBlockPerformance aggregates hourly compliance per block including midnight wraparound', () => {
+  const fechas = getFechasDeSemana(2026, 4, 1);
+  const monIso = fechas.Lunes.isoDate;
+  const schedulesByDate: SchedulesByDate = {
+    [monIso]: {
+      8: {
+        ...crearCeldaHoraDefault(),
+        categoria: '⚡ Productividad',
+        actividad: 'Deep Work',
+        estado: 'Cumplido',
+      },
+      9: {
+        ...crearCeldaHoraDefault(),
+        categoria: '⚡ Productividad',
+        actividad: 'Revisión código',
+        estado: 'Pendiente',
+      },
+      23: {
+        ...crearCeldaHoraDefault(),
+        categoria: '🌙 Descanso',
+        actividad: 'Lectura nocturna',
+        estado: 'Cumplido',
+      },
+      1: {
+        ...crearCeldaHoraDefault(),
+        categoria: '🌙 Descanso',
+        actividad: 'Sueño',
+        estado: 'Pendiente',
+      },
+    },
+  };
+
+  const weekSched = construirSemanaDesdeFechas(schedulesByDate, fechas);
+  const blocks = [
+    { ...DEFAULT_BLOQUES_DIA[0], id: 'am', nombre: 'Mañana', horaInicio: 6, horaFin: 11 },
+    { ...DEFAULT_BLOQUES_DIA[0], id: 'night', nombre: 'Noche Wrap', horaInicio: 22, horaFin: 3 },
+  ];
+
+  const perf = computeBlockPerformance(weekSched, blocks);
+  const am = perf.find((b) => b.id === 'am');
+  const night = perf.find((b) => b.id === 'night');
+
+  assert.ok(am);
+  assert.equal(am.asignadas, 2);
+  assert.equal(am.cumplidas, 1);
+  assert.equal(am.pendientes, 1);
+  assert.equal(am.pct, 50);
+
+  assert.ok(night);
+  assert.equal(night.asignadas, 2);
+  assert.equal(night.cumplidas, 1);
+  assert.equal(night.pendientes, 1);
+  assert.equal(night.pct, 50);
+});
+
+test('buildCoachSnapshot and computeLocalCoachAlerts detect bottlenecks, lagging objectives, diary entries, and optimal zone', () => {
+  const fechas = getFechasDeSemana(2026, 4, 1);
+  const monIso = fechas.Lunes.isoDate;
+  const schedulesByDate: SchedulesByDate = {
+    [monIso]: {
+      8: {
+        ...crearCeldaHoraDefault(),
+        categoria: '⚡ Productividad',
+        actividad: 'Sprint principal',
+        estado: 'Cumplido',
+        prioridad: 'Alta',
+      },
+      14: {
+        ...crearCeldaHoraDefault(),
+        categoria: '⚡ Productividad',
+        actividad: 'Bloque tarde 1',
+        estado: 'Pendiente',
+        prioridad: 'Alta',
+      },
+      15: {
+        ...crearCeldaHoraDefault(),
+        categoria: '⚡ Productividad',
+        actividad: 'Bloque tarde 2',
+        estado: 'Pendiente',
+        prioridad: 'Media',
+      },
+    },
+  };
+
+  const currentSchedule = construirSemanaDesdeFechas(schedulesByDate, fechas);
+  const metricas = calcularMetricasCumplimientoSemana(
+    currentSchedule,
+    fechas,
+    OBJETIVOS_DIARIOS_DEFAULT.slice(0, 2),
+    {},
+    [],
+    'asignadas'
+  );
+
+  const snapshot = buildCoachSnapshot({
+    selectedDia: 'Lunes',
+    selectedYear: '2026',
+    selectedMonthIdx: 4,
+    selectedWeekNum: 1,
+    currentIsoWeekKey: fechas.Lunes.isoWeekKey,
+    fechasSemanaActiva: fechas,
+    currentSchedule,
+    bloquesDia: DEFAULT_BLOQUES_DIA,
+    categorias: CANONES_PRECONFIGURADOS,
+    matrixAnalysis: {
+      doneByCat: { '⚡ Productividad': 60 },
+      currentByCat: { '⚡ Productividad': 180 },
+      prevByCat: { '⚡ Productividad': 240 },
+      breakdownBuckets: [],
+      totalCurrentHours: 3,
+      totalPrevHours: 4,
+      periodLabel: 'Semana 1',
+      prevPeriodLabel: 'Semana Anterior',
+    },
+    metricasCumplimientoSem: metricas,
+    dailyObjectives: OBJETIVOS_DIARIOS_DEFAULT.slice(0, 2),
+    diaryEntries: [
+      {
+        id: 'd1',
+        fecha: monIso,
+        semanaKey: fechas.Lunes.isoWeekKey,
+        diarioTipo: 'Diario Estratégico',
+        proyecto: 'S.O.P. V6',
+        texto: 'Sentí fatiga después de almuerzo y pospuse dos bloques.',
+        canon: '⚡ Productividad',
+        color: '#4f46e5',
+        img: null,
+        notificar: false,
+      },
+    ],
+    tasks: [
+      {
+        id: 't1',
+        titulo: 'Cerrar informe semanal',
+        prioridad: 'Alta',
+        categoria: '⚡ Productividad',
+        asignada: null,
+      },
+    ],
+    enfoquesMatrix: { semana: { [fechas.Lunes.isoWeekKey]: 'Consolidar disciplina vespertina' } },
+    clusterDiaActivo: { tema: 'Enfoque profundo', logro: 'Entregar informe', logroConseguido: false },
+    horasVaciasManana: 12,
+    configSemana: {
+      diario: 'Diario Estratégico',
+      proyecto: 'S.O.P. V6',
+      tipoSemana: 'Construcción',
+      modoSemana: 'Enfoque',
+      objetivo: 'Superar 80% de cumplimiento',
+    },
+  });
+
+  assert.equal(snapshot.diaActivo, 'Lunes');
+  assert.equal(snapshot.fechaActivaIso, monIso);
+  assert.equal(snapshot.agendaDiaActivo.length, 3);
+  assert.equal(snapshot.notasDiarioRecientes.length, 1);
+  assert.equal(snapshot.tareasPendientes.length, 1);
+  assert.equal(snapshot.cumplimiento.enZonaOptima80, false);
+  assert.ok(snapshot.alertasLocales.some((a) => a.area === 'cumplimiento'));
+  assert.ok(snapshot.alertasLocales.some((a) => a.area === 'tareas'));
+
+  // Verify optimal zone alert flips to info when >= 80%
+  const optimalAlerts = computeLocalCoachAlerts({
+    cumplimiento: {
+      pctGlobalSemana: 86,
+      pct24hSemana: 88,
+      pctObjetivosSemana: 84,
+      enZonaOptima80: true,
+      totalHorasAsignadasSem: 40,
+      totalHorasCumplidasSem: 35,
+      totalObjCumplidosSem: 12,
+      totalObjPosiblesSem: 14,
+    },
+    bloquesRendimiento: [],
+    categoriasResumen: [],
+    objetivosResumen: [],
+    notasDiarioRecientes: [{ fecha: monIso, tipo: 'Diario', proyecto: 'SOP', canon: 'Prod', texto: 'Buen día' }],
+    tareasAltaPendientes: 0,
+    horasVaciasManana: 2,
+    clusterDia: { tema: 'Foco', logro: 'Meta', logroConseguido: true, llenos: 9, total: 9, faltantes: [] },
+  });
+  assert.equal(optimalAlerts.length, 1);
+  assert.equal(optimalAlerts[0].nivel, 'info');
+  assert.match(optimalAlerts[0].titulo, /Zona Óptima/);
+});
+
 
 
 

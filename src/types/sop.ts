@@ -20,6 +20,7 @@ export type AgendaViewMode = 'tabla' | 'tableroDoble' | 'modoManana';
 export type NavSubView = 'semana' | 'hora' | 'minutos';
 export type MobileDrill = 'days' | 'blocks' | 'hours' | 'hourCommand' | 'minutes';
 export type BotMatrixTab =
+  | 'coach'
   | 'enfoques'
   | 'diarioCfg'
   | 'ciclos10y15'
