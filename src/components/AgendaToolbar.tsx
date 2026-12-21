@@ -119,6 +119,9 @@ export function AgendaToolbar({
   }, [openMenu]);
 
   const monthName = MESES[selectedMonthIdx] || 'Mes';
+  const currentSemester = Math.floor(selectedMonthIdx / 6) + 1;
+  const currentTrimester = Math.floor(selectedMonthIdx / 3) + 1;
+  const periodoLabel = mapaPeriodos[selectedPeriodo]?.label || selectedPeriodo;
   const compactSel = `${SEL} w-full !py-1.5 !px-2.5 text-xs`;
 
   const viewOptions: Array<{ id: AgendaViewMode; label: string; shortLabel: string }> = [
@@ -142,6 +145,33 @@ export function AgendaToolbar({
           Hoy
         </button>
 
+        {compact && (
+          <button
+            type="button"
+            aria-expanded={openMenu === 'date'}
+            aria-haspopup="dialog"
+            aria-label="Cambiar periodo, semestre, trimestre, mes o semana"
+            onClick={() => setOpenMenu((cur) => (cur === 'date' ? null : 'date'))}
+            className="px-2 py-1.5 rounded-lg text-[11px] font-semibold text-slate-700 dark:text-slate-200 bg-slate-50/80 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-700/80 inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+          >
+            <span className="font-mono-num text-slate-500 dark:text-slate-400">
+              {periodoLabel}·S{currentSemester}·Q{currentTrimester}
+            </span>
+            <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">
+              ·
+            </span>
+            <span className="font-mono-num text-indigo-600 dark:text-indigo-400">
+              Sem {selectedWeekNum}
+            </span>
+            <ChevronDown
+              className={`w-3 h-3 text-slate-400 transition-transform ${
+                openMenu === 'date' ? 'rotate-180' : ''
+              }`}
+              aria-hidden="true"
+            />
+          </button>
+        )}
+
         {!compact && (
           <div className="inline-flex items-center rounded-lg border border-slate-200/80 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-900/70">
             <button
@@ -157,10 +187,16 @@ export function AgendaToolbar({
               type="button"
               aria-expanded={openMenu === 'date'}
               aria-haspopup="dialog"
-              aria-label="Cambiar periodo, año, mes o semana"
+              aria-label="Cambiar periodo, semestre, trimestre, mes o semana"
               onClick={() => setOpenMenu((cur) => (cur === 'date' ? null : 'date'))}
               className="px-2.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
             >
+              <span className="font-mono-num text-[11px] text-slate-500 dark:text-slate-400">
+                {periodoLabel} · S{currentSemester} · Q{currentTrimester}
+              </span>
+              <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">
+                ·
+              </span>
               <span>
                 {monthName} {selectedYear}
               </span>
@@ -201,7 +237,7 @@ export function AgendaToolbar({
                 Navegar calendario
               </span>
               <span className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400">
-                {mapaPeriodos[selectedPeriodo]?.label} · Q{Math.floor(selectedMonthIdx / 3) + 1}
+                {periodoLabel} · S{currentSemester} · Q{currentTrimester} · Sem {selectedWeekNum}
               </span>
             </div>
 
@@ -319,7 +355,7 @@ export function AgendaToolbar({
                   checked={autoSyncHoy}
                   onChange={onToggleAutoSyncHoy}
                 />
-                <span>Sincronizar Auto-hoy</span>
+                <span>Auto-ubicar en semana actual</span>
               </label>
               <button
                 type="button"

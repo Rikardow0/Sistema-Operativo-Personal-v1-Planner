@@ -203,6 +203,112 @@ export function mapearDateObjACalendarioSOP(dateObj: Date, anioBase = 2026) {
   };
 }
 
+export interface CurrentCalendarPosition {
+  selectedPeriodo: PeriodoId;
+  selectedYear: string;
+  selectedSemester: number;
+  selectedTrimester: number;
+  selectedMonthIdx: number;
+  selectedWeekNum: number;
+  selectedDia: DiaNombre;
+  isoDate: string;
+  isoWeekKey: string;
+  mesNombre: string;
+  diaNumero: number;
+}
+
+/** Calcula la ubicación exacta actual en Periodo, Año, Semestre, Trimestre, Mes, Semana y Día. */
+export function buildCurrentCalendarPosition(
+  now: Date = new Date(),
+  anioBase = 2026
+): CurrentCalendarPosition {
+  const todayYear = now.getFullYear();
+  const configured = Number(anioBase);
+  let effectiveBase = todayYear;
+  if (Number.isFinite(configured) && configured > 0) {
+    if (todayYear < configured) effectiveBase = todayYear;
+    else if (todayYear > configured + 15) effectiveBase = todayYear - 15;
+    else effectiveBase = configured;
+  }
+  const info = mapearDateObjACalendarioSOP(now, effectiveBase);
+  return {
+    selectedPeriodo: info.periodoId,
+    selectedYear: info.anio,
+    selectedSemester: Math.floor(info.mesIdx / 6) + 1,
+    selectedTrimester: Math.floor(info.mesIdx / 3) + 1,
+    selectedMonthIdx: info.mesIdx,
+    selectedWeekNum: info.semanaNum,
+    selectedDia: info.diaNombre,
+    isoDate: info.isoDate,
+    isoWeekKey: info.isoWeekKey,
+    mesNombre: info.mesNombre,
+    diaNumero: info.diaNumero,
+  };
+}
+
+export type CalendarPositionFields = Pick<
+  CurrentCalendarPosition,
+  | 'selectedPeriodo'
+  | 'selectedYear'
+  | 'selectedSemester'
+  | 'selectedTrimester'
+  | 'selectedMonthIdx'
+  | 'selectedWeekNum'
+  | 'selectedDia'
+>;
+
+/** Verifica si el estado actual del calendario coincide exactamente con hoy (Periodo, Año, Semestre, Trimestre, Mes, Semana y Día). */
+export function isCalendarPositionSyncedWithDate(
+  current: CalendarPositionFields,
+  now: Date = new Date(),
+  anioBase = 2026
+): boolean {
+  const target = buildCurrentCalendarPosition(now, anioBase);
+  return (
+    current.selectedPeriodo === target.selectedPeriodo &&
+    String(current.selectedYear) === String(target.selectedYear) &&
+    Number(current.selectedSemester) === target.selectedSemester &&
+    Number(current.selectedTrimester) === target.selectedTrimester &&
+    Number(current.selectedMonthIdx) === target.selectedMonthIdx &&
+    Number(current.selectedWeekNum) === target.selectedWeekNum &&
+    current.selectedDia === target.selectedDia
+  );
+}
+
+export type CalendarAutoSnapTrigger =
+  | 'hydration'
+  | 'day_or_week_rollover'
+  | 'focus_or_visibility'
+  | 'periodic_tick';
+
+/**
+ * Decide si la app debe re-ubicar automáticamente al usuario en la semana, periodo, trimestre
+ * y semestre actuales, respetando breves exploraciones manuales sin dejarlo atascado en semanas pasadas.
+ */
+export function shouldAutoSnapCalendarToToday(params: {
+  trigger: CalendarAutoSnapTrigger;
+  autoSyncHoy: boolean;
+  current: CalendarPositionFields;
+  now: Date;
+  anioBase: number;
+  lastManualNavAtMs: number | null;
+  manualHoldMs?: number;
+}): boolean {
+  if (!params.autoSyncHoy) return false;
+  const synced = isCalendarPositionSyncedWithDate(params.current, params.now, params.anioBase);
+  if (synced) return false;
+
+  // Al iniciar/cargar o al cambiar de día/semana/mes/año, siempre re-ubica inmediatamente
+  if (params.trigger === 'hydration' || params.trigger === 'day_or_week_rollover') {
+    return true;
+  }
+
+  // Si el usuario no ha navegado manualmente a otra fecha recientemente, re-ubica automáticamente
+  if (params.lastManualNavAtMs === null) return true;
+  const holdMs = Math.max(15_000, params.manualHoldMs ?? 120_000);
+  return params.now.getTime() - params.lastManualNavAtMs >= holdMs;
+}
+
 /**
  * Compara la fecha activa con el día real de hoy para evitar mostrar días que ya pasaron
  * en los indicadores de "Hoy", "Mañana", Clúster de Habilidad y Radar.

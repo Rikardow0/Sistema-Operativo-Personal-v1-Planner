@@ -94,6 +94,7 @@ import type {
   WeeklyCalendarSyncConfig,
 } from './types/sop';
 import {
+  buildCurrentCalendarPosition,
   compactarDia,
   compactarMinutosDeHora,
   construirSemanaDesdeFechas,
@@ -106,10 +107,12 @@ import {
   getDecenaQuincena,
   getFechasDeSemana,
   getFechasDeSemanaAnterior,
+  getIsoWeekKey,
   mapearDateObjACalendarioSOP,
   obtenerHorasVaciasDeFecha,
   parseIsoDate,
   resolverFechasNoPasadas,
+  shouldAutoSnapCalendarToToday,
   sumarDiasAFechaIso,
 } from './utils/dates';
 import {
@@ -888,7 +891,24 @@ export default function App() {
         if (!active) return;
 
         if (persisted.error) setStorageError(persisted.error);
-        if (savedUi) setUiState((prev) => ({ ...prev, ...savedUi }));
+        if (savedUi) {
+          const livePos = buildCurrentCalendarPosition(
+            new Date(),
+            persisted.data?.cicloConfig?.anioBase || new Date().getFullYear()
+          );
+          setUiState((prev) => ({
+            ...prev,
+            ...savedUi,
+            autoSyncHoy: true,
+            selectedPeriodo: livePos.selectedPeriodo,
+            selectedYear: livePos.selectedYear,
+            selectedSemester: livePos.selectedSemester,
+            selectedTrimester: livePos.selectedTrimester,
+            selectedMonthIdx: livePos.selectedMonthIdx,
+            selectedWeekNum: livePos.selectedWeekNum,
+            selectedDia: livePos.selectedDia,
+          }));
+        }
 
         const hasUidLocalCiclo = Boolean(persisted.data?.cicloConfig);
         if (persisted.data) {
@@ -1972,61 +1992,91 @@ export default function App() {
     return () => window.removeEventListener('mouseup', stopPaint);
   }, []);
 
-  // Sincronización con hoy (al iniciar, al cambiar de día a medianoche y al volver a la pestaña/PWA)
+  const lastManualCalendarNavAtRef = useRef<number | null>(null);
+  const realTodayIsoRef = useRef<string>(realTodayIso);
+  const realIsoWeekKeyRef = useRef<string>(getIsoWeekKey(new Date()));
+
+  const markManualCalendarNavigation = useCallback(() => {
+    lastManualCalendarNavAtRef.current = Date.now();
+  }, []);
+
+  // Sincronización constante con hoy: periodo, año, semestre, trimestre, mes, semana y día
   const sincronizarConHoy = useCallback(
-    (forzar = false, avisar = false) => {
+    (forzar = false, avisar = false, resetNavView = forzar) => {
       if (!cicloConfig) return;
       const hoy = new Date();
-      const base = effectiveBaseYear;
-      const info = mapearDateObjACalendarioSOP(hoy, base);
-      setRealTodayIso((prev) => (prev === info.isoDate ? prev : info.isoDate));
-      if (!forzar && ultimoSyncIsoRef.current === info.isoDate) return;
-      ultimoSyncIsoRef.current = info.isoDate;
+      const pos = buildCurrentCalendarPosition(hoy, effectiveBaseYear);
+      realTodayIsoRef.current = pos.isoDate;
+      realIsoWeekKeyRef.current = pos.isoWeekKey;
+      setRealTodayIso((prev) => (prev === pos.isoDate ? prev : pos.isoDate));
+      ultimoSyncIsoRef.current = pos.isoDate;
+      lastManualCalendarNavAtRef.current = null;
       setClusterTargetIso('');
       updateUi({
-        selectedPeriodo: info.periodoId,
-        selectedYear: info.anio,
-        selectedSemester: Math.floor(info.mesIdx / 6) + 1,
-        selectedTrimester: Math.floor(info.mesIdx / 3) + 1,
-        selectedMonthIdx: info.mesIdx,
-        selectedWeekNum: info.semanaNum,
-        selectedDia: info.diaNombre,
-        navSubView: 'semana',
-        mobileDrill: 'days',
+        selectedPeriodo: pos.selectedPeriodo,
+        selectedYear: pos.selectedYear,
+        selectedSemester: pos.selectedSemester,
+        selectedTrimester: pos.selectedTrimester,
+        selectedMonthIdx: pos.selectedMonthIdx,
+        selectedWeekNum: pos.selectedWeekNum,
+        selectedDia: pos.selectedDia,
+        ...(resetNavView ? { navSubView: 'semana' as const, mobileDrill: 'days' as const } : {}),
       });
       if (avisar) {
-        showToast(`Sincronizado con hoy: ${info.diaNombre} ${info.diaNumero} de ${info.mesNombre}`);
+        showToast(
+          `Ubicado en hoy: ${pos.selectedPeriodo} · S${pos.selectedSemester} · Q${pos.selectedTrimester} · Sem ${pos.selectedWeekNum} (${pos.selectedDia} ${pos.diaNumero} de ${pos.mesNombre})`
+        );
       }
     },
     [cicloConfig, effectiveBaseYear, showToast, updateUi]
   );
 
+  // Al terminar de hidratar (local o nube) o al reactivar auto-ubicación, siempre ubica en la semana/periodo/trimestre/semestre real
   useEffect(() => {
     if (hydrated && cicloConfig && uiState.autoSyncHoy) {
-      sincronizarConHoy(true, false);
+      sincronizarConHoy(true, false, false);
     }
-  }, [hydrated, cicloConfig, uiState.autoSyncHoy, sincronizarConHoy]);
+  }, [hydrated, cloudHydrated, cicloConfig, uiState.autoSyncHoy, sincronizarConHoy]);
 
+  // Reloj vivo (cada 30 s + al volver a la pestaña/dispositivo) para avanzar automáticamente de día, semana, mes, trimestre, semestre y periodo
   useEffect(() => {
-    const refreshToday = () => {
+    const evaluateLiveCalendarSync = (trigger: 'periodic_tick' | 'focus_or_visibility') => {
       const now = new Date();
       setWeeklySyncClockMs(now.getTime());
-      const isoNow = formatIsoDate(now);
-      setRealTodayIso((prev) => {
-        if (prev === isoNow) return prev;
-        if (uiState.autoSyncHoy) {
-          queueMicrotask(() => sincronizarConHoy(false, false));
-        }
-        return isoNow;
+      const pos = buildCurrentCalendarPosition(now, effectiveBaseYear);
+      const dayOrWeekRolledOver =
+        pos.isoDate !== realTodayIsoRef.current || pos.isoWeekKey !== realIsoWeekKeyRef.current;
+
+      if (dayOrWeekRolledOver) {
+        realTodayIsoRef.current = pos.isoDate;
+        realIsoWeekKeyRef.current = pos.isoWeekKey;
+        setRealTodayIso(pos.isoDate);
+      }
+
+      if (!cicloConfigRef.current) return;
+      const currentUi = uiStateRef.current;
+
+      const shouldSnap = shouldAutoSnapCalendarToToday({
+        trigger: dayOrWeekRolledOver ? 'day_or_week_rollover' : trigger,
+        autoSyncHoy: currentUi.autoSyncHoy,
+        current: currentUi,
+        now,
+        anioBase: effectiveBaseYear,
+        lastManualNavAtMs: lastManualCalendarNavAtRef.current,
       });
-    };
-    const alVolver = () => {
-      if (document.visibilityState !== 'hidden') {
-        refreshToday();
-        if (uiState.autoSyncHoy) sincronizarConHoy(false, false);
+
+      if (shouldSnap) {
+        sincronizarConHoy(true, false, false);
       }
     };
-    const timer = window.setInterval(refreshToday, 60_000);
+
+    const alVolver = () => {
+      if (document.visibilityState !== 'hidden') {
+        evaluateLiveCalendarSync('focus_or_visibility');
+      }
+    };
+
+    const timer = window.setInterval(() => evaluateLiveCalendarSync('periodic_tick'), 30_000);
     document.addEventListener('visibilitychange', alVolver);
     window.addEventListener('focus', alVolver);
     window.addEventListener('pageshow', alVolver);
@@ -2036,7 +2086,7 @@ export default function App() {
       window.removeEventListener('focus', alVolver);
       window.removeEventListener('pageshow', alVolver);
     };
-  }, [uiState.autoSyncHoy, sincronizarConHoy]);
+  }, [effectiveBaseYear, sincronizarConHoy]);
 
   // =========================================================================
   // MOTOR DE SUBIDA AUTOMÁTICA SEMANAL A GOOGLE CALENDAR (CON CONFIRMACIÓN)
@@ -3389,14 +3439,17 @@ export default function App() {
   // =========================================================================
   // BLOQUES REUTILIZABLES DE LA INTERFAZ
   // =========================================================================
-  const irAMes = (m: number) =>
+  const irAMes = (m: number) => {
+    markManualCalendarNavigation();
     updateUi({
       selectedMonthIdx: m,
       selectedTrimester: Math.floor(m / 3) + 1,
       selectedSemester: Math.floor(m / 6) + 1,
     });
+  };
 
   const stepAgendaWeek = (delta: -1 | 1) => {
+    markManualCalendarNavigation();
     const nextDate = new Date(fechasSemanaActiva.Lunes.dateObj);
     nextDate.setDate(nextDate.getDate() + delta * 7);
     const mapped = mapearDateObjACalendarioSOP(nextDate, effectiveBaseYear);
@@ -3490,13 +3543,26 @@ export default function App() {
         selectedMonthIdx={uiState.selectedMonthIdx}
         selectedWeekNum={uiState.selectedWeekNum}
         autoSyncHoy={uiState.autoSyncHoy}
-        onChangePeriodo={(p) => updateUi({ selectedPeriodo: p })}
-        onChangeYear={(y) => updateUi({ selectedYear: y })}
+        onChangePeriodo={(p) => {
+          markManualCalendarNavigation();
+          updateUi({ selectedPeriodo: p });
+        }}
+        onChangeYear={(y) => {
+          markManualCalendarNavigation();
+          updateUi({ selectedYear: y });
+        }}
         onChangeMonth={irAMes}
-        onChangeWeek={(w) => updateUi({ selectedWeekNum: w })}
+        onChangeWeek={(w) => {
+          markManualCalendarNavigation();
+          updateUi({ selectedWeekNum: w });
+        }}
         onStepWeek={stepAgendaWeek}
-        onGoToday={() => sincronizarConHoy(true, true)}
-        onToggleAutoSyncHoy={() => updateUi({ autoSyncHoy: !uiState.autoSyncHoy })}
+        onGoToday={() => sincronizarConHoy(true, true, true)}
+        onToggleAutoSyncHoy={() => {
+          const nextAuto = !uiState.autoSyncHoy;
+          updateUi({ autoSyncHoy: nextAuto });
+          if (nextAuto) sincronizarConHoy(true, true, false);
+        }}
         agendaViewMode={uiState.agendaViewMode}
         onChangeAgendaViewMode={(mode) => updateUi({ agendaViewMode: mode })}
         planBrushActive={planBrushActive}
@@ -5354,7 +5420,7 @@ export default function App() {
           <MobileSideDrawers
             enabled={isMobileViewActive}
             leftTitle={`Semana ${uiState.selectedWeekNum} · ${MESES[uiState.selectedMonthIdx]}`}
-          leftSubtitle={`${mapaPeriodos[uiState.selectedPeriodo].label} · Año ${uiState.selectedYear}`}
+          leftSubtitle={`${mapaPeriodos[uiState.selectedPeriodo].label} · S${Math.floor(uiState.selectedMonthIdx / 6) + 1} · Q${Math.floor(uiState.selectedMonthIdx / 3) + 1} · ${uiState.selectedYear}`}
           leftHandleLabel="Agenda"
           leftContent={(closeDrawer) => {
             const drawerSelectCls =
@@ -5423,9 +5489,10 @@ export default function App() {
                         aria-label="Periodo presidencial"
                         className={drawerSelectCls}
                         value={uiState.selectedPeriodo}
-                        onChange={(e) =>
-                          updateUi({ selectedPeriodo: e.target.value as PeriodoId })
-                        }
+                        onChange={(e) => {
+                          markManualCalendarNavigation();
+                          updateUi({ selectedPeriodo: e.target.value as PeriodoId });
+                        }}
                       >
                         {PERIODOS_PRESIDENCIALES.map((p) => (
                           <option key={p} value={p}>
@@ -5440,7 +5507,10 @@ export default function App() {
                         aria-label="Año"
                         className={drawerSelectCls}
                         value={uiState.selectedYear}
-                        onChange={(e) => updateUi({ selectedYear: e.target.value })}
+                        onChange={(e) => {
+                          markManualCalendarNavigation();
+                          updateUi({ selectedYear: e.target.value });
+                        }}
                       >
                         {aniosDelPeriodoActivo.map((y) => (
                           <option key={y} value={y}>
@@ -5497,9 +5567,10 @@ export default function App() {
                         aria-label="Semana"
                         className={drawerSelectCls}
                         value={uiState.selectedWeekNum}
-                        onChange={(e) =>
-                          updateUi({ selectedWeekNum: Number(e.target.value) })
-                        }
+                        onChange={(e) => {
+                          markManualCalendarNavigation();
+                          updateUi({ selectedWeekNum: Number(e.target.value) });
+                        }}
                       >
                         {[1, 2, 3, 4, 5].map((w) => (
                           <option key={w} value={w}>

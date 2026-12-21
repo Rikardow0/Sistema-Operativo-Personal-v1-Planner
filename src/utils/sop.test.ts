@@ -2467,4 +2467,111 @@ test('overlap conflict detection preserves both versions without recursion and e
   }
 });
 
+test('buildCurrentCalendarPosition and shouldAutoSnapCalendarToToday continuously track week, period, semester, and trimester rollovers', async () => {
+  const {
+    buildCurrentCalendarPosition,
+    isCalendarPositionSyncedWithDate,
+    shouldAutoSnapCalendarToToday,
+  } = await import('./dates');
+
+  // Week rollover: Sunday Dec 20 (Sem 3) -> Monday Dec 21, 2026 (Sem 4, P1, S2, Q4)
+  const sunDec20 = buildCurrentCalendarPosition(new Date(2026, 11, 20, 23, 55), 2026);
+  const monDec21 = buildCurrentCalendarPosition(new Date(2026, 11, 21, 0, 1), 2026);
+  assert.equal(sunDec20.selectedPeriodo, 'P1');
+  assert.equal(sunDec20.selectedSemester, 2);
+  assert.equal(sunDec20.selectedTrimester, 4);
+  assert.equal(sunDec20.selectedWeekNum, 3);
+
+  assert.equal(monDec21.selectedPeriodo, 'P1');
+  assert.equal(monDec21.selectedSemester, 2);
+  assert.equal(monDec21.selectedTrimester, 4);
+  assert.equal(monDec21.selectedWeekNum, 4);
+  assert.equal(monDec21.selectedDia, 'Lunes');
+
+  // Year/Semester/Trimester rollover: Jan 1, 2027 -> P1, S1, Q1, Enero, Sem 1
+  const jan1_2027 = buildCurrentCalendarPosition(new Date(2027, 0, 1, 8, 0), 2026);
+  assert.equal(jan1_2027.selectedPeriodo, 'P1');
+  assert.equal(jan1_2027.selectedYear, '2027');
+  assert.equal(jan1_2027.selectedSemester, 1);
+  assert.equal(jan1_2027.selectedTrimester, 1);
+  assert.equal(jan1_2027.selectedMonthIdx, 0);
+  assert.equal(jan1_2027.selectedWeekNum, 1);
+
+  // Period rollover: April 15, 2030 (with anioBase 2026) -> P2, S1, Q2
+  const apr2030 = buildCurrentCalendarPosition(new Date(2030, 3, 15, 10, 0), 2026);
+  assert.equal(apr2030.selectedPeriodo, 'P2');
+  assert.equal(apr2030.selectedYear, '2030');
+  assert.equal(apr2030.selectedSemester, 1);
+  assert.equal(apr2030.selectedTrimester, 2);
+
+  // Sync detection catches stale week / stale semester / stale period
+  assert.equal(isCalendarPositionSyncedWithDate(sunDec20, new Date(2026, 11, 21, 9, 0), 2026), false);
+  assert.equal(isCalendarPositionSyncedWithDate(monDec21, new Date(2026, 11, 21, 9, 0), 2026), true);
+
+  const nowMon = new Date(2026, 11, 21, 9, 0, 0);
+  // Hydration & day/week rollover ALWAYS snap even if there was a recent manual nav
+  assert.equal(
+    shouldAutoSnapCalendarToToday({
+      trigger: 'hydration',
+      autoSyncHoy: true,
+      current: sunDec20,
+      now: nowMon,
+      anioBase: 2026,
+      lastManualNavAtMs: nowMon.getTime() - 10_000,
+    }),
+    true
+  );
+  assert.equal(
+    shouldAutoSnapCalendarToToday({
+      trigger: 'day_or_week_rollover',
+      autoSyncHoy: true,
+      current: sunDec20,
+      now: nowMon,
+      anioBase: 2026,
+      lastManualNavAtMs: nowMon.getTime() - 10_000,
+    }),
+    true
+  );
+
+  // During short manual browsing (< 2 min), periodic tick respects manual inspection
+  assert.equal(
+    shouldAutoSnapCalendarToToday({
+      trigger: 'periodic_tick',
+      autoSyncHoy: true,
+      current: sunDec20,
+      now: nowMon,
+      anioBase: 2026,
+      lastManualNavAtMs: nowMon.getTime() - 30_000,
+    }),
+    false
+  );
+
+  // After manual hold expires (>= 2 min), periodic tick / focus automatically re-centers to real current week
+  assert.equal(
+    shouldAutoSnapCalendarToToday({
+      trigger: 'periodic_tick',
+      autoSyncHoy: true,
+      current: sunDec20,
+      now: nowMon,
+      anioBase: 2026,
+      lastManualNavAtMs: nowMon.getTime() - 125_000,
+    }),
+    true
+  );
+
+  // Already synced -> returns false (no redundant state updates)
+  assert.equal(
+    shouldAutoSnapCalendarToToday({
+      trigger: 'focus_or_visibility',
+      autoSyncHoy: true,
+      current: monDec21,
+      now: nowMon,
+      anioBase: 2026,
+      lastManualNavAtMs: null,
+    }),
+    false
+  );
+});
+
+
 
