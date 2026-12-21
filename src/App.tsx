@@ -207,7 +207,9 @@ import {
 } from './components/AntiSpyControls';
 import { AuthGate, AuthLoadingScreen } from './components/AuthGate';
 import { BotMatrixView } from './components/BotMatrixView';
+import { CoachAgentModal } from './components/CoachAgentPanel';
 import { DaySynthesisModal } from './components/DaySynthesisModal';
+import { buildCoachSnapshot, type CoachSuggestedView } from './utils/coachAgent';
 import { DiaryView } from './components/DiaryView';
 import { DualBoardView } from './components/DualBoardView';
 import { ExitSaveModal } from './components/ExitSaveModal';
@@ -442,6 +444,7 @@ export default function App() {
     loadNotificationHistory()
   );
   const [showAgendaAiModal, setShowAgendaAiModal] = useState(false);
+  const [showCoachAgentModal, setShowCoachAgentModal] = useState(false);
   const [showAiSettingsModal, setShowAiSettingsModal] = useState(false);
   const [showSopTemplateModal, setShowSopTemplateModal] = useState(false);
   const [sopTemplateInitialMode, setSopTemplateInitialMode] = useState<'editor' | 'copyCurrentWeek'>('editor');
@@ -2619,6 +2622,65 @@ export default function App() {
     };
   }, [diarioMatrix, currentIsoWeekKey]);
 
+  const coachSnapshot = useMemo(
+    () =>
+      buildCoachSnapshot({
+        selectedDia: uiState.selectedDia,
+        selectedYear: uiState.selectedYear,
+        selectedMonthIdx: uiState.selectedMonthIdx,
+        selectedWeekNum: uiState.selectedWeekNum,
+        currentIsoWeekKey,
+        fechasSemanaActiva,
+        currentSchedule,
+        bloquesDia,
+        categorias,
+        matrixAnalysis,
+        metricasCumplimientoSem,
+        dailyObjectives,
+        diaryEntries,
+        tasks,
+        rangosSemanaActiva,
+        enfoquesMatrix,
+        clusterDiaActivo: resolveClusterForDate(dailyClusters, fechaDiaActivo.isoDate),
+        horasVaciasManana: datosMananaReal.horasVacias.length,
+        configSemana: configDiarioSemanaActiva,
+      }),
+    [
+      uiState.selectedDia,
+      uiState.selectedYear,
+      uiState.selectedMonthIdx,
+      uiState.selectedWeekNum,
+      currentIsoWeekKey,
+      fechasSemanaActiva,
+      currentSchedule,
+      bloquesDia,
+      categorias,
+      matrixAnalysis,
+      metricasCumplimientoSem,
+      dailyObjectives,
+      diaryEntries,
+      tasks,
+      rangosSemanaActiva,
+      enfoquesMatrix,
+      dailyClusters,
+      fechaDiaActivo.isoDate,
+      datosMananaReal.horasVacias.length,
+      configDiarioSemanaActiva,
+    ]
+  );
+
+  const handleCoachNavigateView = useCallback((view: CoachSuggestedView) => {
+    if (view === 'agenda') {
+      updateUi({ mainTab: 'agenda', navSubView: 'semana' });
+    } else if (view === 'diario') {
+      updateUi({ mainTab: 'diario' });
+    } else if (view === 'tareas') {
+      updateUi({ mainTab: 'botmatrix', botMatrixTab: 'tareas' });
+    } else {
+      updateUi({ mainTab: 'botmatrix', botMatrixTab: 'cumplimiento' });
+    }
+  }, []);
+
   const getDiarioProyectoDeDia = useCallback(
     (diaNombre: DiaNombre) => {
       const override = configDiarioSemanaActiva.porDia[diaNombre] || {};
@@ -3601,6 +3663,7 @@ export default function App() {
           setShowSopTemplateModal(true);
         }}
         onOpenAgendaAi={() => setShowAgendaAiModal(true)}
+        onOpenCoachAgent={() => setShowCoachAgentModal(true)}
         onOpenAiSettings={() => {
           setAiSettingsInitialTab('conexion');
           setShowAiSettingsModal(true);
@@ -4318,6 +4381,8 @@ export default function App() {
             ]);
             showToast('Objetivo agregado al Tablero Diario');
           }}
+          coachSnapshot={coachSnapshot}
+          onCoachNavigateView={handleCoachNavigateView}
           showToast={showToast}
         />
       );
@@ -4659,6 +4724,27 @@ export default function App() {
           </nav>
 
           <div className="shrink-0 flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setShowCoachAgentModal(true)}
+              title={`Abrir Agente Coach de Productividad y Cumplimiento (Cumplimiento semanal: ${metricasCumplimientoSem.pctGlobalSemana}%)`}
+              aria-label="Abrir Agente Coach"
+              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/90 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+            >
+              <Bot className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+              <span className="hidden lg:inline">Coach</span>
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  metricasCumplimientoSem.enZonaOptima80
+                    ? 'bg-emerald-500'
+                    : metricasCumplimientoSem.pctGlobalSemana >= 55
+                      ? 'bg-amber-500'
+                      : 'bg-rose-500'
+                }`}
+                aria-hidden="true"
+              />
+            </button>
+
             {/* Botón de guardado rápido + contador discreto de escritos diarios restantes */}
             <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/90 dark:bg-slate-800/80 overflow-hidden">
               <button
@@ -5643,6 +5729,17 @@ export default function App() {
                       <Settings className="w-4 h-4" aria-hidden="true" />
                     </button>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      closeDrawer();
+                      setShowCoachAgentModal(true);
+                    }}
+                    className="w-full min-h-[44px] bg-emerald-600 hover:bg-emerald-500 text-white border border-emerald-500 font-semibold text-xs px-3 py-2.5 rounded-xl inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer transition-colors"
+                  >
+                    <Bot className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>Agente Coach ({metricasCumplimientoSem.pctGlobalSemana}%)</span>
+                  </button>
                 </div>
               </div>
             );
@@ -6376,6 +6473,14 @@ export default function App() {
             );
           }}
           onClose={() => setShowAgendaAiModal(false)}
+        />
+      )}
+
+      {showCoachAgentModal && (
+        <CoachAgentModal
+          snapshot={coachSnapshot}
+          onNavigateView={handleCoachNavigateView}
+          onClose={() => setShowCoachAgentModal(false)}
         />
       )}
 
