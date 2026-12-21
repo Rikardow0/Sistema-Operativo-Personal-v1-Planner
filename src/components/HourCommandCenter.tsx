@@ -1,5 +1,19 @@
 import { useState } from 'react';
-import { ArrowLeft, Calendar, Copy, ExternalLink, FileText, Hash, MapPin, Target } from 'lucide-react';
+import {
+  ArrowLeft,
+  BellRing,
+  Calendar,
+  CheckSquare,
+  Clock,
+  Copy,
+  ExternalLink,
+  FileText,
+  Hash,
+  MapPin,
+  Tag,
+  Target,
+  X,
+} from 'lucide-react';
 import { ALCANCES, BTN, CARD, DIAS, HORAS, INP, MESES, PRIORIDADES } from '../constants/catalogs';
 import type {
   AlcanceFijo,
@@ -12,6 +26,7 @@ import type {
   Prioridad,
   TipoAsignacion,
 } from '../types/sop';
+import { BLOCK_NOTE_META } from '../utils/blockReminders';
 import { generarHorasDeBloque, obtenerMinutoDeHora } from '../utils/dates';
 import {
   SPECIALIST_TAGS,
@@ -59,6 +74,13 @@ interface HourCommandCenterProps {
     categoria: string
   ) => boolean | void;
   onRemoveMinuteSubBlock: (idx: number) => void;
+  catalogoRecordatorios: string[];
+  onApplyWeeklyReminder: (categoriaRecordatorio: string) => void;
+  onApplyPending: (categoriaRecordatorio: string) => void;
+  onApplyTask: (categoriaRecordatorio: string) => void;
+  onClearBlockNote: (alsoClearWeek: boolean) => void;
+  onChangeReminderCategory: (categoriaRecordatorio: string) => void;
+  onOpenReminderCatalog?: () => void;
   onOpenCalendarForHour?: (slot: {
     isoDate: string;
     hora: number;
@@ -90,6 +112,13 @@ export function HourCommandCenter({
   onCloneHour,
   onAddMinuteSubBlock,
   onRemoveMinuteSubBlock,
+  catalogoRecordatorios,
+  onApplyWeeklyReminder,
+  onApplyPending,
+  onApplyTask,
+  onClearBlockNote,
+  onChangeReminderCategory,
+  onOpenReminderCatalog,
   onOpenCalendarForHour,
 }: HourCommandCenterProps) {
   const [subMinDesde, setSubMinDesde] = useState(0);
@@ -222,6 +251,144 @@ export function HourCommandCenter({
           value={currentHourData.descripcion}
           onChange={(e) => onUpdateHour({ descripcion: e.target.value })}
         />
+
+        {/* Clasificación del bloque: Recordatorio semanal, Pendiente o Tarea + Tipo de recordatorio */}
+        {(() => {
+          const activeTipo = currentHourData.tipoNota || null;
+          const activeCat = (currentHourData.categoriaRecordatorio || '').trim();
+          const selectOptions =
+            activeCat && !catalogoRecordatorios.includes(activeCat)
+              ? [activeCat, ...catalogoRecordatorios]
+              : catalogoRecordatorios;
+          const isWeeklyRem = activeTipo === 'recordatorio' && Boolean(currentHourData.recordatorioSemanal);
+          const isPending = activeTipo === 'pendiente';
+          const isTask = activeTipo === 'tarea';
+
+          return (
+            <div
+              className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 p-3 space-y-2.5"
+              data-testid="block-reminder-panel"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-200">
+                  <BellRing className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                  <span>Clasificar bloque en la semana</span>
+                </div>
+                {activeTipo && (
+                  <button
+                    type="button"
+                    onClick={() => onClearBlockNote(isWeeklyRem)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors cursor-pointer"
+                  >
+                    <X className="w-3 h-3" aria-hidden="true" />
+                    <span>Quitar marca</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  aria-pressed={isWeeklyRem}
+                  onClick={() => onApplyWeeklyReminder(activeCat)}
+                  className={`px-2.5 py-2 rounded-xl text-xs font-bold border transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                    isWeeklyRem
+                      ? BLOCK_NOTE_META.recordatorio.activeButtonClass
+                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-amber-50 dark:hover:bg-amber-950/40 hover:border-amber-300 dark:hover:border-amber-700'
+                  }`}
+                >
+                  <BellRing className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Recordatorio semanal</span>
+                </button>
+
+                <button
+                  type="button"
+                  aria-pressed={isPending}
+                  onClick={() => onApplyPending(activeCat)}
+                  className={`px-2.5 py-2 rounded-xl text-xs font-bold border transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                    isPending
+                      ? BLOCK_NOTE_META.pendiente.activeButtonClass
+                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-sky-50 dark:hover:bg-sky-950/40 hover:border-sky-300 dark:hover:border-sky-700'
+                  }`}
+                >
+                  <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Pendiente</span>
+                </button>
+
+                <button
+                  type="button"
+                  aria-pressed={isTask}
+                  onClick={() => onApplyTask(activeCat)}
+                  className={`px-2.5 py-2 rounded-xl text-xs font-bold border transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                    isTask
+                      ? BLOCK_NOTE_META.tarea.activeButtonClass
+                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-violet-50 dark:hover:bg-violet-950/40 hover:border-violet-300 dark:hover:border-violet-700'
+                  }`}
+                >
+                  <CheckSquare className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Tarea</span>
+                </button>
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    htmlFor="hour-reminder-category-select"
+                    className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300"
+                  >
+                    <Tag className="w-3 h-3 text-indigo-500" aria-hidden="true" />
+                    <span>Tipo / Categoría de recordatorio</span>
+                  </label>
+                  {onOpenReminderCatalog && (
+                    <button
+                      type="button"
+                      onClick={onOpenReminderCatalog}
+                      className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                    >
+                      Anexar categorías en Bot Matrix →
+                    </button>
+                  )}
+                </div>
+                <select
+                  id="hour-reminder-category-select"
+                  aria-label="Clasificar tipo de recordatorio"
+                  className={INP}
+                  value={activeCat}
+                  onChange={(e) => onChangeReminderCategory(e.target.value)}
+                >
+                  <option value="">Sin clasificar (General)</option>
+                  {selectOptions.map((catName) => (
+                    <option key={catName} value={catName}>
+                      {catName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {activeTipo && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+                  <span
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${BLOCK_NOTE_META[activeTipo].badgeClass}`}
+                  >
+                    {BLOCK_NOTE_META[activeTipo].label}
+                  </span>
+                  {activeCat && (
+                    <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200">
+                      {activeCat}
+                    </span>
+                  )}
+                  <span className="text-slate-500 dark:text-slate-400">
+                    {isWeeklyRem
+                      ? `Aplicado en toda la semana activa a las ${hh}:00`
+                      : isTask
+                        ? 'Vinculado en la lista de Tareas de Bot Matrix'
+                        : 'Marcado como pendiente en este bloque'}
+                  </span>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Google Calendar · Gabinete de Especialistas */}
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 p-3 space-y-2.5">

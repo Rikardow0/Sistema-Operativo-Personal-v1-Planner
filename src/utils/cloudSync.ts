@@ -29,7 +29,15 @@ import {
   type Firestore,
 } from 'firebase/firestore';
 import firebaseAppletConfig from '../../firebase-applet-config.json';
-import type { DriveBridgeConfig, SopSnapshot } from '../types/sop';
+import type {
+  DriveBridgeConfig,
+  SopSnapshot,
+  SyncConflictRecord,
+} from '../types/sop';
+import {
+  buildSyncConflictRecord,
+  detectSnapshotOverlapConflict,
+} from './scheduledAutosave';
 
 export enum OperationType {
   CREATE = 'create',
@@ -125,6 +133,7 @@ export interface SaveSnapshotResult {
   bytesWritten?: number;
   unitsConsumed?: number;
   quotaEstimate?: FirestoreWriteQuotaEstimate;
+  conflict?: SyncConflictRecord;
   error?: string;
 }
 
@@ -1286,6 +1295,26 @@ function stripUndefinedForFirestore(value: unknown): unknown {
   return out;
 }
 
+function trimDiaryImagesInObject(
+  obj: Record<string, unknown>,
+  onlyLarge: boolean
+): boolean {
+  let trimmed = false;
+  if (Array.isArray(obj.diaryEntries)) {
+    obj.diaryEntries = obj.diaryEntries.map((entry) => {
+      if (entry && typeof entry === 'object' && typeof (entry as Record<string, unknown>).img === 'string') {
+        const img = String((entry as Record<string, unknown>).img);
+        if (!onlyLarge || img.length > 40_000) {
+          trimmed = true;
+          return { ...(entry as Record<string, unknown>), img: null };
+        }
+      }
+      return entry;
+    });
+  }
+  return trimmed;
+}
+
 /** Prepares a snapshot as a native Firestore map under Firestore's 1MB document limit. */
 export function buildCloudStateMap(snapshot: SopSnapshot): {
   stateMap: Record<string, unknown>;
@@ -1300,28 +1329,43 @@ export function buildCloudStateMap(snapshot: SopSnapshot): {
     };
   }
 
-  let approxBytes = new TextEncoder().encode(JSON.stringify(clone)).length;
-  if (approxBytes > 850_000 && Array.isArray(clone.diaryEntries)) {
-    clone.diaryEntries = clone.diaryEntries.map((entry) => {
-      if (entry && typeof entry === 'object' && typeof (entry as Record<string, unknown>).img === 'string') {
-        const img = String((entry as Record<string, unknown>).img);
-        if (img.length > 40_000) {
-          trimmedDrawings = true;
-          return { ...(entry as Record<string, unknown>), img: null };
-        }
+  // Never keep Drive secret tokens inside stored conflict snapshots either
+  const sanitizeConflictVersionSnapshots = (stripImagesMode: 'none' | 'large' | 'all') => {
+    if (!clone.syncConflict || typeof clone.syncConflict !== 'object') return;
+    const conflictObj = clone.syncConflict as Record<string, unknown>;
+    for (const key of ['existingVersion', 'incomingVersion'] as const) {
+      const ver = conflictObj[key];
+      if (!ver || typeof ver !== 'object') continue;
+      const snap = (ver as Record<string, unknown>).snapshot;
+      if (!snap || typeof snap !== 'object') continue;
+      const snapMap = snap as Record<string, unknown>;
+      delete snapMap.syncConflict;
+      if (snapMap.driveBridgeCfg && typeof snapMap.driveBridgeCfg === 'object') {
+        snapMap.driveBridgeCfg = {
+          ...(snapMap.driveBridgeCfg as Record<string, unknown>),
+          token: '',
+        };
       }
-      return entry;
-    });
+      if (stripImagesMode === 'large' && trimDiaryImagesInObject(snapMap, true)) {
+        trimmedDrawings = true;
+      } else if (stripImagesMode === 'all' && trimDiaryImagesInObject(snapMap, false)) {
+        trimmedDrawings = true;
+      }
+    }
+  };
+
+  sanitizeConflictVersionSnapshots('none');
+
+  let approxBytes = new TextEncoder().encode(JSON.stringify(clone)).length;
+  if (approxBytes > 820_000) {
+    if (trimDiaryImagesInObject(clone, true)) trimmedDrawings = true;
+    sanitizeConflictVersionSnapshots('large');
     approxBytes = new TextEncoder().encode(JSON.stringify(clone)).length;
   }
 
-  if (approxBytes > 920_000) {
-    trimmedDrawings = true;
-    if (Array.isArray(clone.diaryEntries)) {
-      clone.diaryEntries = clone.diaryEntries.map((entry) =>
-        entry && typeof entry === 'object' ? { ...(entry as Record<string, unknown>), img: null } : entry
-      );
-    }
+  if (approxBytes > 890_000) {
+    if (trimDiaryImagesInObject(clone, false)) trimmedDrawings = true;
+    sanitizeConflictVersionSnapshots('all');
   }
 
   return { stateMap: clone, trimmedDrawings };
@@ -1340,8 +1384,8 @@ function stableHashPair(input: string): string {
 }
 
 /**
- * Calcula una huella estable del contenido útil del snapshot (excluyendo campos volátiles como `exportado`
- * o marcas de sincronización de Drive) para evitar escrituras redundantes en Firestore.
+ * Calcula una huella estable del contenido útil del snapshot (excluyendo campos volátiles como `exportado`,
+ * metadatos de sincronización o conflictos pendientes) para detectar cambios reales y solapamientos.
  */
 export function computeSnapshotContentKey(snapshot: SopSnapshot | Record<string, unknown>): string {
   const { stateMap } =
@@ -1351,6 +1395,8 @@ export function computeSnapshotContentKey(snapshot: SopSnapshot | Record<string,
 
   const normalized: Record<string, unknown> = { ...stateMap };
   delete normalized.exportado;
+  delete normalized.syncMeta;
+  delete normalized.syncConflict;
   if (normalized.driveBridgeCfg && typeof normalized.driveBridgeCfg === 'object') {
     const cfg = { ...(normalized.driveBridgeCfg as Record<string, unknown>) };
     delete cfg.lastSync;
@@ -1358,6 +1404,13 @@ export function computeSnapshotContentKey(snapshot: SopSnapshot | Record<string,
     delete cfg.lastError;
     delete cfg.token;
     normalized.driveBridgeCfg = cfg;
+  }
+  if (normalized.weeklyCalendarSync && typeof normalized.weeklyCalendarSync === 'object') {
+    const wCfg = { ...(normalized.weeklyCalendarSync as Record<string, unknown>) };
+    delete wCfg.lastError;
+    delete wCfg.dismissedWeekKey;
+    delete wCfg.updatedAt;
+    normalized.weeklyCalendarSync = wCfg;
   }
   return stableHashPair(JSON.stringify(normalized));
 }
@@ -1515,12 +1568,21 @@ export async function updateUserProfile(
 export async function saveSnapshotToFirestore(
   user: CloudUser,
   snapshot: SopSnapshot,
-  options?: { force?: boolean }
+  options?: {
+    force?: boolean;
+    checkOverlap?: {
+      baseContentKey: string | null;
+      slotLabel: string;
+      deviceId: string;
+      deviceLabel: string;
+    };
+  }
 ): Promise<SaveSnapshotResult> {
   const rt = getFirebaseRuntime();
   if (!rt || !user.uid) return { ok: false, error: 'Sin sesión autenticada en Firebase' };
 
   const force = Boolean(options?.force);
+  const checkOverlap = options?.checkOverlap;
 
   // Evita saturar Firestore cuando la cuota diaria o un backoff temporal está activo
   if (!force && isCloudQuotaPaused()) {
@@ -1535,8 +1597,13 @@ export async function saveSnapshotToFirestore(
   const { stateMap, trimmedDrawings } = buildCloudStateMap(snapshot);
   const contentKey = computeSnapshotContentKey(stateMap);
 
-  // Omite escrituras sin cambios reales (ahorra unidades de escritura diarias)
-  if (!force && lastSyncedContentKeyByUid.get(user.uid) === contentKey) {
+  // Omite escrituras sin cambios reales (ahorra unidades de escritura diarias), salvo cuando hay conflicto explícito o checkOverlap
+  if (
+    !force &&
+    !checkOverlap &&
+    !snapshot.syncConflict &&
+    lastSyncedContentKeyByUid.get(user.uid) === contentKey
+  ) {
     return { ok: true, skipped: true, trimmedDrawings };
   }
 
@@ -1569,13 +1636,13 @@ export async function saveSnapshotToFirestore(
     const ref = doc(rt.db, 'users', user.uid, 'sop', 'estado');
     const version = sanitizeVersion('6.5.0');
 
-    const writeCreate = async () => {
+    const writeCreate = async (payloadMap: Record<string, unknown> = stateMap) => {
       await withTimeout(
         setDoc(ref, {
           ownerId: user.uid,
           version,
           anioBase,
-          state: stateMap,
+          state: payloadMap,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         }),
@@ -1585,12 +1652,12 @@ export async function saveSnapshotToFirestore(
       existingSopStateUids.add(user.uid);
     };
 
-    const writeUpdate = async () => {
+    const writeUpdate = async (payloadMap: Record<string, unknown> = stateMap) => {
       await withTimeout(
         updateDoc(ref, {
           version,
           anioBase,
-          state: stateMap,
+          state: payloadMap,
           updatedAt: serverTimestamp(),
         }),
         15000,
@@ -1600,6 +1667,84 @@ export async function saveSnapshotToFirestore(
     };
 
     try {
+      // Verificación de sobreposición entre dispositivos antes de sobrescribir la nube
+      if (checkOverlap) {
+        const remoteSnap = await withTimeout(
+          getDoc(ref),
+          10000,
+          'Tiempo de espera agotado verificando cambios en otros dispositivos'
+        );
+        if (remoteSnap.exists()) {
+          existingSopStateUids.add(user.uid);
+          const remoteData = remoteSnap.data();
+          const remoteState =
+            remoteData?.state && typeof remoteData.state === 'object'
+              ? (remoteData.state as SopSnapshot)
+              : null;
+
+          if (remoteState) {
+            if (remoteState.syncConflict && typeof remoteState.syncConflict === 'object') {
+              return {
+                ok: true,
+                conflict: remoteState.syncConflict,
+                trimmedDrawings,
+              };
+            }
+
+            const remoteKey = computeSnapshotContentKey(remoteState);
+            const hasOverlap = detectSnapshotOverlapConflict({
+              baseContentKey: checkOverlap.baseContentKey,
+              existingContentKey: remoteKey,
+              incomingContentKey: contentKey,
+            });
+
+            if (hasOverlap) {
+              const conflict = buildSyncConflictRecord({
+                slotLabel: checkOverlap.slotLabel,
+                existingSnapshot: remoteState,
+                existingContentKey: remoteKey,
+                existingMeta: remoteState.syncMeta || null,
+                incomingSnapshot: snapshot,
+                incomingContentKey: contentKey,
+                incomingMeta: snapshot.syncMeta || {
+                  deviceId: checkOverlap.deviceId,
+                  deviceLabel: checkOverlap.deviceLabel,
+                  savedAt: new Date().toISOString(),
+                  contentKey,
+                  trigger: 'scheduled',
+                  slotLabel: checkOverlap.slotLabel,
+                },
+              });
+
+              const snapshotWithConflict: SopSnapshot = {
+                ...remoteState,
+                syncConflict: conflict,
+              };
+              const { stateMap: conflictStateMap, trimmedDrawings: conflictTrimmed } =
+                buildCloudStateMap(snapshotWithConflict);
+
+              await writeUpdate(conflictStateMap);
+              const payloadBytes = new TextEncoder().encode(JSON.stringify(conflictStateMap)).length;
+              const prevBytes = lastKnownDocBytesByUid.get(user.uid) || 0;
+              const unitsConsumed = estimateWriteUnitsForPayload(payloadBytes, prevBytes);
+              lastKnownDocBytesByUid.set(user.uid, payloadBytes);
+              const quotaEstimate = recordFirestoreWriteUsage(
+                unitsConsumed,
+                Math.max(1, Math.ceil(payloadBytes / 1024))
+              );
+              return {
+                ok: true,
+                conflict,
+                trimmedDrawings: conflictTrimmed,
+                bytesWritten: payloadBytes,
+                unitsConsumed,
+                quotaEstimate,
+              };
+            }
+          }
+        }
+      }
+
       if (existingSopStateUids.has(user.uid)) {
         try {
           await writeUpdate();

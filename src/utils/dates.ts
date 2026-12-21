@@ -281,7 +281,10 @@ export function esCeldaConContenido(cell?: Partial<CeldaHora> | null): boolean {
       (cell.costumbresActivas && cell.costumbresActivas.length > 0) ||
       (cell.subBloquesMinutos && cell.subBloquesMinutos.length > 0) ||
       (cell.archivos && cell.archivos.length > 0) ||
-      cell.tipoAsignacion === 'Fija'
+      cell.tipoAsignacion === 'Fija' ||
+      Boolean(cell.tipoNota) ||
+      Boolean(cell.recordatorioSemanal) ||
+      Boolean(cell.categoriaRecordatorio && cell.categoriaRecordatorio.trim() !== '')
   );
 }
 

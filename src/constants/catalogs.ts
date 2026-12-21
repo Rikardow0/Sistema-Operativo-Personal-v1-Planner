@@ -256,6 +256,15 @@ export const MODOS_SEMANA = [
   'Filantropía',
 ];
 
+export const CATALOGO_RECORDATORIOS_DEFAULT: string[] = [
+  'Seguimiento',
+  'Urgente',
+  'Llamada / Mensaje',
+  'Pago / Trámite',
+  'Entrega / Revisión',
+  'Personal',
+];
+
 export const DIARIO_MATRIX_DEFAULT: DiarioMatrix = {
   catalogoDiarios: [
     'Diario Estratégico',
@@ -271,6 +280,7 @@ export const DIARIO_MATRIX_DEFAULT: DiarioMatrix = {
     'Salud & Rendimiento',
     'General',
   ],
+  catalogoRecordatorios: [...CATALOGO_RECORDATORIOS_DEFAULT],
   porSemana: {},
 };
 

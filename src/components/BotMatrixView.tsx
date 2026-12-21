@@ -81,6 +81,9 @@ interface BotMatrixViewProps {
   onRemoveDiarioCatalogo: (name: string) => void;
   onAddProyectoCatalogo: (name: string) => void;
   onRemoveProyectoCatalogo: (name: string) => void;
+  catalogoRecordatorios: string[];
+  onAddRecordatorioCatalogo: (name: string) => void;
+  onRemoveRecordatorioCatalogo: (name: string) => void;
   clusterTargetIso: string;
   onChangeClusterTargetIso: (iso: string) => void;
   datosManana: {
@@ -160,6 +163,7 @@ export function BotMatrixView(props: BotMatrixViewProps) {
 
   const [nuevoDiario, setNuevoDiario] = useState('');
   const [nuevoProyecto, setNuevoProyecto] = useState('');
+  const [nuevaCatRecordatorio, setNuevaCatRecordatorio] = useState('');
   const [tTitulo, setTTitulo] = useState('');
   const [tPrio, setTPrio] = useState<Prioridad>('Media');
   const [tCat, setTCat] = useState('⚡ Productividad');
@@ -516,6 +520,61 @@ export function BotMatrixView(props: BotMatrixViewProps) {
                   </span>
                 ))}
               </div>
+            </div>
+          </div>
+
+          <div className={`${CARD} space-y-2.5`} data-testid="reminder-categories-catalog">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                Catálogo de Categorías de Recordatorio
+              </h4>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Disponible en el menú desplegable de Recordatorio semanal, Pendiente y Tarea
+              </span>
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!nuevaCatRecordatorio.trim()) return;
+                props.onAddRecordatorioCatalogo(nuevaCatRecordatorio.trim());
+                setNuevaCatRecordatorio('');
+              }}
+              className="flex gap-2"
+            >
+              <input
+                aria-label="Nueva categoría de recordatorio"
+                className={INP}
+                placeholder="Nueva categoría de recordatorio (ej. Cobros, Familia, Cliente)..."
+                value={nuevaCatRecordatorio}
+                onChange={(e) => setNuevaCatRecordatorio(e.target.value)}
+              />
+              <button type="submit" className={BTN}>
+                Añadir
+              </button>
+            </form>
+            <div className="flex flex-wrap gap-1.5">
+              {props.catalogoRecordatorios.length === 0 ? (
+                <span className="text-xs text-slate-500 dark:text-slate-400 italic">
+                  Sin categorías personalizadas. Añade una arriba para clasificar tus recordatorios.
+                </span>
+              ) : (
+                props.catalogoRecordatorios.map((catName) => (
+                  <span
+                    key={catName}
+                    className="bg-amber-50/80 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-amber-950 dark:text-amber-100 text-xs font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1.5"
+                  >
+                    {catName}
+                    <button
+                      type="button"
+                      aria-label={`Eliminar categoría de recordatorio ${catName}`}
+                      className="text-rose-600 dark:text-rose-400 font-bold cursor-pointer"
+                      onClick={() => props.onRemoveRecordatorioCatalogo(catName)}
+                    >
+                      ✕
+                    </button>
+                  </span>
+                ))
+              )}
             </div>
           </div>
         </div>

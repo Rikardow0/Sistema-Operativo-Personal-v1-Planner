@@ -680,9 +680,11 @@ export function planPushWeekToCalendar(params: {
     for (const hora of HORAS) {
       const cell = dayObj[hora];
       if (!cell) continue;
-      const summary = (cell.actividad || '').trim();
+      const rawActividad = (cell.actividad || '').trim();
+      const hasCategory = Boolean(cell.categoria && cell.categoria !== 'Sin Asignar');
+      const summary = rawActividad || (!onlySpecialistTags && hasCategory ? cell.categoria.trim() : '');
       if (!summary) continue;
-      if (cell.categoria === 'Sin Asignar' && !parseCalendarEventSpecialistInfo(summary).tagSpec) {
+      if (!hasCategory && !parseCalendarEventSpecialistInfo(summary).tagSpec) {
         continue;
       }
 

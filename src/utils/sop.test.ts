@@ -1893,6 +1893,578 @@ test('copyOrMoveWeekSchedule copies and moves full weeks including variable hour
   assert.equal(selfGuard.nextSchedules[sem3.Miércoles.isoDate]?.[10]?.actividad, 'Bloque Variable');
 });
 
+test('weeklyCalendarSync scheduler detects due window, next-week target, dismissal, and rollover accurately', async () => {
+  const {
+    computeWeeklySyncDueState,
+    getDefaultWeeklyCalendarSyncConfig,
+    getTargetWeekFechasForWeeklySync,
+    normalizeWeeklyCalendarSyncConfig,
+  } = await import('./googleCalendarWeeklySync');
 
+  // Thursday Dec 17, 2026 at 14:30 local time (ISO week 2026-W51, Mon Dec 14 – Sun Dec 20)
+  const thursday1430 = new Date(2026, 11, 17, 14, 30, 0);
+  const currentFechas = getTargetWeekFechasForWeeklySync(thursday1430, 'current');
+  assert.equal(currentFechas.Lunes.isoDate, '2026-12-14');
+  assert.equal(currentFechas.Domingo.isoDate, '2026-12-20');
+
+  const nextFechas = getTargetWeekFechasForWeeklySync(thursday1430, 'next');
+  assert.equal(nextFechas.Lunes.isoDate, '2026-12-21');
+  assert.equal(nextFechas.Domingo.isoDate, '2026-12-27');
+
+  const schedules: SchedulesByDate = {
+    '2026-12-16': {
+      9: {
+        ...crearCeldaHoraDefault(),
+        categoria: '⚡ Productividad',
+        actividad: '', // categorized-only cell (e.g. painted with brush)
+      },
+      10: {
+        ...crearCeldaHoraDefault(),
+        categoria: '📖 Costumbre de Erudición',
+        actividad: '[INFORME] Revisión trimestral',
+      },
+    },
+    '2026-12-22': {
+      8: {
+        ...crearCeldaHoraDefault(),
+        categoria: '🏃 Rutina Física',
+        actividad: 'Entrenamiento',
+      },
+    },
+  };
+
+  // Disabled by default -> not due
+  const defCfg = getDefaultWeeklyCalendarSyncConfig();
+  const disabledRes = computeWeeklySyncDueState({
+    config: defCfg,
+    now: thursday1430,
+    schedulesByDate: schedules,
+  });
+  assert.equal(disabledRes.isDue, false);
+  assert.equal(disabledRes.reason, 'disabled');
+  assert.equal(disabledRes.eligibleHoursCount, 2);
+
+  // Enabled for Sunday 20:00 -> on Thursday 14:30 still before_schedule
+  const sundayCfg = { ...defCfg, enabled: true, dayOfWeek: 'Domingo' as const, hour: 20 };
+  const beforeRes = computeWeeklySyncDueState({
+    config: sundayCfg,
+    now: thursday1430,
+    schedulesByDate: schedules,
+  });
+  assert.equal(beforeRes.isDue, false);
+  assert.equal(beforeRes.reason, 'before_schedule');
+
+  // Enabled for Thursday 14:00 -> at Thursday 14:30 it IS due
+  const dueCfg = { ...defCfg, enabled: true, dayOfWeek: 'Jueves' as const, hour: 14 };
+  const dueRes = computeWeeklySyncDueState({
+    config: dueCfg,
+    now: thursday1430,
+    schedulesByDate: schedules,
+  });
+  assert.equal(dueRes.isDue, true);
+  assert.equal(dueRes.reason, 'due');
+  assert.equal(dueRes.eligibleHoursCount, 2);
+  assert.equal(dueRes.currentRunWeekKey, '2026-W51');
+
+  // Specialist-only scope counts only [INFORME] cell
+  const specRes = computeWeeklySyncDueState({
+    config: { ...dueCfg, scope: 'specialist_only' },
+    now: thursday1430,
+    schedulesByDate: schedules,
+  });
+  assert.equal(specRes.isDue, true);
+  assert.equal(specRes.eligibleHoursCount, 1);
+
+  // Already uploaded for this week -> not due
+  const doneRes = computeWeeklySyncDueState({
+    config: { ...dueCfg, lastUploadedWeekKey: '2026-W51' },
+    now: thursday1430,
+    schedulesByDate: schedules,
+  });
+  assert.equal(doneRes.isDue, false);
+  assert.equal(doneRes.reason, 'already_uploaded');
+
+  // Dismissed for this week -> not due
+  const dismissedRes = computeWeeklySyncDueState({
+    config: { ...dueCfg, dismissedWeekKey: '2026-W51' },
+    now: thursday1430,
+    schedulesByDate: schedules,
+  });
+  assert.equal(dismissedRes.isDue, false);
+  assert.equal(dismissedRes.reason, 'dismissed');
+
+  // Next week rollover (Thursday Dec 24, 2026 at 14:30 -> ISO week 2026-W52) becomes due again!
+  const nextThursday = new Date(2026, 11, 24, 14, 30, 0);
+  const rolloverRes = computeWeeklySyncDueState({
+    config: { ...dueCfg, lastUploadedWeekKey: '2026-W51', dismissedWeekKey: '2026-W51' },
+    now: nextThursday,
+    schedulesByDate: schedules,
+  });
+  assert.equal(rolloverRes.isDue, true);
+  assert.equal(rolloverRes.currentRunWeekKey, '2026-W52');
+  assert.equal(rolloverRes.eligibleHoursCount, 1); // 2026-12-22 hour 8
+
+  // Empty target week -> no_events
+  const emptyRes = computeWeeklySyncDueState({
+    config: dueCfg,
+    now: thursday1430,
+    schedulesByDate: {},
+  });
+  assert.equal(emptyRes.isDue, false);
+  assert.equal(emptyRes.reason, 'no_events');
+
+  // Normalization clamps invalid values cleanly
+  const normalized = normalizeWeeklyCalendarSyncConfig({
+    enabled: true,
+    dayOfWeek: 'Invalido',
+    hour: 99,
+    durationMinutes: 45,
+    scope: 'bogus',
+    weekTarget: 'next',
+    lastUploadedWeekKey: 'bad-key',
+  });
+  assert.equal(normalized.enabled, true);
+  assert.equal(normalized.dayOfWeek, 'Domingo');
+  assert.equal(normalized.hour, 23);
+  assert.equal(normalized.durationMinutes, 60);
+  assert.equal(normalized.scope, 'all_assigned');
+  assert.equal(normalized.weekTarget, 'next');
+  assert.equal(normalized.lastUploadedWeekKey, null);
+});
+
+test('planPushWeekToCalendar includes category-only hours in full-agenda mode and preserves [Procesado] protection', async () => {
+  const { planPushWeekToCalendar } = await import('./googleCalendar');
+
+  const fechas = getFechasDeSemana(2026, 11, 3); // Dec 14–20
+  const schedules: SchedulesByDate = {
+    [fechas.Lunes.isoDate]: {
+      7: {
+        ...crearCeldaHoraDefault(),
+        categoria: '⚡ Productividad',
+        actividad: '', // painted block with no custom text
+      },
+      8: {
+        ...crearCeldaHoraDefault(),
+        categoria: 'Sin Asignar',
+        actividad: '',
+      },
+      9: {
+        ...crearCeldaHoraDefault(),
+        categoria: '📖 Costumbre de Erudición',
+        actividad: '[INFORME] Análisis de mercado',
+      },
+    },
+  };
+
+  // Full agenda mode includes hour 7 (using category label) and hour 9
+  const fullPlan = planPushWeekToCalendar({
+    fechasSemana: fechas,
+    schedulesByDate: schedules,
+    existingEvents: [],
+    onlySpecialistTags: false,
+    durationMinutes: 60,
+  });
+  assert.equal(fullPlan.items.length, 2);
+  assert.equal(fullPlan.items[0].hora, 7);
+  assert.equal(fullPlan.items[0].draft.summary, '⚡ Productividad');
+  assert.equal(fullPlan.items[1].hora, 9);
+  assert.equal(fullPlan.items[1].draft.summary, '[INFORME] Análisis de mercado');
+
+  // Specialist-only mode skips category-only hour 7 and keeps only hour 9
+  const specPlan = planPushWeekToCalendar({
+    fechasSemana: fechas,
+    schedulesByDate: schedules,
+    existingEvents: [
+      {
+        id: 'ev_done',
+        summary: '[Procesado] [INFORME] Análisis de mercado',
+        description: 'https://docs.google.com/document/d/abc',
+        start: { dateTime: '2026-12-14T09:00:00-05:00' },
+        end: { dateTime: '2026-12-14T10:00:00-05:00' },
+        extendedProperties: { private: { sopSlotKey: `${fechas.Lunes.isoDate}|9` } },
+      },
+    ],
+    onlySpecialistTags: true,
+    durationMinutes: 60,
+  });
+  assert.equal(specPlan.items.length, 0);
+  assert.equal(specPlan.skippedProtectedCount, 1);
+});
+
+test('mergeWeeklyCalendarSyncConfigs preserves newer local postpone and upload telemetry without dirtying snapshot key', async () => {
+  const { getDefaultWeeklyCalendarSyncConfig, mergeWeeklyCalendarSyncConfigs } = await import(
+    './googleCalendarWeeklySync'
+  );
+  const { computeSnapshotContentKey } = await import('./cloudSync');
+
+  const snapshotCfg = {
+    ...getDefaultWeeklyCalendarSyncConfig(),
+    enabled: true,
+    dayOfWeek: 'Lunes' as const,
+    hour: 0,
+    dismissedWeekKey: null,
+    updatedAt: '2026-12-17T10:00:00.000Z',
+  };
+
+  // User clicks "Posponer" locally without clicking "Guardar cambios"
+  const localPostponed = {
+    ...snapshotCfg,
+    dismissedWeekKey: '2026-W51',
+    updatedAt: '2026-12-17T10:05:00.000Z',
+  };
+
+  const merged = mergeWeeklyCalendarSyncConfigs(localPostponed, snapshotCfg);
+  assert.equal(merged.dismissedWeekKey, '2026-W51');
+  assert.equal(merged.enabled, true);
+
+  // Content key stays identical so reloading does NOT trigger unsaved-changes beforeunload dialog
+  const snapA = { version: '6.5.0', cicloConfig: { anioBase: 2026 }, weeklyCalendarSync: snapshotCfg };
+  const snapB = { version: '6.5.0', cicloConfig: { anioBase: 2026 }, weeklyCalendarSync: localPostponed };
+  assert.equal(computeSnapshotContentKey(snapA), computeSnapshotContentKey(snapB));
+
+  // Later, user clicks "Reactivar aviso de esta semana" locally (clears dismissedWeekKey with newer timestamp)
+  const localReactivated = {
+    ...localPostponed,
+    dismissedWeekKey: null,
+    updatedAt: '2026-12-17T10:10:00.000Z',
+  };
+  const mergedReactivated = mergeWeeklyCalendarSyncConfigs(localReactivated, {
+    ...snapshotCfg,
+    dismissedWeekKey: '2026-W51',
+    updatedAt: '2026-12-17T10:05:00.000Z',
+  });
+  assert.equal(mergedReactivated.dismissedWeekKey, null);
+});
+
+test('blockReminders applies weekly reminders across all 7 days, marks pending/tasks, and manages reminder category catalog', async () => {
+  const {
+    addReminderCategory,
+    applyBlockAsPending,
+    applyBlockAsTask,
+    applyBlockAsWeeklyReminder,
+    buildWeeklyReminderNotificationRule,
+    clearWeeklyReminderFromWeek,
+    getReminderCatalog,
+    removeReminderCategory,
+  } = await import('./blockReminders');
+  const { DIAS } = await import('../constants/catalogs');
+
+  // Reminder category catalog add/dedup/remove
+  const initialCat = getReminderCatalog(undefined);
+  assert.ok(initialCat.includes('Urgente'));
+  const added = addReminderCategory(initialCat, 'Inversión clave');
+  assert.ok(added.includes('Inversión clave'));
+  const dedup = addReminderCategory(added, 'inversión clave');
+  assert.equal(dedup.length, added.length);
+  const removed = removeReminderCategory(dedup, 'Inversión clave');
+  assert.ok(!removed.includes('Inversión clave'));
+
+  // Weekly reminder applied across all 7 days without destroying existing activities on other days
+  const fechas = getFechasDeSemana(2026, 11, 3); // Dec 14-20, 2026
+  const existingTuesday = {
+    ...crearCeldaHoraDefault(),
+    categoria: '💼 Prácticas Laborales',
+    actividad: 'Reunión con equipo',
+  };
+  const baseSchedules: SchedulesByDate = {
+    [fechas.Martes.isoDate]: { 9: existingTuesday },
+  };
+  const sourceCell = {
+    ...crearCeldaHoraDefault(),
+    categoria: '⚡ Productividad',
+    actividad: 'Revisar KPIs semanales',
+  };
+
+  const applied = applyBlockAsWeeklyReminder({
+    schedulesByDate: baseSchedules,
+    fechasSemana: fechas,
+    sourceDia: 'Lunes',
+    hora: 9,
+    cell: sourceCell,
+    categoriaRecordatorio: 'Seguimiento',
+  });
+  assert.equal(applied.appliedDays, 7);
+  for (const d of DIAS) {
+    const c = applied.nextSchedules[fechas[d].isoDate]?.[9];
+    assert.ok(c, `Expected cell on ${d}`);
+    assert.equal(c.tipoNota, 'recordatorio');
+    assert.equal(c.recordatorioSemanal, true);
+    assert.equal(c.categoriaRecordatorio, 'Seguimiento');
+  }
+  // Tuesday preserved its own activity & category!
+  assert.equal(applied.nextSchedules[fechas.Martes.isoDate][9].actividad, 'Reunión con equipo');
+  assert.equal(applied.nextSchedules[fechas.Martes.isoDate][9].categoria, '💼 Prácticas Laborales');
+  // Wednesday inherited the reminder activity
+  assert.equal(applied.nextSchedules[fechas.Miércoles.isoDate][9].actividad, 'Revisar KPIs semanales');
+
+  // Weekly notification rule builds cleanly
+  const rule = buildWeeklyReminderNotificationRule({
+    hora: 9,
+    cell: sourceCell,
+    categoriaRecordatorio: 'Seguimiento',
+  });
+  assert.equal(rule.id, 'rem_week_h_9');
+  assert.equal(rule.tipoProgramacion, 'semanal');
+  assert.equal(rule.hora, '09:00');
+  assert.equal(rule.diasSemana.length, 7);
+  assert.match(rule.titulo, /Seguimiento/);
+
+  // Clear weekly reminder removes weekly mark across week while keeping Tuesday's activity
+  const cleared = clearWeeklyReminderFromWeek({
+    schedulesByDate: applied.nextSchedules,
+    fechasSemana: fechas,
+    hora: 9,
+  });
+  assert.equal(cleared[fechas.Martes.isoDate][9].tipoNota, null);
+  assert.equal(cleared[fechas.Martes.isoDate][9].actividad, 'Reunión con equipo');
+
+  // Pending classification forces Pendiente state and clears weekly flag
+  const pendingCell = applyBlockAsPending(
+    { ...sourceCell, estado: 'Cumplido', recordatorioSemanal: true },
+    'Urgente'
+  );
+  assert.equal(pendingCell.tipoNota, 'pendiente');
+  assert.equal(pendingCell.estado, 'Pendiente');
+  assert.equal(pendingCell.recordatorioSemanal, false);
+  assert.equal(pendingCell.categoriaRecordatorio, 'Urgente');
+
+  // Task classification creates linked TaskItem once and deduplicates on repeat click
+  const taskRes1 = applyBlockAsTask({
+    cell: { ...crearCeldaHoraDefault(), actividad: 'Enviar propuesta' },
+    categoriaRecordatorio: 'Entrega / Revisión',
+    isoDate: fechas.Miércoles.isoDate,
+    hora: 11,
+    existingTasks: [],
+    nowId: 'task_test_1',
+  });
+  assert.equal(taskRes1.nextCell.tipoNota, 'tarea');
+  assert.equal(taskRes1.nextCell.aceptaTareas, true);
+  assert.ok(taskRes1.createdTask);
+  assert.equal(taskRes1.createdTask.titulo, '[Entrega / Revisión] Enviar propuesta');
+  assert.equal(taskRes1.createdTask.asignada, `${fechas.Miércoles.isoDate}|11`);
+
+  const taskRes2 = applyBlockAsTask({
+    cell: taskRes1.nextCell,
+    categoriaRecordatorio: 'Entrega / Revisión',
+    isoDate: fechas.Miércoles.isoDate,
+    hora: 11,
+    existingTasks: [taskRes1.createdTask],
+  });
+  assert.equal(taskRes2.createdTask, null);
+
+  // Snapshot validation preserves custom catalogoRecordatorios
+  const validated = validarSnapshotImportado({
+    cicloConfig: { anioBase: 2026 },
+    diarioMatrix: {
+      catalogoDiarios: ['Diario Estratégico'],
+      catalogoProyectos: ['General'],
+      catalogoRecordatorios: ['Urgente', 'Inversión clave'],
+      porSemana: {},
+    },
+  });
+  assert.equal(validated.ok, true);
+  if (validated.ok) {
+    assert.deepEqual(validated.data.diarioMatrix?.catalogoRecordatorios, ['Urgente', 'Inversión clave']);
+  }
+});
+
+test('scheduled auto-save runs at 8:00 a.m., 6:00 p.m., and 11:59 p.m., deduplicates per slot, and computes next slot accurately', async () => {
+  const {
+    SCHEDULED_AUTOSAVE_SLOTS,
+    buildSlotRunKey,
+    evaluateScheduledAutosaveSlot,
+    getNextScheduledAutosaveSlot,
+  } = await import('./scheduledAutosave');
+
+  assert.deepEqual(
+    SCHEDULED_AUTOSAVE_SLOTS.map((s) => ({ id: s.id, h: s.hour, m: s.minute, label: s.label })),
+    [
+      { id: '08:00', h: 8, m: 0, label: '8:00 a.m.' },
+      { id: '18:00', h: 18, m: 0, label: '6:00 p.m.' },
+      { id: '23:59', h: 23, m: 59, label: '11:59 p.m.' },
+    ]
+  );
+
+  // Exact match at 08:00, 18:00, 23:59 + grace window (e.g. 08:03)
+  const executed = new Set<string>();
+  const due8am = evaluateScheduledAutosaveSlot({
+    now: new Date(2026, 11, 21, 8, 0, 10),
+    executedSlotKeys: executed,
+  });
+  assert.ok(due8am);
+  assert.equal(due8am.slot.id, '08:00');
+  assert.equal(due8am.slotKey, buildSlotRunKey('2026-12-21', '08:00'));
+
+  // Marking executed prevents duplicate triggers within grace window
+  executed.add(due8am.slotKey);
+  assert.equal(
+    evaluateScheduledAutosaveSlot({
+      now: new Date(2026, 11, 21, 8, 2, 0),
+      executedSlotKeys: executed,
+    }),
+    null
+  );
+
+  // Outside grace window (08:10) does not trigger
+  assert.equal(
+    evaluateScheduledAutosaveSlot({
+      now: new Date(2026, 11, 21, 8, 10, 0),
+      executedSlotKeys: new Set(),
+    }),
+    null
+  );
+
+  // 6:00 p.m. and 11:59 p.m. match accurately
+  const due6pm = evaluateScheduledAutosaveSlot({
+    now: new Date(2026, 11, 21, 18, 1, 0),
+    executedSlotKeys: executed,
+  });
+  assert.equal(due6pm?.slot.id, '18:00');
+
+  const due1159pm = evaluateScheduledAutosaveSlot({
+    now: new Date(2026, 11, 21, 23, 59, 5),
+    executedSlotKeys: executed,
+  });
+  assert.equal(due1159pm?.slot.id, '23:59');
+
+  // Next slot progression across the day and midnight rollover
+  assert.equal(getNextScheduledAutosaveSlot(new Date(2026, 11, 21, 7, 30, 0)).label, 'Hoy 8:00 a.m.');
+  assert.equal(getNextScheduledAutosaveSlot(new Date(2026, 11, 21, 9, 15, 0)).label, 'Hoy 6:00 p.m.');
+  assert.equal(getNextScheduledAutosaveSlot(new Date(2026, 11, 21, 19, 0, 0)).label, 'Hoy 11:59 p.m.');
+  const afterMidnight = getNextScheduledAutosaveSlot(new Date(2026, 11, 21, 23, 59, 30));
+  assert.equal(afterMidnight.isTomorrow, true);
+  assert.equal(afterMidnight.label, 'Mañana 8:00 a.m.');
+});
+
+test('overlap conflict detection preserves both versions without recursion and excludes syncMeta/syncConflict from content hash', async () => {
+  const {
+    buildSyncConflictRecord,
+    detectSnapshotOverlapConflict,
+    stripNestedConflictFromSnapshot,
+  } = await import('./scheduledAutosave');
+  const { computeSnapshotContentKey } = await import('./cloudSync');
+  const { crearSnapshotInicial } = await import('./validation');
+
+  // Linear fast-forward (existing === base) -> no conflict
+  assert.equal(
+    detectSnapshotOverlapConflict({
+      baseContentKey: 'k_base',
+      existingContentKey: 'k_base',
+      incomingContentKey: 'k_new',
+    }),
+    false
+  );
+  // Identical content -> no conflict
+  assert.equal(
+    detectSnapshotOverlapConflict({
+      baseContentKey: 'k_base',
+      existingContentKey: 'k_same',
+      incomingContentKey: 'k_same',
+    }),
+    false
+  );
+  // Incoming unchanged from base -> no conflict
+  assert.equal(
+    detectSnapshotOverlapConflict({
+      baseContentKey: 'k_base',
+      existingContentKey: 'k_other',
+      incomingContentKey: 'k_base',
+    }),
+    false
+  );
+  // True divergence (both changed since base) -> CONFLICT!
+  assert.equal(
+    detectSnapshotOverlapConflict({
+      baseContentKey: 'k_base',
+      existingContentKey: 'k_device_a',
+      incomingContentKey: 'k_device_b',
+    }),
+    true
+  );
+
+  // Build two diverging snapshots and verify conflict record + validation + contentKey stability
+  const snapA = crearSnapshotInicial(2026);
+  snapA.schedulesByDate = {
+    '2026-12-21': {
+      9: { ...crearCeldaHoraDefault(), categoria: '⚡ Productividad', actividad: 'Plan desde PC Oficina' },
+    },
+  };
+  const snapB = crearSnapshotInicial(2026);
+  snapB.schedulesByDate = {
+    '2026-12-21': {
+      9: { ...crearCeldaHoraDefault(), categoria: '💼 Prácticas Laborales', actividad: 'Plan desde Celular' },
+    },
+  };
+  snapB.tasks = [
+    {
+      id: 't_conf_1',
+      titulo: 'Revisar entrega',
+      categoria: '⚡ Productividad',
+      prioridad: 'Alta',
+      asignada: null,
+    },
+  ];
+
+  const keyA = computeSnapshotContentKey(snapA);
+  const keyB = computeSnapshotContentKey(snapB);
+  assert.notEqual(keyA, keyB);
+
+  const conflict = buildSyncConflictRecord({
+    slotLabel: 'Auto-guardado 8:00 a.m.',
+    existingSnapshot: snapA,
+    existingContentKey: keyA,
+    existingMeta: {
+      deviceId: 'dev_pc',
+      deviceLabel: 'PC Oficina',
+      savedAt: '2026-12-21T08:00:01.000Z',
+      slotLabel: 'Auto-guardado 8:00 a.m.',
+    },
+    incomingSnapshot: snapB,
+    incomingContentKey: keyB,
+    incomingMeta: {
+      deviceId: 'dev_mobile',
+      deviceLabel: 'Celular Personal',
+      savedAt: '2026-12-21T08:00:03.000Z',
+      slotLabel: 'Auto-guardado 8:00 a.m.',
+    },
+  });
+
+  assert.equal(conflict.existingVersion.deviceLabel, 'PC Oficina');
+  assert.equal(conflict.incomingVersion.deviceLabel, 'Celular Personal');
+  assert.equal(conflict.existingVersion.summary.scheduledHoursCount, 1);
+  assert.equal(conflict.incomingVersion.summary.tasksCount, 1);
+  assert.ok(conflict.diffHighlights.some((d) => d.includes('Agenda:')));
+  assert.ok(conflict.diffHighlights.some((d) => d.includes('Tareas:')));
+
+  // Adding syncMeta & syncConflict MUST NOT change computeSnapshotContentKey!
+  const snapWithMetaAndConflict = {
+    ...snapA,
+    syncMeta: {
+      deviceId: 'dev_pc',
+      deviceLabel: 'PC Oficina',
+      savedAt: '2026-12-21T08:00:01.000Z',
+      contentKey: keyA,
+      trigger: 'scheduled' as const,
+      slotLabel: 'Auto-guardado 8:00 a.m.',
+    },
+    syncConflict: conflict,
+  };
+  assert.equal(computeSnapshotContentKey(snapWithMetaAndConflict), keyA);
+
+  // stripNestedConflictFromSnapshot removes syncConflict cleanly
+  const stripped = stripNestedConflictFromSnapshot(snapWithMetaAndConflict);
+  assert.equal(stripped.syncConflict, undefined);
+
+  // validarSnapshotImportado preserves syncMeta and syncConflict cleanly
+  const validated = validarSnapshotImportado(snapWithMetaAndConflict);
+  assert.equal(validated.ok, true);
+  if (validated.ok) {
+    assert.equal(validated.data.syncMeta?.deviceLabel, 'PC Oficina');
+    assert.ok(validated.data.syncConflict);
+    assert.equal(validated.data.syncConflict.existingVersion.deviceLabel, 'PC Oficina');
+    assert.equal(validated.data.syncConflict.incomingVersion.deviceLabel, 'Celular Personal');
+    assert.equal(validated.data.syncConflict.incomingVersion.snapshot.syncConflict, undefined);
+  }
+});
 
 

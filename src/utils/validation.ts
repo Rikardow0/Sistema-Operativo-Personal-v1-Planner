@@ -20,9 +20,14 @@ import type {
   MainTab,
   NotificationScheduleKind,
   ScheduledNotificationRule,
+  SnapshotSyncMeta,
   SopSnapshot,
+  SyncConflictRecord,
+  SyncConflictVersion,
 } from '../types/sop';
 import { migrateLegacyMinutesToByDateHour, migrateLegacySchedulesToByDate } from './dates';
+import { normalizeWeeklyCalendarSyncConfig } from './googleCalendarWeeklySync';
+import { summarizeSnapshotDiff, summarizeSnapshotForConflict } from './scheduledAutosave';
 
 export type SnapshotValidationResult =
   | { ok: true; data: Partial<SopSnapshot>; migratedLegacy: boolean }
@@ -202,6 +207,12 @@ export function validarSnapshotImportado(raw: unknown): SnapshotValidationResult
         Array.isArray(dm.catalogoProyectos) && dm.catalogoProyectos.length > 0
           ? dm.catalogoProyectos.map(String)
           : [...DIARIO_MATRIX_DEFAULT.catalogoProyectos],
+      catalogoRecordatorios:
+        Array.isArray(dm.catalogoRecordatorios)
+          ? dm.catalogoRecordatorios
+              .map((item) => String(item).trim())
+              .filter(Boolean)
+          : [...(DIARIO_MATRIX_DEFAULT.catalogoRecordatorios || [])],
       porSemana: isPlainObject(dm.porSemana)
         ? (dm.porSemana as SopSnapshot['diarioMatrix']['porSemana'])
         : {},
@@ -314,6 +325,75 @@ export function validarSnapshotImportado(raw: unknown): SnapshotValidationResult
       minuteSubBlocksEnabled: nc.minuteSubBlocksEnabled !== false,
       rules: parsedRules,
     };
+  }
+  if (raw.weeklyCalendarSync !== undefined && isPlainObject(raw.weeklyCalendarSync)) {
+    out.weeklyCalendarSync = normalizeWeeklyCalendarSyncConfig(raw.weeklyCalendarSync);
+  }
+  if (raw.syncMeta !== undefined && isPlainObject(raw.syncMeta)) {
+    const sm = raw.syncMeta;
+    const validTriggers = new Set<SnapshotSyncMeta['trigger']>([
+      'manual',
+      'scheduled',
+      'exit',
+      'conflict_resolution',
+    ]);
+    const rawTrigger = String(sm.trigger || 'manual') as SnapshotSyncMeta['trigger'];
+    out.syncMeta = {
+      deviceId: String(sm.deviceId || 'device_web').slice(0, 80),
+      deviceLabel: String(sm.deviceLabel || 'Dispositivo web').slice(0, 80),
+      savedAt: typeof sm.savedAt === 'string' && sm.savedAt ? sm.savedAt : new Date().toISOString(),
+      contentKey: String(sm.contentKey || '').slice(0, 120),
+      trigger: validTriggers.has(rawTrigger) ? rawTrigger : 'manual',
+      slotLabel: typeof sm.slotLabel === 'string' && sm.slotLabel ? sm.slotLabel.slice(0, 80) : null,
+    };
+  }
+  if (raw.syncConflict === null) {
+    out.syncConflict = null;
+  } else if (raw.syncConflict !== undefined && isPlainObject(raw.syncConflict)) {
+    const sc = raw.syncConflict;
+    const parseConflictVersion = (rawVer: unknown): SyncConflictVersion | null => {
+      if (!isPlainObject(rawVer) || !isPlainObject(rawVer.snapshot)) return null;
+      const strippedSnap: Record<string, unknown> = { ...rawVer.snapshot };
+      delete strippedSnap.syncConflict;
+      const validatedInner = validarSnapshotImportado(strippedSnap);
+      if (!validatedInner.ok) return null;
+      const snapData = validatedInner.data as SopSnapshot;
+      const computedSummary = summarizeSnapshotForConflict(snapData);
+      return {
+        deviceId: String(rawVer.deviceId || 'device_previo').slice(0, 80),
+        deviceLabel: String(rawVer.deviceLabel || 'Dispositivo').slice(0, 80),
+        savedAt:
+          typeof rawVer.savedAt === 'string' && rawVer.savedAt
+            ? rawVer.savedAt
+            : new Date().toISOString(),
+        contentKey: String(rawVer.contentKey || '').slice(0, 120),
+        slotLabel:
+          typeof rawVer.slotLabel === 'string' && rawVer.slotLabel
+            ? rawVer.slotLabel.slice(0, 80)
+            : null,
+        summary: computedSummary,
+        snapshot: snapData,
+      };
+    };
+
+    const existingVersion = parseConflictVersion(sc.existingVersion);
+    const incomingVersion = parseConflictVersion(sc.incomingVersion);
+    if (existingVersion && incomingVersion) {
+      const parsedConflict: SyncConflictRecord = {
+        id: String(sc.id || `conf_${Date.now()}`).slice(0, 80),
+        detectedAt:
+          typeof sc.detectedAt === 'string' && sc.detectedAt
+            ? sc.detectedAt
+            : new Date().toISOString(),
+        slotLabel: String(sc.slotLabel || 'Auto-guardado programado').slice(0, 80),
+        existingVersion,
+        incomingVersion,
+        diffHighlights: Array.isArray(sc.diffHighlights)
+          ? sc.diffHighlights.map((x) => String(x)).filter(Boolean).slice(0, 10)
+          : summarizeSnapshotDiff(existingVersion.snapshot, incomingVersion.snapshot),
+      };
+      out.syncConflict = parsedConflict;
+    }
   }
 
   return { ok: true, data: out, migratedLegacy };

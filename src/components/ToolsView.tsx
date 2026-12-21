@@ -1,5 +1,17 @@
 import { useState } from 'react';
-import { Cloud, Coins, Newspaper, Paintbrush, ShieldCheck, LogOut, LogIn, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Clock3,
+  Cloud,
+  Coins,
+  Laptop,
+  LogIn,
+  LogOut,
+  Newspaper,
+  Paintbrush,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
 import { BTN, CARD, INP, MESES } from '../constants/catalogs';
 import type {
   Categoria,
@@ -9,6 +21,7 @@ import type {
   FinanzasData,
   IngresoItem,
   NewsConfig,
+  SyncConflictRecord,
   ToolsSubTab,
 } from '../types/sop';
 import type { CloudProfile, CloudUser, GoogleAuthMethod } from '../utils/cloudSync';
@@ -20,6 +33,10 @@ import {
   isEmbeddedIframe,
   isFirebaseConfigured,
 } from '../utils/cloudSync';
+import {
+  SCHEDULED_AUTOSAVE_SLOTS,
+  getNextScheduledAutosaveSlot,
+} from '../utils/scheduledAutosave';
 
 interface ToolsViewProps {
   activeTab: ToolsSubTab;
@@ -62,6 +79,11 @@ interface ToolsViewProps {
   onExportXLSX: () => void;
   onImportJSON: (file: File | null) => void;
   onRequestCloseCycle: () => void;
+  deviceLabel: string;
+  onSaveDeviceLabel: (label: string) => void;
+  lastScheduledAutosave: { slotKey: string; savedAt: string; slotLabel: string } | null;
+  pendingSyncConflict: SyncConflictRecord | null;
+  onOpenPendingConflict?: () => void;
   showToast: (msg: string) => void;
 }
 
@@ -82,6 +104,7 @@ export function ToolsView(props: ToolsViewProps) {
   const [ingConcepto, setIngConcepto] = useState('');
   const [ingMonto, setIngMonto] = useState('');
   const [profileNameDraft, setProfileNameDraft] = useState('');
+  const [deviceLabelDraft, setDeviceLabelDraft] = useState(props.deviceLabel);
 
   const tabs: Array<{ id: ToolsSubTab; label: string; Icon: typeof Paintbrush }> = [
     { id: 'pinceles', label: 'Pinceles y Catálogo', Icon: Paintbrush },
@@ -592,6 +615,117 @@ export function ToolsView(props: ToolsViewProps) {
 
       {activeTab === 'respaldo' && (
         <div className="space-y-4">
+          {/* Auto-guardado programado multi-pestaña y protección contra sobreposición */}
+          <div className={`${CARD} space-y-3`}>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="flex items-start gap-2">
+                <Clock3
+                  className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5"
+                  aria-hidden="true"
+                />
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    Auto-guardado programado (todas las pestañas abiertas)
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Guarda automáticamente en local y en la nube en los 3 horarios diarios fijos.
+                    Si detecta datos sobrepuestos, conserva ambas versiones para decidir en el
+                    siguiente dispositivo que abras.
+                  </p>
+                </div>
+              </div>
+              <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/70 px-2.5 py-1 rounded-lg whitespace-nowrap">
+                Próximo: {getNextScheduledAutosaveSlot(new Date()).label}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              {SCHEDULED_AUTOSAVE_SLOTS.map((slot) => (
+                <div
+                  key={slot.id}
+                  className="bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-center"
+                >
+                  <div className="font-mono-num text-sm font-bold text-slate-900 dark:text-slate-100">
+                    {slot.label}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Diario · Activo
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2">
+              <span className="text-slate-600 dark:text-slate-300">
+                Último auto-guardado programado:
+              </span>
+              <span className="font-mono-num font-semibold text-slate-900 dark:text-slate-100">
+                {props.lastScheduledAutosave
+                  ? `${props.lastScheduledAutosave.slotLabel} · ${new Date(
+                      props.lastScheduledAutosave.savedAt
+                    ).toLocaleString('es-CO', {
+                      day: '2-digit',
+                      month: 'short',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}`
+                  : 'Pendiente del próximo horario'}
+              </span>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                props.onSaveDeviceLabel(deviceLabelDraft);
+              }}
+              className="flex flex-wrap items-center gap-2 pt-1"
+            >
+              <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 shrink-0">
+                <Laptop className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Nombre de este dispositivo</span>
+              </label>
+              <input
+                type="text"
+                maxLength={60}
+                aria-label="Nombre de este dispositivo"
+                value={deviceLabelDraft}
+                onChange={(e) => setDeviceLabelDraft(e.target.value)}
+                placeholder="Ej. Portátil Oficina, Celular Personal…"
+                className={`${INP} flex-1 min-w-[180px]`}
+              />
+              <button
+                type="submit"
+                className="bg-slate-900 dark:bg-indigo-600 hover:bg-slate-800 dark:hover:bg-indigo-500 text-white font-semibold text-xs px-3 py-2 rounded-lg cursor-pointer"
+              >
+                Guardar nombre
+              </button>
+            </form>
+
+            {props.pendingSyncConflict && (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-2 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/70 rounded-xl p-3 text-xs text-amber-900 dark:text-amber-200"
+              >
+                <div className="flex items-center gap-2 font-semibold">
+                  <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    Hay un conflicto de datos sobrepuestos pendiente de decisión (
+                    {props.pendingSyncConflict.slotLabel}).
+                  </span>
+                </div>
+                {props.onOpenPendingConflict && (
+                  <button
+                    type="button"
+                    onClick={props.onOpenPendingConflict}
+                    className="bg-amber-600 hover:bg-amber-700 text-white font-bold px-3 py-1.5 rounded-lg cursor-pointer"
+                  >
+                    Decidir versión
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
           {/* Firebase Auth + Firestore (opcional por .env) */}
           <div className={`${CARD} space-y-3`}>
             <div className="flex flex-wrap items-center justify-between gap-2">

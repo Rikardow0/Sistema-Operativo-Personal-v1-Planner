@@ -50,6 +50,8 @@ interface AgendaToolbarProps {
   onOpenSynthesis: () => void;
   // Tools popover actions
   gcalConnected: boolean;
+  gcalWeeklyEnabled?: boolean;
+  gcalWeeklyDue?: boolean;
   onOpenGoogleCalendar: () => void;
   onOpenSopTemplate: () => void;
   onCopyCurrentWeek: () => void;
@@ -86,6 +88,8 @@ export function AgendaToolbar({
   logroDiaActivoOk,
   onOpenSynthesis,
   gcalConnected,
+  gcalWeeklyEnabled = false,
+  gcalWeeklyDue = false,
   onOpenGoogleCalendar,
   onOpenSopTemplate,
   onCopyCurrentWeek,
@@ -410,7 +414,7 @@ export function AgendaToolbar({
           aria-haspopup="menu"
           aria-label="Más herramientas de agenda"
           onClick={() => setOpenMenu((cur) => (cur === 'tools' ? null : 'tools'))}
-          className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer ${
+          className={`relative px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer ${
             openMenu === 'tools'
               ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 border-slate-900 dark:border-slate-100'
               : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-200/80 dark:border-slate-700/80'
@@ -418,6 +422,12 @@ export function AgendaToolbar({
         >
           <MoreHorizontal className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
           {!compact && <span>Herramientas</span>}
+          {gcalWeeklyDue && (
+            <span
+              className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"
+              title="Subida semanal a Google Calendar pendiente"
+            />
+          )}
         </button>
 
         {/* Menú desplegable de herramientas */}
@@ -522,14 +532,24 @@ export function AgendaToolbar({
               <div className="min-w-0 flex-1">
                 <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 flex items-center justify-between gap-2">
                   <span>Google Calendar</span>
-                  {gcalConnected && (
+                  {gcalWeeklyDue ? (
+                    <span className="text-[10px] font-semibold text-amber-600 dark:text-amber-400">
+                      Subida lista
+                    </span>
+                  ) : gcalConnected ? (
                     <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
                       Conectado
                     </span>
-                  )}
+                  ) : gcalWeeklyEnabled ? (
+                    <span className="text-[10px] font-medium text-indigo-600 dark:text-indigo-400">
+                      Semanal
+                    </span>
+                  ) : null}
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                  Sincronización bidireccional
+                  {gcalWeeklyEnabled
+                    ? 'Sincronización y subida semanal activa'
+                    : 'Sincronización y subida semanal'}
                 </div>
               </div>
             </button>

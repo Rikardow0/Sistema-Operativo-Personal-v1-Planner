@@ -7,6 +7,7 @@ import {
   Calendar,
   CheckCircle2,
   Clock,
+  CloudUpload,
   ExternalLink,
   FileText,
   Hash,
@@ -19,14 +20,22 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { HORAS, INP, SEL } from '../constants/catalogs';
+import { DIAS, HORAS, INP, SEL } from '../constants/catalogs';
 import type {
   Categoria,
   DiaNombre,
   FechaDiaInfo,
   SchedulesByDate,
+  WeeklyCalendarSyncConfig,
+  WeeklyCalendarSyncScope,
+  WeeklyCalendarSyncTarget,
 } from '../types/sop';
 import { parseIsoDate } from '../utils/dates';
+import {
+  computeWeeklySyncDueState,
+  formatWeeklySyncScheduleLabel,
+  resolveTargetCalendarForWeeklySync,
+} from '../utils/googleCalendarWeeklySync';
 import {
   INFORME_CALENDAR_NAME,
   SCRIPT_CYCLE_TOKEN_LIMIT,
@@ -66,6 +75,8 @@ export interface GoogleCalendarPrefillSlot {
   description: string;
 }
 
+export type GoogleCalendarModalTab = 'sync' | 'weekly' | 'schedule' | 'guide';
+
 interface GoogleCalendarModalProps {
   fechasSemanaActiva: Record<DiaNombre, FechaDiaInfo>;
   defaultIsoDate: string;
@@ -75,13 +86,16 @@ interface GoogleCalendarModalProps {
   connectingCalendar: boolean;
   connectError: string | null;
   prefillSlot?: GoogleCalendarPrefillSlot | null;
+  initialTab?: GoogleCalendarModalTab;
+  weeklySyncConfig: WeeklyCalendarSyncConfig;
+  onUpdateWeeklySyncConfig: (next: WeeklyCalendarSyncConfig) => void;
   onConnectCalendar: () => void;
   onApplySchedulesUpdate: (nextSchedules: SchedulesByDate, toastMsg: string) => void;
   onNotify: (msg: string) => void;
   onClose: () => void;
 }
 
-type ModalTab = 'sync' | 'schedule' | 'guide';
+type ModalTab = GoogleCalendarModalTab;
 
 type PendingConfirmation =
   | {
@@ -102,6 +116,7 @@ type PendingConfirmation =
       calendarId: string;
       calendarName: string;
       plan: PushWeekPlan;
+      markWeeklyRunWeekKey?: string;
     }
   | {
       kind: 'pullApply';
@@ -159,12 +174,17 @@ export function GoogleCalendarModal({
   connectingCalendar,
   connectError,
   prefillSlot,
+  initialTab,
+  weeklySyncConfig,
+  onUpdateWeeklySyncConfig,
   onConnectCalendar,
   onApplySchedulesUpdate,
   onNotify,
   onClose,
 }: GoogleCalendarModalProps) {
-  const [activeTab, setActiveTab] = useState<ModalTab>(prefillSlot ? 'schedule' : 'sync');
+  const [activeTab, setActiveTab] = useState<ModalTab>(
+    prefillSlot ? 'schedule' : initialTab || 'sync'
+  );
   const [calendars, setCalendars] = useState<GoogleCalendarListItem[]>([]);
   const [selectedCalendarId, setSelectedCalendarId] = useState<string>('');
   const [loadingCalendars, setLoadingCalendars] = useState(false);
@@ -172,6 +192,7 @@ export function GoogleCalendarModal({
   const [loadingEvents, setLoadingEvents] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
+  const [weeklyPreparing, setWeeklyPreparing] = useState(false);
 
   // Sync tab options
   const [onlySpecialistPush, setOnlySpecialistPush] = useState(true);
@@ -218,6 +239,31 @@ export function GoogleCalendarModal({
   const informeCalendarFound = useMemo(
     () => findInformeCalendar(calendars),
     [calendars]
+  );
+
+  const weeklyDueState = useMemo(
+    () =>
+      computeWeeklySyncDueState({
+        config: weeklySyncConfig,
+        now: new Date(),
+        schedulesByDate,
+      }),
+    [weeklySyncConfig, schedulesByDate]
+  );
+
+  const weeklyTargetCalendar = useMemo(
+    () => resolveTargetCalendarForWeeklySync(calendars, weeklySyncConfig),
+    [calendars, weeklySyncConfig]
+  );
+
+  const updateWeeklyField = useCallback(
+    (patch: Partial<WeeklyCalendarSyncConfig>) => {
+      onUpdateWeeklySyncConfig({
+        ...weeklySyncConfig,
+        ...patch,
+      });
+    },
+    [weeklySyncConfig, onUpdateWeeklySyncConfig]
   );
 
   const selectedTagSpec = useMemo(
@@ -387,6 +433,67 @@ export function GoogleCalendarModal({
     });
   };
 
+  const handlePrepareWeeklyScheduledPush = async () => {
+    if (!accessToken) {
+      onConnectCalendar();
+      return;
+    }
+    const targetCal = weeklyTargetCalendar || selectedCalendar;
+    if (!targetCal) {
+      setApiError('Selecciona primero un calendario destino para la subida semanal.');
+      return;
+    }
+    setWeeklyPreparing(true);
+    setApiError(null);
+    try {
+      const targetFechas = weeklyDueState.targetFechas;
+      const timeMin = buildLocalIsoDateTime(targetFechas.Lunes.isoDate, 0, 0);
+      const timeMax = addMinutesToLocalDateTime(targetFechas.Domingo.isoDate, 23, 59, 1);
+      const remoteEvents = await listCalendarEventsForRange(
+        accessToken,
+        targetCal.id,
+        timeMin,
+        timeMax
+      );
+      const plan = planPushWeekToCalendar({
+        fechasSemana: targetFechas,
+        schedulesByDate,
+        existingEvents: remoteEvents,
+        onlySpecialistTags: weeklySyncConfig.scope === 'specialist_only',
+        durationMinutes: weeklySyncConfig.durationMinutes,
+      });
+
+      if (plan.items.length === 0) {
+        updateWeeklyField({
+          lastUploadedWeekKey: weeklyDueState.currentRunWeekKey,
+          lastUploadedAt: new Date().toISOString(),
+          lastUploadedCount: 0,
+          lastUploadedCalendar: targetCal.summary,
+          lastError: null,
+          dismissedWeekKey: null,
+        });
+        onNotify(
+          plan.skippedProtectedCount > 0
+            ? `Semana al día en "${targetCal.summary}". ${plan.skippedProtectedCount} evento(s) [Procesado] protegidos.`
+            : `Tu calendario "${targetCal.summary}" ya está al día para esta semana.`
+        );
+        return;
+      }
+
+      setPendingConfirm({
+        kind: 'pushWeek',
+        calendarId: targetCal.id,
+        calendarName: targetCal.summary,
+        plan,
+        markWeeklyRunWeekKey: weeklyDueState.currentRunWeekKey,
+      });
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setWeeklyPreparing(false);
+    }
+  };
+
   const handlePrepareScheduleCreate = () => {
     if (!selectedCalendarId || !selectedCalendar) {
       setApiError('Selecciona un calendario primero.');
@@ -552,6 +659,19 @@ export function GoogleCalendarModal({
         }
 
         setPendingConfirm(null);
+        if (current.markWeeklyRunWeekKey) {
+          onUpdateWeeklySyncConfig({
+            ...weeklySyncConfig,
+            calendarId: current.calendarId,
+            calendarSummary: current.calendarName,
+            lastUploadedWeekKey: current.markWeeklyRunWeekKey,
+            lastUploadedAt: nowIso,
+            lastUploadedCount: createdCount + updatedCount,
+            lastUploadedCalendar: current.calendarName,
+            lastError: null,
+            dismissedWeekKey: null,
+          });
+        }
         onApplySchedulesUpdate(
           nextSched,
           `S.O.P. → Google Calendar: ${createdCount} creados, ${updatedCount} actualizados`
@@ -674,6 +794,25 @@ export function GoogleCalendarModal({
             </button>
             <button
               type="button"
+              onClick={() => setActiveTab('weekly')}
+              className={`px-3 py-1.5 rounded-lg inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                activeTab === 'weekly'
+                  ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 shadow-2xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <CloudUpload className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Subida Semanal</span>
+              {weeklySyncConfig.enabled && (
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    weeklyDueState.isDue ? 'bg-amber-500' : 'bg-emerald-500'
+                  }`}
+                />
+              )}
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveTab('schedule')}
               className={`px-3 py-1.5 rounded-lg inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
                 activeTab === 'schedule'
@@ -760,7 +899,7 @@ export function GoogleCalendarModal({
           )}
 
           {/* Disconnected Auth Prompt (visible on sync & schedule tabs) */}
-          {!accessToken && activeTab !== 'guide' && (
+          {!accessToken && activeTab !== 'guide' && activeTab !== 'weekly' && (
             <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 p-6 text-center space-y-4">
               <div className="w-12 h-12 rounded-2xl bg-emerald-600/10 dark:bg-emerald-500/15 border border-emerald-500/20 flex items-center justify-center mx-auto">
                 <Calendar className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
@@ -813,7 +952,7 @@ export function GoogleCalendarModal({
           )}
 
           {/* Calendar "Informe" Status Notice when connected */}
-          {accessToken && activeTab !== 'guide' && !loadingCalendars && (
+          {accessToken && activeTab !== 'guide' && activeTab !== 'weekly' && !loadingCalendars && (
             <div
               className={`rounded-xl px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 border ${
                 informeCalendarFound && selectedCalendar?.id === informeCalendarFound.id
@@ -1092,6 +1231,292 @@ export function GoogleCalendarModal({
                       );
                     })}
                   </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 1B: AUTOMATIC WEEKLY CLOUD CALENDAR UPLOAD */}
+          {activeTab === 'weekly' && (
+            <div className="space-y-4">
+              {/* Master Toggle Card */}
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <CloudUpload className="w-4 h-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                      Subida automática semanal a Google Calendar
+                    </h3>
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Detecta automáticamente cada semana el horario programado, compara tus bloques con la nube del calendario y te presenta la vista previa lista para confirmar con un clic.
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2.5 text-xs font-bold text-slate-900 dark:text-slate-100 cursor-pointer shrink-0 select-none px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+                  <input
+                    type="checkbox"
+                    aria-label="Activar subida automática semanal"
+                    checked={weeklySyncConfig.enabled}
+                    onChange={(e) =>
+                      updateWeeklyField({
+                        enabled: e.target.checked,
+                        dismissedWeekKey: null,
+                      })
+                    }
+                  />
+                  <span>{weeklySyncConfig.enabled ? 'Activa' : 'Desactivada'}</span>
+                </label>
+              </div>
+
+              {/* Status Strip */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-0.5">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    Programación semanal
+                  </div>
+                  <div className="font-bold text-slate-900 dark:text-slate-100 font-mono-num">
+                    {formatWeeklySyncScheduleLabel(weeklySyncConfig.dayOfWeek, weeklySyncConfig.hour)}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {weeklySyncConfig.weekTarget === 'next' ? 'Sube semana siguiente' : 'Sube semana actual'}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-0.5">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    Bloques listos ({weeklyDueState.targetRangeLabel})
+                  </div>
+                  <div className="font-bold text-slate-900 dark:text-slate-100 font-mono-num">
+                    {weeklyDueState.eligibleHoursCount} hora(s)
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {weeklyDueState.isDue
+                      ? 'Pendiente por subir esta semana'
+                      : weeklyDueState.reason === 'already_uploaded'
+                        ? 'Semana ya subida'
+                        : weeklyDueState.reason === 'dismissed'
+                          ? 'Pospuesta esta semana'
+                          : weeklyDueState.reason === 'disabled'
+                            ? 'Activa el interruptor para programar'
+                            : weeklyDueState.reason === 'no_events'
+                              ? 'Sin bloques asignados en esa semana'
+                              : 'Esperando día y hora programados'}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-0.5">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    Última subida semanal
+                  </div>
+                  <div className="font-bold text-slate-900 dark:text-slate-100 truncate">
+                    {weeklySyncConfig.lastUploadedAt
+                      ? new Date(weeklySyncConfig.lastUploadedAt).toLocaleString('es-CO', {
+                          day: '2-digit',
+                          month: 'short',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          hour12: false,
+                        })
+                      : 'Aún no ejecutada'}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {weeklySyncConfig.lastUploadedAt
+                      ? `${weeklySyncConfig.lastUploadedCount} evento(s) · ${weeklySyncConfig.lastUploadedCalendar || 'Google Calendar'}`
+                      : 'Sin historial previo'}
+                  </div>
+                </div>
+              </div>
+
+              {/* Configuration Fields */}
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+                <h4 className="text-xs font-bold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                  Parámetros de envío semanal
+                </h4>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 space-y-1">
+                    <span>Día de subida</span>
+                    <select
+                      aria-label="Día de subida semanal"
+                      className={`${SEL} w-full text-xs`}
+                      value={weeklySyncConfig.dayOfWeek}
+                      onChange={(e) =>
+                        updateWeeklyField({ dayOfWeek: e.target.value as DiaNombre })
+                      }
+                    >
+                      {DIAS.map((d) => (
+                        <option key={d} value={d}>
+                          {d}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 space-y-1">
+                    <span>Hora programada</span>
+                    <select
+                      aria-label="Hora de subida semanal"
+                      className={`${SEL} w-full text-xs`}
+                      value={weeklySyncConfig.hour}
+                      onChange={(e) => updateWeeklyField({ hour: Number(e.target.value) })}
+                    >
+                      {HORAS.map((h) => (
+                        <option key={h} value={h}>
+                          {String(h).padStart(2, '0')}:00
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 space-y-1">
+                    <span>Semana a subir</span>
+                    <select
+                      aria-label="Semana objetivo de subida"
+                      className={`${SEL} w-full text-xs`}
+                      value={weeklySyncConfig.weekTarget}
+                      onChange={(e) =>
+                        updateWeeklyField({
+                          weekTarget: e.target.value as WeeklyCalendarSyncTarget,
+                        })
+                      }
+                    >
+                      <option value="current">Semana actual (Lun–Dom)</option>
+                      <option value="next">Semana siguiente (Lun–Dom)</option>
+                    </select>
+                  </label>
+
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 space-y-1">
+                    <span>Qué bloques subir</span>
+                    <select
+                      aria-label="Alcance de bloques a subir"
+                      className={`${SEL} w-full text-xs`}
+                      value={weeklySyncConfig.scope}
+                      onChange={(e) =>
+                        updateWeeklyField({
+                          scope: e.target.value as WeeklyCalendarSyncScope,
+                        })
+                      }
+                    >
+                      <option value="all_assigned">Toda la agenda asignada</option>
+                      <option value="specialist_only">Solo eventos [ESPECIALISTA]</option>
+                    </select>
+                  </label>
+
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 space-y-1">
+                    <span>Duración de cada bloque</span>
+                    <select
+                      aria-label="Duración por bloque en Google Calendar"
+                      className={`${SEL} w-full text-xs`}
+                      value={weeklySyncConfig.durationMinutes}
+                      onChange={(e) =>
+                        updateWeeklyField({ durationMinutes: Number(e.target.value) })
+                      }
+                    >
+                      <option value={15}>15 minutos</option>
+                      <option value={30}>30 minutos</option>
+                      <option value={60}>60 minutos (hora completa)</option>
+                    </select>
+                  </label>
+
+                  <div className="text-xs font-semibold text-slate-700 dark:text-slate-300 space-y-1">
+                    <span>Calendario destino</span>
+                    {accessToken && calendars.length > 0 ? (
+                      <select
+                        aria-label="Calendario destino para subida semanal"
+                        className={`${SEL} w-full text-xs`}
+                        value={weeklyTargetCalendar?.id || ''}
+                        onChange={(e) => {
+                          const found = calendars.find((c) => c.id === e.target.value);
+                          updateWeeklyField({
+                            calendarId: found?.id || '',
+                            calendarSummary: found?.summary || '',
+                          });
+                        }}
+                      >
+                        {calendars.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.summary}
+                            {c.primary ? ' (Principal)' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <div className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/60 text-xs font-medium text-slate-600 dark:text-slate-400 truncate">
+                        {weeklySyncConfig.calendarSummary ||
+                          (weeklySyncConfig.scope === 'specialist_only'
+                            ? `"${INFORME_CALENDAR_NAME}" (al conectar)`
+                            : 'Calendario principal (al conectar)')}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Privacy & Confirmation Note */}
+              <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-900/70 bg-indigo-50/60 dark:bg-indigo-950/40 px-3.5 py-2.5 text-xs text-indigo-900 dark:text-indigo-200 flex items-start gap-2">
+                <ShieldAlert className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>
+                  Por seguridad, los eventos nunca se sobrescriben en silencio: al llegar el día y hora programados, la app calcula los cambios, protege los bloques marcados como <code className="font-mono-num">[Procesado]</code> y te pide un clic de confirmación antes de escribir en Google Calendar.
+                </span>
+              </div>
+
+              {/* Dismissed Notice + Actions */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  {weeklyDueState.reason === 'dismissed' && (
+                    <button
+                      type="button"
+                      onClick={() => updateWeeklyField({ dismissedWeekKey: null })}
+                      className="px-3 py-1.5 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 text-amber-900 dark:text-amber-200 text-xs font-semibold cursor-pointer hover:bg-amber-100 dark:hover:bg-amber-900/60"
+                    >
+                      Reactivar aviso de esta semana
+                    </button>
+                  )}
+                  {weeklyDueState.reason === 'already_uploaded' && (
+                    <button
+                      type="button"
+                      onClick={() => updateWeeklyField({ lastUploadedWeekKey: null })}
+                      className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-xs font-semibold cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"
+                    >
+                      Permitir re-envío esta semana
+                    </button>
+                  )}
+                </div>
+
+                {accessToken ? (
+                  <button
+                    type="button"
+                    disabled={weeklyPreparing || actionBusy || loadingCalendars}
+                    onClick={() => void handlePrepareWeeklyScheduledPush()}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
+                  >
+                    {weeklyPreparing ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <CloudUpload className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                    <span>
+                      {weeklyPreparing ? 'Comparando semana…' : 'Revisar y subir semana ahora'}
+                    </span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={connectingCalendar}
+                    onClick={onConnectCalendar}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
+                  >
+                    {connectingCalendar ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Calendar className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                    <span>
+                      {connectingCalendar
+                        ? 'Conectando…'
+                        : 'Conectar Google Calendar para subir ahora'}
+                    </span>
+                  </button>
                 )}
               </div>
             </div>

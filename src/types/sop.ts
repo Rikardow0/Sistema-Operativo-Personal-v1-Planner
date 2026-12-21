@@ -13,6 +13,7 @@ export type AlcanceFijo = 'semana' | 'mes' | 'trimestre' | 'semestre' | 'anio' |
 export type TipoAsignacion = 'Variable' | 'Fija';
 export type EstadoCelda = 'Pendiente' | 'Cumplido';
 export type ModoBase24h = 'asignadas' | '24h';
+export type TipoBloqueNota = 'recordatorio' | 'pendiente' | 'tarea';
 
 export type MainTab = 'agenda' | 'botmatrix' | 'diario' | 'herramientas';
 export type AgendaViewMode = 'tabla' | 'tableroDoble' | 'modoManana';
@@ -110,6 +111,12 @@ export interface CeldaHora {
   gcalStatus?: 'pendiente' | 'procesado' | 'error' | 'normal';
   gcalDocUrl?: string;
   gcalLastSync?: string;
+  /** Clasificación rápida del bloque como recordatorio semanal, pendiente o tarea. */
+  tipoNota?: TipoBloqueNota | null;
+  /** Categoría del recordatorio elegida desde el catálogo de Bot Matrix. */
+  categoriaRecordatorio?: string;
+  /** Indica si este bloque fue aplicado como recordatorio en toda la semana activa. */
+  recordatorioSemanal?: boolean;
 }
 
 export interface CeldaMinuto {
@@ -250,6 +257,7 @@ export interface DiarioSemanaConfig {
 export interface DiarioMatrix {
   catalogoDiarios: string[];
   catalogoProyectos: string[];
+  catalogoRecordatorios?: string[];
   porSemana: Record<string, DiarioSemanaConfig>;
 }
 
@@ -367,6 +375,66 @@ export interface NotificationsConfig {
   rules: ScheduledNotificationRule[];
 }
 
+export type WeeklyCalendarSyncScope = 'all_assigned' | 'specialist_only';
+export type WeeklyCalendarSyncTarget = 'current' | 'next';
+
+export interface WeeklyCalendarSyncConfig {
+  enabled: boolean;
+  dayOfWeek: DiaNombre;
+  hour: number;
+  weekTarget: WeeklyCalendarSyncTarget;
+  scope: WeeklyCalendarSyncScope;
+  durationMinutes: number;
+  calendarId: string;
+  calendarSummary: string;
+  lastUploadedWeekKey: string | null;
+  lastUploadedAt: string | null;
+  lastUploadedCount: number;
+  lastUploadedCalendar: string | null;
+  lastError: string | null;
+  dismissedWeekKey: string | null;
+  updatedAt?: string | null;
+}
+
+export type ScheduledAutosaveSlotId = '08:00' | '18:00' | '23:59';
+
+export interface SnapshotSyncMeta {
+  deviceId: string;
+  deviceLabel: string;
+  savedAt: string;
+  contentKey: string;
+  trigger: 'scheduled' | 'manual' | 'exit' | 'conflict_resolution';
+  slotLabel?: string | null;
+}
+
+export interface SyncVersionSummary {
+  scheduledHoursCount: number;
+  tasksCount: number;
+  diaryEntriesCount: number;
+  clustersCount: number;
+  finanzasTotal: number;
+  sampleHighlights: string[];
+}
+
+export interface SyncConflictVersion {
+  deviceId: string;
+  deviceLabel: string;
+  savedAt: string;
+  contentKey: string;
+  slotLabel?: string | null;
+  summary: SyncVersionSummary;
+  snapshot: SopSnapshot;
+}
+
+export interface SyncConflictRecord {
+  id: string;
+  detectedAt: string;
+  slotLabel: string;
+  existingVersion: SyncConflictVersion;
+  incomingVersion: SyncConflictVersion;
+  diffHighlights: string[];
+}
+
 export interface SopSnapshot {
   version: string;
   exportado: string;
@@ -397,6 +465,9 @@ export interface SopSnapshot {
   finanzas: FinanzasData;
   ingresos: IngresoItem[];
   notificationsConfig?: NotificationsConfig;
+  weeklyCalendarSync?: WeeklyCalendarSyncConfig;
+  syncMeta?: SnapshotSyncMeta;
+  syncConflict?: SyncConflictRecord | null;
 }
 
 export interface PendingRangeDraft {

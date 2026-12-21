@@ -85,10 +85,13 @@ import type {
   RangeTaskItem,
   ScheduledNotificationRule,
   SchedulesByDate,
+  SnapshotSyncMeta,
   SopSnapshot,
+  SyncConflictRecord,
   TaskItem,
   ToolsSubTab,
   UiState,
+  WeeklyCalendarSyncConfig,
 } from './types/sop';
 import {
   compactarDia,
@@ -139,6 +142,7 @@ import {
 } from './utils/storage';
 import {
   cancelInFlightGoogleSignIn,
+  clearGoogleCalendarAccessToken,
   computeSnapshotContentKey,
   connectGoogleCalendarPopup,
   deleteSnapshotFromFirestore,
@@ -204,6 +208,7 @@ import { DaySynthesisModal } from './components/DaySynthesisModal';
 import { DiaryView } from './components/DiaryView';
 import { DualBoardView } from './components/DualBoardView';
 import { ExitSaveModal } from './components/ExitSaveModal';
+import { SyncConflictModal } from './components/SyncConflictModal';
 import {
   INITIAL_EXIT_SAVE_STATE,
   hasSnapshotChanged,
@@ -211,9 +216,46 @@ import {
   type ExitSaveState,
 } from './utils/exitSave';
 import {
+  broadcastAutosaveMessage,
+  buildSyncConflictRecord,
+  detectSnapshotOverlapConflict,
+  evaluateScheduledAutosaveSlot,
+  getDeviceLabel,
+  getOrCreateDeviceId,
+  loadLastScheduledAutosaveInfo,
+  saveDeviceLabel,
+  saveLastScheduledAutosaveInfo,
+  stripNestedConflictFromSnapshot,
+  subscribeToAutosaveBroadcast,
+} from './utils/scheduledAutosave';
+import {
   GoogleCalendarModal,
+  type GoogleCalendarModalTab,
   type GoogleCalendarPrefillSlot,
 } from './components/GoogleCalendarModal';
+import { WeeklyCalendarSyncPrompt } from './components/WeeklyCalendarSyncPrompt';
+import { GoogleCalendarApiError } from './utils/googleCalendar';
+import {
+  computeWeeklySyncDueState,
+  executeWeeklyCalendarSyncBatch,
+  getDefaultWeeklyCalendarSyncConfig,
+  loadWeeklyCalendarSyncConfig,
+  mergeWeeklyCalendarSyncConfigs,
+  prepareWeeklyCalendarSyncBatch,
+  saveWeeklyCalendarSyncConfig,
+  type WeeklySyncPreparedBatch,
+} from './utils/googleCalendarWeeklySync';
+import {
+  BLOCK_NOTE_META,
+  addReminderCategory,
+  applyBlockAsPending,
+  applyBlockAsTask,
+  applyBlockAsWeeklyReminder,
+  buildWeeklyReminderNotificationRule,
+  clearWeeklyReminderFromWeek,
+  getReminderCatalog,
+  removeReminderCategory,
+} from './utils/blockReminders';
 import { HourCommandCenter } from './components/HourCommandCenter';
 import { InteractiveCompass } from './components/InteractiveCompass';
 import {
@@ -401,12 +443,25 @@ export default function App() {
   const [showSopTemplateModal, setShowSopTemplateModal] = useState(false);
   const [sopTemplateInitialMode, setSopTemplateInitialMode] = useState<'editor' | 'copyCurrentWeek'>('editor');
   const [showGoogleCalendarModal, setShowGoogleCalendarModal] = useState(false);
+  const [gcalInitialTab, setGcalInitialTab] = useState<GoogleCalendarModalTab>('sync');
   const [gcalPrefillSlot, setGcalPrefillSlot] = useState<GoogleCalendarPrefillSlot | null>(null);
   const [gcalAccessToken, setGcalAccessToken] = useState<string | null>(() =>
     getGoogleCalendarAccessToken()
   );
   const [gcalConnecting, setGcalConnecting] = useState(false);
   const [gcalConnectError, setGcalConnectError] = useState<string | null>(null);
+  const [weeklyCalendarSync, setWeeklyCalendarSync] = useState<WeeklyCalendarSyncConfig>(() =>
+    loadWeeklyCalendarSyncConfig(null)
+  );
+  const [weeklySyncClockMs, setWeeklySyncClockMs] = useState<number>(() => Date.now());
+  const [weeklySyncPreparing, setWeeklySyncPreparing] = useState(false);
+  const [weeklySyncExecuting, setWeeklySyncExecuting] = useState(false);
+  const [weeklySyncPreparedBatch, setWeeklySyncPreparedBatch] =
+    useState<WeeklySyncPreparedBatch | null>(null);
+  const [weeklySyncConfirmOpen, setWeeklySyncConfirmOpen] = useState(false);
+  const [weeklySyncError, setWeeklySyncError] = useState<string | null>(null);
+  const weeklySyncPreparedKeyRef = useRef<string>('');
+  const weeklySyncAutoOpenAfterConnectRef = useRef<boolean>(false);
   const [sopWeeklyTemplate, setSopWeeklyTemplate] = useState<SopWeeklyTemplate>(() =>
     loadSopWeeklyTemplate(null)
   );
@@ -525,10 +580,29 @@ export default function App() {
     };
   }, [cloudUser, aiPermissionRev]);
 
-  // Carga la plantilla semanal 7×24 personalizada del usuario activo
+  // Carga la plantilla semanal 7×24 personalizada y la config de subida semanal a Calendar del usuario activo
   useEffect(() => {
     setSopWeeklyTemplate(loadSopWeeklyTemplate(cloudUser?.uid || null));
+    setWeeklyCalendarSync(loadWeeklyCalendarSyncConfig(cloudUser?.uid || null));
+    weeklySyncPreparedKeyRef.current = '';
+    setWeeklySyncPreparedBatch(null);
+    setWeeklySyncConfirmOpen(false);
   }, [cloudUser?.uid]);
+
+  const handleUpdateWeeklyCalendarSync = useCallback(
+    (next: WeeklyCalendarSyncConfig) => {
+      const stamped: WeeklyCalendarSyncConfig = {
+        ...next,
+        updatedAt: new Date().toISOString(),
+      };
+      setWeeklyCalendarSync(stamped);
+      saveWeeklyCalendarSyncConfig(cloudUser?.uid || null, stamped);
+      weeklySyncPreparedKeyRef.current = '';
+      setWeeklySyncPreparedBatch(null);
+      setWeeklySyncError(null);
+    },
+    [cloudUser?.uid]
+  );
 
   const aplicarSnapshot = useCallback((d: Partial<SopSnapshot>) => {
     if (d.cicloConfig !== undefined) setCicloConfig(d.cicloConfig);
@@ -558,6 +632,15 @@ export default function App() {
     if (d.finanzas) setFinanzas(d.finanzas);
     if (d.ingresos) setIngresos(d.ingresos);
     if (d.notificationsConfig) setNotificationsConfig(d.notificationsConfig);
+    if (d.weeklyCalendarSync) {
+      const uid = cloudUserRef.current?.uid || null;
+      const merged = mergeWeeklyCalendarSyncConfigs(
+        loadWeeklyCalendarSyncConfig(uid),
+        d.weeklyCalendarSync
+      );
+      setWeeklyCalendarSync(merged);
+      saveWeeklyCalendarSyncConfig(uid, merged);
+    }
   }, []);
 
   const resetEstadoEnMemoria = useCallback(() => {
@@ -599,6 +682,10 @@ export default function App() {
     setFinanzas(FINANZAS_DEFAULT);
     setIngresos([]);
     setNotificationsConfig(NOTIFICATIONS_CONFIG_DEFAULT);
+    setWeeklyCalendarSync(getDefaultWeeklyCalendarSyncConfig());
+    weeklySyncPreparedKeyRef.current = '';
+    setWeeklySyncPreparedBatch(null);
+    setWeeklySyncConfirmOpen(false);
   }, []);
 
   // 1. Suscripción a Firebase Auth + resolución de regreso tras redirect en la misma pestaña
@@ -810,6 +897,10 @@ export default function App() {
             showToast('Datos migrados de localStorage a IndexedDB (formato ISO)');
           }
         }
+        const localPersistedKey =
+          hasUidLocalCiclo && persisted.data
+            ? computeSnapshotContentKey(persisted.data as SopSnapshot)
+            : '';
 
         if (cloudUser) {
           setCloudSyncStatus('Verificando perfil y cargando datos desde la nube…');
@@ -836,23 +927,80 @@ export default function App() {
             });
 
             if (decision.source === 'cloud' && validatedCloud.ok) {
-              markSnapshotSyncedInCloud(cloudUser.uid, validatedCloud.data);
-              aplicarSnapshot(validatedCloud.data);
-              void savePersistedSnapshot(validatedCloud.data as SopSnapshot, cloudUser.uid);
-              setCloudSyncStatus('Perfil sincronizado en la nube');
-              showToast(`Datos cargados: ${res.profile?.displayName || cloudUser.email || 'Google'}`);
+              const cloudData = validatedCloud.data;
+              const cloudKey = computeSnapshotContentKey(cloudData as SopSnapshot);
+              markSnapshotSyncedInCloud(cloudUser.uid, cloudData);
+
+              // 1. Si la nube ya trae un conflicto pendiente de decisión, se muestra al abrir este dispositivo
+              if (cloudData.syncConflict) {
+                aplicarSnapshot(cloudData);
+                baseContentKeyRef.current = cloudKey;
+                setPendingSyncConflict(cloudData.syncConflict);
+                void savePersistedSnapshot(cloudData as SopSnapshot, cloudUser.uid);
+                setCloudSyncStatus('Conflicto detectado · elige qué versión conservar');
+              } else if (persisted.data?.syncConflict) {
+                // 2. Si este navegador tenía un conflicto local sin resolver
+                aplicarSnapshot(cloudData);
+                baseContentKeyRef.current = cloudKey;
+                setPendingSyncConflict(persisted.data.syncConflict);
+                setCloudSyncStatus('Conflicto local pendiente de decisión');
+              } else if (
+                hasUidLocalCiclo &&
+                persisted.data &&
+                localPersistedKey &&
+                localPersistedKey !== cloudKey &&
+                persisted.data.syncMeta?.deviceId === deviceIdRef.current &&
+                cloudData.syncMeta?.deviceId &&
+                cloudData.syncMeta.deviceId !== deviceIdRef.current &&
+                persisted.data.syncMeta?.savedAt &&
+                (!cloudData.syncMeta?.savedAt ||
+                  new Date(persisted.data.syncMeta.savedAt).getTime() >
+                    new Date(cloudData.syncMeta.savedAt).getTime())
+              ) {
+                // 3. Ambos dispositivos guardaron versiones diferentes sin sincronizar antes
+                const overlapConflict = buildSyncConflictRecord({
+                  slotLabel: 'Sincronización entre dispositivos',
+                  existingSnapshot: cloudData as SopSnapshot,
+                  existingContentKey: cloudKey,
+                  existingMeta: cloudData.syncMeta || null,
+                  incomingSnapshot: persisted.data as SopSnapshot,
+                  incomingContentKey: localPersistedKey,
+                  incomingMeta: persisted.data.syncMeta || null,
+                });
+                aplicarSnapshot(cloudData);
+                baseContentKeyRef.current = cloudKey;
+                setPendingSyncConflict(overlapConflict);
+                setCloudSyncStatus('Datos sobrepuestos detectados · elige qué versión conservar');
+              } else {
+                aplicarSnapshot(cloudData);
+                baseContentKeyRef.current = cloudKey;
+                setPendingSyncConflict(null);
+                void savePersistedSnapshot(cloudData as SopSnapshot, cloudUser.uid);
+                setCloudSyncStatus('Perfil sincronizado en la nube');
+                showToast(`Datos cargados: ${res.profile?.displayName || cloudUser.email || 'Google'}`);
+              }
             } else if (decision.source === 'uid_local') {
+              baseContentKeyRef.current = localPersistedKey || null;
+              if (persisted.data?.syncConflict) {
+                setPendingSyncConflict(persisted.data.syncConflict);
+              }
               setCloudSyncStatus(
                 res.quotaExceeded
                   ? res.error || 'Cuota diaria de Firestore alcanzada · respaldo local activo'
                   : 'Cuenta verificada · respaldo local cargado (guarda manual o al cerrar)'
               );
             } else if (decision.source === 'migrate_guest_local' && guestBrowser?.data) {
+              const guestKey = computeSnapshotContentKey(guestBrowser.data as SopSnapshot);
+              baseContentKeyRef.current = guestKey;
               aplicarSnapshot(guestBrowser.data);
+              if (guestBrowser.data.syncConflict) {
+                setPendingSyncConflict(guestBrowser.data.syncConflict);
+              }
               void savePersistedSnapshot(guestBrowser.data as SopSnapshot, cloudUser.uid);
               setCloudSyncStatus('Datos locales vinculados · guarda manual o al cerrar para subir a la nube');
               showToast('Tus datos locales se vincularon a tu cuenta de Google');
             } else {
+              baseContentKeyRef.current = null;
               setCloudSyncStatus(
                 res.quotaExceeded
                   ? res.error || 'Cuota diaria de Firestore alcanzada · respaldo local activo'
@@ -861,17 +1009,26 @@ export default function App() {
             }
           } catch (err) {
             if (!active) return;
+            baseContentKeyRef.current = localPersistedKey || null;
+            if (persisted.data?.syncConflict) {
+              setPendingSyncConflict(persisted.data.syncConflict);
+            }
             setCloudSyncStatus(formatCloudErrorForUi(err));
           } finally {
             if (active) setCloudHydrated(true);
           }
-        } else if (
-          !hasUidLocalCiclo &&
-          typeof window !== 'undefined' &&
-          new URLSearchParams(window.location.search).get('autostart') === '1'
-        ) {
-          const y = new Date().getFullYear();
-          setCicloConfig({ anioBase: y });
+        } else {
+          baseContentKeyRef.current = localPersistedKey || null;
+          if (persisted.data?.syncConflict) {
+            setPendingSyncConflict(persisted.data.syncConflict);
+          } else if (
+            !hasUidLocalCiclo &&
+            typeof window !== 'undefined' &&
+            new URLSearchParams(window.location.search).get('autostart') === '1'
+          ) {
+            const y = new Date().getFullYear();
+            setCicloConfig({ anioBase: y });
+          }
         }
       } finally {
         if (active) setHydrated(true);
@@ -914,6 +1071,7 @@ export default function App() {
       finanzas,
       ingresos,
       notificationsConfig,
+      weeklyCalendarSync,
     };
   }, [
     cicloConfig,
@@ -943,6 +1101,7 @@ export default function App() {
     finanzas,
     ingresos,
     notificationsConfig,
+    weeklyCalendarSync,
   ]);
 
   const handleOpenAuthGate = useCallback(() => {
@@ -963,7 +1122,69 @@ export default function App() {
   const lastLocalSavedKeyRef = useRef<string>('');
   const initialLocalBaselineSetRef = useRef<boolean>(false);
 
-  // Estado y referencias para el guardado al cerrar la página (sin guardado automático en segundo plano)
+  // Identificación de dispositivo, pestaña y estado de auto-guardado programado (8:00 a.m., 6:00 p.m., 11:59 p.m.)
+  const deviceIdRef = useRef<string>(getOrCreateDeviceId());
+  const tabIdRef = useRef<string>(
+    `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
+  );
+  const [deviceLabel, setDeviceLabel] = useState<string>(() => getDeviceLabel());
+  const deviceLabelRef = useRef<string>(deviceLabel);
+  const baseContentKeyRef = useRef<string | null>(null);
+  const [pendingSyncConflict, setPendingSyncConflict] = useState<SyncConflictRecord | null>(null);
+  const pendingSyncConflictRef = useRef<SyncConflictRecord | null>(null);
+  const [resolvingSyncConflict, setResolvingSyncConflict] = useState(false);
+  const [lastScheduledAutosave, setLastScheduledAutosave] = useState<{
+    slotKey: string;
+    savedAt: string;
+    slotLabel: string;
+  } | null>(() => loadLastScheduledAutosaveInfo(null));
+  const executedAutosaveSlotsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    deviceLabelRef.current = deviceLabel;
+  }, [deviceLabel]);
+
+  useEffect(() => {
+    pendingSyncConflictRef.current = pendingSyncConflict;
+  }, [pendingSyncConflict]);
+
+  useEffect(() => {
+    setLastScheduledAutosave(loadLastScheduledAutosaveInfo(cloudUser?.uid || null));
+  }, [cloudUser?.uid]);
+
+  const handleSaveDeviceLabel = useCallback(
+    (raw: string) => {
+      const clean = saveDeviceLabel(raw);
+      setDeviceLabel(clean);
+      showToast(`Dispositivo identificado como "${clean}"`);
+    },
+    [showToast]
+  );
+
+  const stampSnapshotSyncMeta = useCallback(
+    (
+      snap: SopSnapshot,
+      trigger: SnapshotSyncMeta['trigger'],
+      slotLabel: string | null,
+      contentKey?: string
+    ): SopSnapshot => {
+      const resolvedKey = contentKey || computeSnapshotContentKey(snap);
+      return {
+        ...snap,
+        syncMeta: {
+          deviceId: deviceIdRef.current,
+          deviceLabel: deviceLabelRef.current,
+          savedAt: new Date().toISOString(),
+          contentKey: resolvedKey,
+          trigger,
+          slotLabel,
+        },
+      };
+    },
+    []
+  );
+
+  // Estado y referencias para el guardado al cerrar la página
   const [exitSaveState, setExitSaveState] = useState<ExitSaveState>(INITIAL_EXIT_SAVE_STATE);
   const exitSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const exitSaveIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -1020,13 +1241,15 @@ export default function App() {
   useEffect(() => {
     initialLocalBaselineSetRef.current = false;
     lastLocalSavedKeyRef.current = '';
+    baseContentKeyRef.current = null;
     allowImmediateUnloadRef.current = false;
     setHasUnsavedChanges(false);
+    setPendingSyncConflict(null);
     clearExitSaveTimers();
     setExitSaveState(INITIAL_EXIT_SAVE_STATE);
   }, [cloudUser?.uid, guestMode, clearExitSaveTimers]);
 
-  // Detecta cambios pendientes SIN ejecutar guardados automáticos en segundo plano
+  // Detecta cambios pendientes (sin auto-guardado continuo en segundo plano; solo horarios fijos 8:00 a.m., 6:00 p.m., 11:59 p.m. y al cerrar)
   useEffect(() => {
     if (!hydrated || !cicloConfig || (!cloudUser && isFirebaseConfigured() && !guestMode)) return;
     if (cloudUser && !cloudHydrated) return;
@@ -1036,6 +1259,9 @@ export default function App() {
 
     if (!initialLocalBaselineSetRef.current) {
       lastLocalSavedKeyRef.current = contentKey;
+      if (!baseContentKeyRef.current) {
+        baseContentKeyRef.current = contentKey;
+      }
       initialLocalBaselineSetRef.current = true;
       setHasUnsavedChanges(false);
       return;
@@ -1053,13 +1279,271 @@ export default function App() {
     driveBridgeCfg.webhookUrl.trim().startsWith('https://script.google.com/macros/') &&
     driveBridgeCfg.token.trim().length >= 12;
 
+  // Resolución explícita de conflicto cuando dos dispositivos o pestañas sobrepusieron datos
+  const handleResolveSyncConflict = useCallback(
+    async (choice: 'existing' | 'incoming') => {
+      const conflict = pendingSyncConflictRef.current;
+      if (!conflict || resolvingSyncConflict) return;
+      setResolvingSyncConflict(true);
+      try {
+        const rawChosen =
+          choice === 'existing'
+            ? conflict.existingVersion.snapshot
+            : conflict.incomingVersion.snapshot;
+        const cleanChosen = stripNestedConflictFromSnapshot(rawChosen);
+        const chosenKey = computeSnapshotContentKey(cleanChosen);
+        const resolvedSnapshot: SopSnapshot = {
+          ...stampSnapshotSyncMeta(
+            cleanChosen,
+            'conflict_resolution',
+            `Resolución (${choice === 'existing' ? 'Versión A' : 'Versión B'})`,
+            chosenKey
+          ),
+          syncConflict: null,
+        };
+
+        aplicarSnapshot(resolvedSnapshot);
+        const uidScope = cloudUserRef.current?.uid || null;
+        await savePersistedSnapshot(resolvedSnapshot, uidScope);
+
+        if (cloudUserRef.current) {
+          const cloudRes = await saveSnapshotToFirestore(
+            cloudUserRef.current,
+            resolvedSnapshot,
+            { force: true }
+          );
+          if (cloudRes.ok) {
+            setCloudSyncStatus('Conflicto resuelto · sincronizado en la nube');
+          } else {
+            setCloudSyncStatus(cloudRes.error || 'Conflicto resuelto en local');
+          }
+        }
+
+        baseContentKeyRef.current = chosenKey;
+        lastLocalSavedKeyRef.current = chosenKey;
+        initialLocalBaselineSetRef.current = true;
+        setHasUnsavedChanges(false);
+        setPendingSyncConflict(null);
+
+        broadcastAutosaveMessage({
+          type: 'CONFLICT_RESOLVED',
+          conflictId: conflict.id,
+          chosenContentKey: chosenKey,
+          senderTabId: tabIdRef.current,
+          sentAt: new Date().toISOString(),
+        });
+
+        showToast(
+          `${choice === 'existing' ? 'Versión A' : 'Versión B'} conservada y sincronizada`
+        );
+      } finally {
+        setResolvingSyncConflict(false);
+      }
+    },
+    [aplicarSnapshot, resolvingSyncConflict, showToast, stampSnapshotSyncMeta]
+  );
+
+  // Auto-guardado programado multi-pestaña (8:00 a.m., 6:00 p.m., 11:59 p.m.) con detección de sobreposición
+  const runScheduledAutosaveForSlot = useCallback(
+    async (slotKey: string, slotLabel: string) => {
+      if (!cicloConfigRef.current || pendingSyncConflictRef.current) return;
+      if (executedAutosaveSlotsRef.current.has(slotKey)) return;
+      executedAutosaveSlotsRef.current.add(slotKey);
+
+      const uidScope = cloudUserIdRef.current;
+      const rawSnap = buildSnapshotRef.current();
+      const contentKey = computeSnapshotContentKey(rawSnap);
+      const stampedSnap = stampSnapshotSyncMeta(rawSnap, 'scheduled', slotLabel, contentKey);
+
+      try {
+        // 1. Verificar sobreposición contra otra pestaña abierta que ya guardó en IndexedDB
+        const existingLocal = await loadPersistedSnapshot(uidScope);
+        if (existingLocal.data?.syncConflict) {
+          setPendingSyncConflict(existingLocal.data.syncConflict);
+          return;
+        }
+        if (existingLocal.data?.cicloConfig) {
+          const existingLocalKey = computeSnapshotContentKey(existingLocal.data as SopSnapshot);
+          const localOverlap = detectSnapshotOverlapConflict({
+            baseContentKey: baseContentKeyRef.current,
+            existingContentKey: existingLocalKey,
+            incomingContentKey: contentKey,
+          });
+          if (localOverlap) {
+            const conflict = buildSyncConflictRecord({
+              slotLabel,
+              existingSnapshot: existingLocal.data as SopSnapshot,
+              existingContentKey: existingLocalKey,
+              existingMeta: existingLocal.data.syncMeta || null,
+              incomingSnapshot: stampedSnap,
+              incomingContentKey: contentKey,
+              incomingMeta: stampedSnap.syncMeta || null,
+            });
+            const localConflictSnap: SopSnapshot = {
+              ...(existingLocal.data as SopSnapshot),
+              syncConflict: conflict,
+            };
+            await savePersistedSnapshot(localConflictSnap, uidScope);
+            if (cloudUserRef.current) {
+              await saveSnapshotToFirestore(cloudUserRef.current, localConflictSnap, {
+                force: true,
+              });
+            }
+            setPendingSyncConflict(conflict);
+            broadcastAutosaveMessage({
+              type: 'CONFLICT_DETECTED',
+              conflictId: conflict.id,
+              senderTabId: tabIdRef.current,
+              sentAt: new Date().toISOString(),
+            });
+            showSaveNotice(`Sobreposición detectada (${slotLabel}): elige qué conservar`, 'warn');
+            return;
+          }
+        }
+
+        // 2. Guardar en almacenamiento local de esta pestaña
+        const [localRes] = await Promise.all([
+          savePersistedSnapshot(stampedSnap, uidScope),
+          savePersistedUiState(uiStateRef.current, uidScope),
+        ]);
+        if (!localRes.ok) {
+          setStorageError(localRes.error || 'Error en auto-guardado local');
+          return;
+        }
+        setStorageError(null);
+
+        // 3. Si hay cuenta en la nube, guardar verificando sobreposición entre dispositivos
+        const activeCloudUser = cloudUserRef.current;
+        if (activeCloudUser) {
+          const cloudRes = await saveSnapshotToFirestore(activeCloudUser, stampedSnap, {
+            force: false,
+            checkOverlap: {
+              baseContentKey: baseContentKeyRef.current,
+              slotLabel,
+              deviceId: deviceIdRef.current,
+              deviceLabel: deviceLabelRef.current,
+            },
+          });
+          if (cloudRes.quotaEstimate) {
+            setWriteQuota(cloudRes.quotaEstimate);
+          }
+          if (cloudRes.conflict) {
+            const conflictCarry: SopSnapshot = {
+              ...stampedSnap,
+              syncConflict: cloudRes.conflict,
+            };
+            await savePersistedSnapshot(conflictCarry, uidScope);
+            setPendingSyncConflict(cloudRes.conflict);
+            setCloudSyncStatus('Datos sobrepuestos detectados · decisión pendiente');
+            broadcastAutosaveMessage({
+              type: 'CONFLICT_DETECTED',
+              conflictId: cloudRes.conflict.id,
+              senderTabId: tabIdRef.current,
+              sentAt: new Date().toISOString(),
+            });
+            showSaveNotice(`Sobreposición detectada (${slotLabel}): decide qué conservar`, 'warn');
+            return;
+          }
+          if (cloudRes.ok) {
+            setCloudSyncStatus('Sincronizado en la nube');
+          }
+        }
+
+        baseContentKeyRef.current = contentKey;
+        lastLocalSavedKeyRef.current = contentKey;
+        initialLocalBaselineSetRef.current = true;
+        setHasUnsavedChanges(false);
+
+        const info = { slotKey, savedAt: new Date().toISOString(), slotLabel };
+        saveLastScheduledAutosaveInfo(uidScope, info);
+        setLastScheduledAutosave(info);
+        triggerJustSaved();
+        showSaveNotice(
+          activeCloudUser ? `${slotLabel} guardado en la nube` : `${slotLabel} guardado en local`,
+          activeCloudUser ? 'cloud' : 'local'
+        );
+      } catch {
+        // Mantiene datos intactos en memoria si falla un auto-guardado programado
+      }
+    },
+    [showSaveNotice, stampSnapshotSyncMeta, triggerJustSaved]
+  );
+
+  const runScheduledAutosaveForSlotRef = useRef(runScheduledAutosaveForSlot);
+  useEffect(() => {
+    runScheduledAutosaveForSlotRef.current = runScheduledAutosaveForSlot;
+  }, [runScheduledAutosaveForSlot]);
+
+  // Reloj de auto-guardado (8:00 a.m., 6:00 p.m., 11:59 p.m.) + coordinación entre todas las pestañas abiertas
+  useEffect(() => {
+    if (!hydrated || !cicloConfig || (!cloudUser && isFirebaseConfigured() && !guestMode)) return;
+    if (cloudUser && !cloudHydrated) return;
+
+    const checkScheduleNow = () => {
+      const due = evaluateScheduledAutosaveSlot({
+        now: new Date(),
+        executedSlotKeys: executedAutosaveSlotsRef.current,
+      });
+      if (!due) return;
+      const slotLabel = `Auto-guardado ${due.slot.label}`;
+      broadcastAutosaveMessage({
+        type: 'TRIGGER_SCHEDULED_SAVE',
+        slotKey: due.slotKey,
+        slotLabel,
+        senderTabId: tabIdRef.current,
+        sentAt: new Date().toISOString(),
+      });
+      void runScheduledAutosaveForSlotRef.current(due.slotKey, slotLabel);
+    };
+
+    const unsubscribeBroadcast = subscribeToAutosaveBroadcast(tabIdRef.current, (msg) => {
+      if (msg.type === 'TRIGGER_SCHEDULED_SAVE') {
+        void runScheduledAutosaveForSlotRef.current(msg.slotKey, msg.slotLabel);
+      } else if (msg.type === 'CONFLICT_DETECTED') {
+        void loadPersistedSnapshot(cloudUserIdRef.current).then((res) => {
+          if (res.data?.syncConflict) {
+            setPendingSyncConflict(res.data.syncConflict);
+          }
+        });
+      } else if (msg.type === 'CONFLICT_RESOLVED') {
+        setPendingSyncConflict(null);
+        void loadPersistedSnapshot(cloudUserIdRef.current).then((res) => {
+          if (res.data?.cicloConfig) {
+            aplicarSnapshot(res.data);
+            const k = computeSnapshotContentKey(res.data as SopSnapshot);
+            baseContentKeyRef.current = k;
+            lastLocalSavedKeyRef.current = k;
+            initialLocalBaselineSetRef.current = true;
+            setHasUnsavedChanges(false);
+          }
+        });
+      }
+    });
+
+    checkScheduleNow();
+    const timer = setInterval(checkScheduleNow, 15_000);
+    const onVisibilityOrFocus = () => {
+      if (!document.hidden) checkScheduleNow();
+    };
+    document.addEventListener('visibilitychange', onVisibilityOrFocus);
+    window.addEventListener('focus', onVisibilityOrFocus);
+
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityOrFocus);
+      window.removeEventListener('focus', onVisibilityOrFocus);
+      unsubscribeBroadcast();
+    };
+  }, [hydrated, cloudHydrated, cicloConfig, cloudUser, guestMode, aplicarSnapshot]);
+
   // Guardado manual inmediato (botón Guardar + Ctrl/Cmd+S)
   const handleManualSave = useCallback(async () => {
     if (!cicloConfig || isSavingNow) return;
     setIsSavingNow(true);
     try {
-      const snap = buildSnapshot();
-      const contentKey = computeSnapshotContentKey(snap);
+      const rawSnap = buildSnapshot();
+      const contentKey = computeSnapshotContentKey(rawSnap);
+      const snap = stampSnapshotSyncMeta(rawSnap, 'manual', 'Guardado manual', contentKey);
       const uidScope = cloudUser?.uid || null;
       const [localRes] = await Promise.all([
         savePersistedSnapshot(snap, uidScope),
@@ -1089,10 +1573,24 @@ export default function App() {
       if (cloudUser) {
         setCloudSyncStatus('Guardando…');
         try {
-          const cloudRes = await saveSnapshotToFirestore(cloudUser, snap, { force: true });
+          const cloudRes = await saveSnapshotToFirestore(cloudUser, snap, {
+            force: true,
+            checkOverlap: {
+              baseContentKey: baseContentKeyRef.current,
+              slotLabel: 'Guardado manual',
+              deviceId: deviceIdRef.current,
+              deviceLabel: deviceLabelRef.current,
+            },
+          });
           const nextEstimate = cloudRes.quotaEstimate || getFirestoreWriteQuotaEstimate();
           setWriteQuota(nextEstimate);
-          if (cloudRes.ok) {
+          if (cloudRes.conflict) {
+            await savePersistedSnapshot({ ...snap, syncConflict: cloudRes.conflict }, uidScope);
+            setPendingSyncConflict(cloudRes.conflict);
+            setCloudSyncStatus('Datos sobrepuestos detectados · elige qué conservar');
+            showSaveNotice('Conflicto entre dispositivos detectado', 'warn');
+          } else if (cloudRes.ok) {
+            baseContentKeyRef.current = contentKey;
             setCloudSyncStatus(
               cloudRes.trimmedDrawings
                 ? 'Sincronizado (dibujos pesados solo en local)'
@@ -1120,6 +1618,7 @@ export default function App() {
           showSaveNotice('Guardado en local · sin respuesta de la nube', 'warn');
         }
       } else {
+        baseContentKeyRef.current = contentKey;
         triggerJustSaved();
         showSaveNotice('Cambios guardados en este navegador', 'local');
       }
@@ -1134,6 +1633,7 @@ export default function App() {
     isDriveBridgeReady,
     isSavingNow,
     showSaveNotice,
+    stampSnapshotSyncMeta,
     triggerJustSaved,
     uiState,
   ]);
@@ -1197,8 +1697,9 @@ export default function App() {
       let failureDetail: string | null = null;
 
       try {
-        const snap = buildSnapshot();
-        const contentKey = computeSnapshotContentKey(snap);
+        const rawSnap = buildSnapshot();
+        const contentKey = computeSnapshotContentKey(rawSnap);
+        const snap = stampSnapshotSyncMeta(rawSnap, 'exit', 'Guardado al cerrar', contentKey);
         const uidScope = cloudUser?.uid || null;
 
         const [localRes] = await Promise.all([
@@ -1240,10 +1741,24 @@ export default function App() {
           } else {
             setCloudSyncStatus('Guardando antes de cerrar…');
             try {
-              const cloudRes = await saveSnapshotToFirestore(cloudUser, snap, { force: true });
+              const cloudRes = await saveSnapshotToFirestore(cloudUser, snap, {
+                force: true,
+                checkOverlap: {
+                  baseContentKey: baseContentKeyRef.current,
+                  slotLabel: 'Guardado al cerrar',
+                  deviceId: deviceIdRef.current,
+                  deviceLabel: deviceLabelRef.current,
+                },
+              });
               const nextEstimate = cloudRes.quotaEstimate || getFirestoreWriteQuotaEstimate();
               setWriteQuota(nextEstimate);
-              if (cloudRes.ok) {
+              if (cloudRes.conflict) {
+                await savePersistedSnapshot({ ...snap, syncConflict: cloudRes.conflict }, uidScope);
+                setPendingSyncConflict(cloudRes.conflict);
+                setCloudSyncStatus('Sobreposición guardada para decidir en el próximo dispositivo');
+                setExitSaveState((prev) => ({ ...prev, cloudStatus: 'done' }));
+              } else if (cloudRes.ok) {
+                baseContentKeyRef.current = contentKey;
                 setCloudSyncStatus(
                   cloudRes.trimmedDrawings
                     ? 'Sincronizado (dibujos pesados solo en local)'
@@ -1328,6 +1843,7 @@ export default function App() {
       cloudUser,
       driveBridgeCfg,
       isDriveBridgeReady,
+      stampSnapshotSyncMeta,
       triggerJustSaved,
       uiState,
     ]
@@ -1493,7 +2009,9 @@ export default function App() {
 
   useEffect(() => {
     const refreshToday = () => {
-      const isoNow = formatIsoDate(new Date());
+      const now = new Date();
+      setWeeklySyncClockMs(now.getTime());
+      const isoNow = formatIsoDate(now);
       setRealTodayIso((prev) => {
         if (prev === isoNow) return prev;
         if (uiState.autoSyncHoy) {
@@ -1519,6 +2037,221 @@ export default function App() {
       window.removeEventListener('pageshow', alVolver);
     };
   }, [uiState.autoSyncHoy, sincronizarConHoy]);
+
+  // =========================================================================
+  // MOTOR DE SUBIDA AUTOMÁTICA SEMANAL A GOOGLE CALENDAR (CON CONFIRMACIÓN)
+  // =========================================================================
+  const weeklyCalendarSyncDue = useMemo(
+    () =>
+      computeWeeklySyncDueState({
+        config: weeklyCalendarSync,
+        now: new Date(weeklySyncClockMs),
+        schedulesByDate,
+      }),
+    [weeklyCalendarSync, weeklySyncClockMs, schedulesByDate]
+  );
+
+  const runPrepareWeeklyCalendarBatch = useCallback(
+    async (openConfirmAfter: boolean) => {
+      if (!gcalAccessToken || weeklySyncPreparing) return;
+      setWeeklySyncPreparing(true);
+      setWeeklySyncError(null);
+      try {
+        const batch = await prepareWeeklyCalendarSyncBatch({
+          accessToken: gcalAccessToken,
+          config: weeklyCalendarSync,
+          schedulesByDate,
+          now: new Date(),
+        });
+        setWeeklySyncPreparedBatch(batch);
+
+        if (batch.plan.items.length === 0) {
+          const nowIso = new Date().toISOString();
+          const updatedCfg: WeeklyCalendarSyncConfig = {
+            ...weeklyCalendarSync,
+            calendarId: batch.calendar.id,
+            calendarSummary: batch.calendar.summary,
+            lastUploadedWeekKey: batch.dueState.currentRunWeekKey,
+            lastUploadedAt: nowIso,
+            lastUploadedCount: 0,
+            lastUploadedCalendar: batch.calendar.summary,
+            lastError: null,
+            dismissedWeekKey: null,
+            updatedAt: nowIso,
+          };
+          setWeeklyCalendarSync(updatedCfg);
+          saveWeeklyCalendarSyncConfig(cloudUser?.uid || null, updatedCfg);
+          setWeeklySyncConfirmOpen(false);
+          showToast(`Google Calendar ("${batch.calendar.summary}") ya está al día esta semana`);
+          return;
+        }
+
+        if (openConfirmAfter) {
+          setWeeklySyncConfirmOpen(true);
+        }
+      } catch (err) {
+        if (err instanceof GoogleCalendarApiError && err.isAuthError) {
+          clearGoogleCalendarAccessToken();
+        }
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'No se pudo preparar la subida semanal a Google Calendar.';
+        setWeeklySyncError(msg);
+      } finally {
+        setWeeklySyncPreparing(false);
+      }
+    },
+    [gcalAccessToken, weeklySyncPreparing, weeklyCalendarSync, schedulesByDate, cloudUser?.uid, showToast]
+  );
+
+  useEffect(() => {
+    if (!hydrated || !cicloConfig) return;
+    if (!weeklyCalendarSyncDue.isDue) {
+      setWeeklySyncPreparedBatch(null);
+      setWeeklySyncConfirmOpen(false);
+      return;
+    }
+    if (!gcalAccessToken) return;
+
+    const prepKey = [
+      weeklyCalendarSyncDue.currentRunWeekKey,
+      weeklyCalendarSyncDue.targetWeekKey,
+      weeklyCalendarSync.scope,
+      weeklyCalendarSync.durationMinutes,
+      weeklyCalendarSync.calendarId,
+      weeklyCalendarSyncDue.eligibleHoursCount,
+    ].join('|');
+
+    if (weeklySyncPreparedKeyRef.current === prepKey) return;
+    weeklySyncPreparedKeyRef.current = prepKey;
+
+    const shouldAutoOpen = weeklySyncAutoOpenAfterConnectRef.current;
+    weeklySyncAutoOpenAfterConnectRef.current = false;
+    void runPrepareWeeklyCalendarBatch(shouldAutoOpen);
+  }, [
+    hydrated,
+    cicloConfig,
+    weeklyCalendarSyncDue.isDue,
+    weeklyCalendarSyncDue.currentRunWeekKey,
+    weeklyCalendarSyncDue.targetWeekKey,
+    weeklyCalendarSyncDue.eligibleHoursCount,
+    weeklyCalendarSync.scope,
+    weeklyCalendarSync.durationMinutes,
+    weeklyCalendarSync.calendarId,
+    gcalAccessToken,
+    runPrepareWeeklyCalendarBatch,
+  ]);
+
+  const handleConnectAndReviewWeeklySync = useCallback(() => {
+    weeklySyncAutoOpenAfterConnectRef.current = true;
+    handleConnectGoogleCalendar();
+  }, [handleConnectGoogleCalendar]);
+
+  const handleOpenWeeklySyncReview = useCallback(() => {
+    if (weeklySyncPreparedBatch) {
+      setWeeklySyncConfirmOpen(true);
+      return;
+    }
+    void runPrepareWeeklyCalendarBatch(true);
+  }, [weeklySyncPreparedBatch, runPrepareWeeklyCalendarBatch]);
+
+  const handleConfirmWeeklyCalendarUpload = useCallback(async () => {
+    if (!weeklySyncPreparedBatch || weeklySyncExecuting) return;
+    if (!gcalAccessToken) {
+      setWeeklySyncConfirmOpen(false);
+      setWeeklySyncError('Tu sesión de Google Calendar expiró. Conéctate de nuevo para subir.');
+      return;
+    }
+
+    if (weeklySyncPreparedBatch.plan.items.length === 0) {
+      const nowIso = new Date().toISOString();
+      const updatedCfg: WeeklyCalendarSyncConfig = {
+        ...weeklyCalendarSync,
+        calendarId: weeklySyncPreparedBatch.calendar.id,
+        calendarSummary: weeklySyncPreparedBatch.calendar.summary,
+        lastUploadedWeekKey: weeklySyncPreparedBatch.dueState.currentRunWeekKey,
+        lastUploadedAt: nowIso,
+        lastUploadedCount: 0,
+        lastUploadedCalendar: weeklySyncPreparedBatch.calendar.summary,
+        lastError: null,
+        dismissedWeekKey: null,
+        updatedAt: nowIso,
+      };
+      setWeeklyCalendarSync(updatedCfg);
+      saveWeeklyCalendarSyncConfig(cloudUser?.uid || null, updatedCfg);
+      setWeeklySyncConfirmOpen(false);
+      setWeeklySyncPreparedBatch(null);
+      showToast('Semana marcada al día en Google Calendar');
+      return;
+    }
+
+    setWeeklySyncExecuting(true);
+    setWeeklySyncError(null);
+    try {
+      const res = await executeWeeklyCalendarSyncBatch({
+        accessToken: gcalAccessToken,
+        calendar: weeklySyncPreparedBatch.calendar,
+        plan: weeklySyncPreparedBatch.plan,
+        schedulesByDate,
+      });
+      setSchedulesByDate(res.nextSchedules);
+      const updatedCfg: WeeklyCalendarSyncConfig = {
+        ...weeklyCalendarSync,
+        calendarId: res.calendarId,
+        calendarSummary: res.calendarName,
+        lastUploadedWeekKey: weeklySyncPreparedBatch.dueState.currentRunWeekKey,
+        lastUploadedAt: res.uploadedAtIso,
+        lastUploadedCount: res.createdCount + res.updatedCount,
+        lastUploadedCalendar: res.calendarName,
+        lastError: null,
+        dismissedWeekKey: null,
+        updatedAt: res.uploadedAtIso,
+      };
+      setWeeklyCalendarSync(updatedCfg);
+      saveWeeklyCalendarSyncConfig(cloudUser?.uid || null, updatedCfg);
+      setWeeklySyncConfirmOpen(false);
+      setWeeklySyncPreparedBatch(null);
+      trackAnalyticsEvent('google_calendar_subida_semanal', {
+        creados: res.createdCount,
+        actualizados: res.updatedCount,
+      });
+      showToast(
+        `Subida semanal completada en "${res.calendarName}": ${res.createdCount} creados, ${res.updatedCount} actualizados`
+      );
+    } catch (err) {
+      if (err instanceof GoogleCalendarApiError && err.isAuthError) {
+        clearGoogleCalendarAccessToken();
+      }
+      const msg =
+        err instanceof Error ? err.message : 'Error al subir la semana a Google Calendar.';
+      setWeeklySyncError(msg);
+      setWeeklySyncConfirmOpen(false);
+      showToast(msg);
+    } finally {
+      setWeeklySyncExecuting(false);
+    }
+  }, [
+    weeklySyncPreparedBatch,
+    weeklySyncExecuting,
+    gcalAccessToken,
+    weeklyCalendarSync,
+    schedulesByDate,
+    cloudUser?.uid,
+    showToast,
+  ]);
+
+  const handlePostponeWeeklySync = useCallback(() => {
+    const updatedCfg: WeeklyCalendarSyncConfig = {
+      ...weeklyCalendarSync,
+      dismissedWeekKey: weeklyCalendarSyncDue.currentRunWeekKey,
+      updatedAt: new Date().toISOString(),
+    };
+    setWeeklyCalendarSync(updatedCfg);
+    saveWeeklyCalendarSyncConfig(cloudUser?.uid || null, updatedCfg);
+    setWeeklySyncConfirmOpen(false);
+    showToast('Subida semanal pospuesta hasta la próxima semana');
+  }, [weeklyCalendarSync, weeklyCalendarSyncDue.currentRunWeekKey, cloudUser?.uid, showToast]);
 
   // Métricas y analítica
   const metricasCumplimientoSem = useMemo(
@@ -2785,9 +3518,12 @@ export default function App() {
         logroDiaActivoOk={Boolean(clusterDiaActivo.logroConseguido)}
         onOpenSynthesis={() => setSynthesisTargetIso(fechaDiaActivo.isoDate)}
         gcalConnected={Boolean(gcalAccessToken)}
+        gcalWeeklyEnabled={weeklyCalendarSync.enabled}
+        gcalWeeklyDue={weeklyCalendarSyncDue.isDue}
         onOpenGoogleCalendar={() => {
           setGcalPrefillSlot(null);
           setGcalConnectError(null);
+          setGcalInitialTab(weeklyCalendarSyncDue.isDue ? 'weekly' : 'sync');
           setShowGoogleCalendarModal(true);
         }}
         onOpenSopTemplate={() => {
@@ -2985,6 +3721,111 @@ export default function App() {
         onUpdateHour={(patch) =>
           setCeldaEnFecha(fechaDiaActivo.isoDate, uiState.selectedHora, { ...curCell, ...patch })
         }
+        catalogoRecordatorios={getReminderCatalog(diarioMatrix.catalogoRecordatorios)}
+        onApplyWeeklyReminder={(catRec) => {
+          const res = applyBlockAsWeeklyReminder({
+            schedulesByDate,
+            fechasSemana: fechasSemanaActiva,
+            sourceDia: uiState.selectedDia,
+            hora: uiState.selectedHora,
+            cell: curCell,
+            categoriaRecordatorio: catRec,
+          });
+          setSchedulesByDate(res.nextSchedules);
+          const rule = buildWeeklyReminderNotificationRule({
+            hora: uiState.selectedHora,
+            cell: curCell,
+            categoriaRecordatorio: catRec,
+          });
+          setNotificationsConfig((prev) => ({
+            ...prev,
+            rules: [...prev.rules.filter((r) => r.id !== rule.id), rule],
+          }));
+          const hhLbl = String(uiState.selectedHora).padStart(2, '0');
+          showToast(
+            `Recordatorio aplicado a los ${res.appliedDays} días de la semana (${hhLbl}:00${catRec ? ` · ${catRec}` : ''})`
+          );
+        }}
+        onApplyPending={(catRec) => {
+          const nextCell = applyBlockAsPending(curCell, catRec);
+          setCeldaEnFecha(fechaDiaActivo.isoDate, uiState.selectedHora, nextCell);
+          showToast(`Bloque marcado como Pendiente${catRec ? ` · ${catRec}` : ''}`);
+        }}
+        onApplyTask={(catRec) => {
+          const { nextCell, createdTask } = applyBlockAsTask({
+            cell: curCell,
+            categoriaRecordatorio: catRec,
+            isoDate: fechaDiaActivo.isoDate,
+            hora: uiState.selectedHora,
+            existingTasks: tasks,
+          });
+          setCeldaEnFecha(fechaDiaActivo.isoDate, uiState.selectedHora, nextCell);
+          if (createdTask) {
+            setTasks((prev) => [...prev, createdTask]);
+            trackAnalyticsEvent('tarea_creada', {
+              prioridad: createdTask.prioridad,
+              categoria: createdTask.categoria,
+            });
+            showToast('Bloque marcado como Tarea y añadido a Bot Matrix → Tareas');
+          } else {
+            showToast(`Bloque marcado como Tarea${catRec ? ` · ${catRec}` : ''}`);
+          }
+        }}
+        onClearBlockNote={(alsoClearWeek) => {
+          if (alsoClearWeek) {
+            setSchedulesByDate((prev) =>
+              clearWeeklyReminderFromWeek({
+                schedulesByDate: prev,
+                fechasSemana: fechasSemanaActiva,
+                hora: uiState.selectedHora,
+              })
+            );
+            const ruleId = `rem_week_h_${uiState.selectedHora}`;
+            setNotificationsConfig((prev) => ({
+              ...prev,
+              rules: prev.rules.filter((r) => r.id !== ruleId),
+            }));
+            showToast('Recordatorio semanal retirado de esta semana');
+          } else {
+            setCeldaEnFecha(fechaDiaActivo.isoDate, uiState.selectedHora, {
+              ...curCell,
+              tipoNota: null,
+              recordatorioSemanal: false,
+              categoriaRecordatorio: '',
+            });
+            showToast('Clasificación del bloque retirada');
+          }
+        }}
+        onChangeReminderCategory={(catRec) => {
+          if (curCell.tipoNota === 'recordatorio' && curCell.recordatorioSemanal) {
+            const res = applyBlockAsWeeklyReminder({
+              schedulesByDate,
+              fechasSemana: fechasSemanaActiva,
+              sourceDia: uiState.selectedDia,
+              hora: uiState.selectedHora,
+              cell: curCell,
+              categoriaRecordatorio: catRec,
+            });
+            setSchedulesByDate(res.nextSchedules);
+            const rule = buildWeeklyReminderNotificationRule({
+              hora: uiState.selectedHora,
+              cell: curCell,
+              categoriaRecordatorio: catRec,
+            });
+            setNotificationsConfig((prev) => ({
+              ...prev,
+              rules: [...prev.rules.filter((r) => r.id !== rule.id), rule],
+            }));
+          } else {
+            setCeldaEnFecha(fechaDiaActivo.isoDate, uiState.selectedHora, {
+              ...curCell,
+              categoriaRecordatorio: catRec,
+            });
+          }
+        }}
+        onOpenReminderCatalog={() =>
+          updateUi({ mainTab: 'botmatrix', botMatrixTab: 'diarioCfg' })
+        }
         onOpenCalendarForHour={(slot) => {
           setGcalPrefillSlot(slot);
           setGcalConnectError(null);
@@ -3170,6 +4011,19 @@ export default function App() {
             setDiarioMatrix((prev) => ({
               ...prev,
               catalogoProyectos: prev.catalogoProyectos.filter((x) => x !== name),
+            }))
+          }
+          catalogoRecordatorios={getReminderCatalog(diarioMatrix.catalogoRecordatorios)}
+          onAddRecordatorioCatalogo={(name) =>
+            setDiarioMatrix((prev) => ({
+              ...prev,
+              catalogoRecordatorios: addReminderCategory(prev.catalogoRecordatorios, name),
+            }))
+          }
+          onRemoveRecordatorioCatalogo={(name) =>
+            setDiarioMatrix((prev) => ({
+              ...prev,
+              catalogoRecordatorios: removeReminderCategory(prev.catalogoRecordatorios, name),
             }))
           }
           clusterTargetIso={clusterTargetIso}
@@ -3606,10 +4460,18 @@ export default function App() {
               }
               aplicarSnapshot(validated.data);
               void savePersistedSnapshot(validated.data as SopSnapshot, cloudUser.uid);
-              lastLocalSavedKeyRef.current = computeSnapshotContentKey(validated.data as SopSnapshot);
+              const pulledKey = computeSnapshotContentKey(validated.data as SopSnapshot);
+              baseContentKeyRef.current = pulledKey;
+              lastLocalSavedKeyRef.current = pulledKey;
               initialLocalBaselineSetRef.current = true;
               setHasUnsavedChanges(false);
-              showToast('Datos restaurados desde tu perfil en la nube');
+              if (validated.data.syncConflict) {
+                setPendingSyncConflict(validated.data.syncConflict);
+                showToast('La nube tiene un conflicto pendiente · elige qué versión conservar');
+              } else {
+                setPendingSyncConflict(null);
+                showToast('Datos restaurados desde tu perfil en la nube');
+              }
             } catch (err) {
               showToast(formatCloudErrorForUi(err));
             }
@@ -3618,6 +4480,10 @@ export default function App() {
           onExportXLSX={exportarXLSX}
           onImportJSON={importarJSON}
           onRequestCloseCycle={() => setShowCierre(true)}
+          deviceLabel={deviceLabel}
+          onSaveDeviceLabel={handleSaveDeviceLabel}
+          lastScheduledAutosave={lastScheduledAutosave}
+          pendingSyncConflict={pendingSyncConflict}
           showToast={showToast}
         />
       );
@@ -4026,6 +4892,30 @@ export default function App() {
             {uiState.mainTab === 'agenda' ? (
               <div className="flex flex-col gap-4 animate-fade-in">
                 {renderAgendaToolbar(false, uiState.navSubView === 'semana')}
+                <WeeklyCalendarSyncPrompt
+                  mode="banner"
+                  config={weeklyCalendarSync}
+                  dueState={weeklyCalendarSyncDue}
+                  hasAccessToken={Boolean(gcalAccessToken)}
+                  connectingCalendar={gcalConnecting}
+                  preparingBatch={weeklySyncPreparing}
+                  executingBatch={weeklySyncExecuting}
+                  preparedBatch={weeklySyncPreparedBatch}
+                  confirmOpen={weeklySyncConfirmOpen}
+                  errorMessage={weeklySyncError}
+                  onConnectAndReview={handleConnectAndReviewWeeklySync}
+                  onOpenReviewConfirm={handleOpenWeeklySyncReview}
+                  onConfirmUpload={() => void handleConfirmWeeklyCalendarUpload()}
+                  onCancelConfirm={() => setWeeklySyncConfirmOpen(false)}
+                  onPostponeWeek={handlePostponeWeeklySync}
+                  onOpenSettings={() => {
+                    setGcalPrefillSlot(null);
+                    setGcalConnectError(null);
+                    setGcalInitialTab('weekly');
+                    setShowGoogleCalendarModal(true);
+                  }}
+                  onDismissError={() => setWeeklySyncError(null)}
+                />
                 {renderBannerDiarioSemana()}
 
                 {uiState.navSubView !== 'semana' ? (
@@ -4275,21 +5165,38 @@ export default function App() {
                                     >
                                       {cell.actividad || 'Bloque libre'}
                                     </div>
-                                    {(cell.gcalEventId || cell.gcalDocUrl || cell.gcalStatus === 'error') && (
-                                      <div className="mt-1 flex items-center gap-1">
-                                        {cell.gcalStatus === 'procesado' ? (
-                                          <span className="px-1 py-0.5 rounded text-[9px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/90 dark:text-emerald-300">
-                                            {cell.gcalDocUrl ? 'Doc ✓' : 'Procesado'}
-                                          </span>
-                                        ) : cell.gcalStatus === 'error' ? (
-                                          <span className="px-1 py-0.5 rounded text-[9px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950/90 dark:text-rose-300">
-                                            Error
-                                          </span>
-                                        ) : (
-                                          <span className="px-1 py-0.5 rounded text-[9px] font-semibold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/80 dark:text-indigo-300">
-                                            GCal
+                                    {(cell.tipoNota ||
+                                      (cell.categoriaRecordatorio && cell.categoriaRecordatorio.trim()) ||
+                                      cell.gcalEventId ||
+                                      cell.gcalDocUrl ||
+                                      cell.gcalStatus === 'error') && (
+                                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                                        {cell.tipoNota && (
+                                          <span
+                                            className={`px-1 py-0.5 rounded text-[9px] font-bold leading-tight ${BLOCK_NOTE_META[cell.tipoNota].badgeClass}`}
+                                          >
+                                            {BLOCK_NOTE_META[cell.tipoNota].shortLabel}
                                           </span>
                                         )}
+                                        {cell.categoriaRecordatorio && cell.categoriaRecordatorio.trim() && (
+                                          <span className="px-1 py-0.5 rounded text-[9px] font-semibold leading-tight max-w-[96px] truncate bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200 border border-slate-200/80 dark:border-slate-700">
+                                            {cell.categoriaRecordatorio.trim()}
+                                          </span>
+                                        )}
+                                        {(cell.gcalEventId || cell.gcalDocUrl || cell.gcalStatus === 'error') &&
+                                          (cell.gcalStatus === 'procesado' ? (
+                                            <span className="px-1 py-0.5 rounded text-[9px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/90 dark:text-emerald-300">
+                                              {cell.gcalDocUrl ? 'Doc ✓' : 'Procesado'}
+                                            </span>
+                                          ) : cell.gcalStatus === 'error' ? (
+                                            <span className="px-1 py-0.5 rounded text-[9px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950/90 dark:text-rose-300">
+                                              Error
+                                            </span>
+                                          ) : (
+                                            <span className="px-1 py-0.5 rounded text-[9px] font-semibold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/80 dark:text-indigo-300">
+                                              GCal
+                                            </span>
+                                          ))}
                                       </div>
                                     )}
                                   </button>
@@ -4782,6 +5689,30 @@ export default function App() {
             {uiState.mobileDrill === 'days' && (
               <>
                 {renderAgendaToolbar(true, true)}
+                <WeeklyCalendarSyncPrompt
+                  mode="banner"
+                  config={weeklyCalendarSync}
+                  dueState={weeklyCalendarSyncDue}
+                  hasAccessToken={Boolean(gcalAccessToken)}
+                  connectingCalendar={gcalConnecting}
+                  preparingBatch={weeklySyncPreparing}
+                  executingBatch={weeklySyncExecuting}
+                  preparedBatch={weeklySyncPreparedBatch}
+                  confirmOpen={weeklySyncConfirmOpen}
+                  errorMessage={weeklySyncError}
+                  onConnectAndReview={handleConnectAndReviewWeeklySync}
+                  onOpenReviewConfirm={handleOpenWeeklySyncReview}
+                  onConfirmUpload={() => void handleConfirmWeeklyCalendarUpload()}
+                  onCancelConfirm={() => setWeeklySyncConfirmOpen(false)}
+                  onPostponeWeek={handlePostponeWeeklySync}
+                  onOpenSettings={() => {
+                    setGcalPrefillSlot(null);
+                    setGcalConnectError(null);
+                    setGcalInitialTab('weekly');
+                    setShowGoogleCalendarModal(true);
+                  }}
+                  onDismissError={() => setWeeklySyncError(null)}
+                />
 
                 {uiState.agendaViewMode === 'tableroDoble' ? (
                   <DualBoardView
@@ -4986,6 +5917,22 @@ export default function App() {
                           <div className="text-sm font-semibold text-slate-800 dark:text-slate-100 truncate" data-spy-sensitive="true">
                             {cell.actividad || 'Bloque libre'}
                           </div>
+                          {(cell.tipoNota || (cell.categoriaRecordatorio && cell.categoriaRecordatorio.trim())) && (
+                            <div className="mt-1 flex flex-wrap items-center gap-1">
+                              {cell.tipoNota && (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold leading-tight ${BLOCK_NOTE_META[cell.tipoNota].badgeClass}`}
+                                >
+                                  {BLOCK_NOTE_META[cell.tipoNota].shortLabel}
+                                </span>
+                              )}
+                              {cell.categoriaRecordatorio && cell.categoriaRecordatorio.trim() && (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold leading-tight truncate max-w-[140px] bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200 border border-slate-200/80 dark:border-slate-700">
+                                  {cell.categoriaRecordatorio.trim()}
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </button>
                       <button
@@ -5419,6 +6366,31 @@ export default function App() {
         />
       )}
 
+      <WeeklyCalendarSyncPrompt
+        mode="modal"
+        config={weeklyCalendarSync}
+        dueState={weeklyCalendarSyncDue}
+        hasAccessToken={Boolean(gcalAccessToken)}
+        connectingCalendar={gcalConnecting}
+        preparingBatch={weeklySyncPreparing}
+        executingBatch={weeklySyncExecuting}
+        preparedBatch={weeklySyncPreparedBatch}
+        confirmOpen={weeklySyncConfirmOpen}
+        errorMessage={weeklySyncError}
+        onConnectAndReview={handleConnectAndReviewWeeklySync}
+        onOpenReviewConfirm={handleOpenWeeklySyncReview}
+        onConfirmUpload={() => void handleConfirmWeeklyCalendarUpload()}
+        onCancelConfirm={() => setWeeklySyncConfirmOpen(false)}
+        onPostponeWeek={handlePostponeWeeklySync}
+        onOpenSettings={() => {
+          setGcalPrefillSlot(null);
+          setGcalConnectError(null);
+          setGcalInitialTab('weekly');
+          setShowGoogleCalendarModal(true);
+        }}
+        onDismissError={() => setWeeklySyncError(null)}
+      />
+
       {showGoogleCalendarModal && (
         <GoogleCalendarModal
           fechasSemanaActiva={fechasSemanaActiva}
@@ -5429,6 +6401,9 @@ export default function App() {
           connectingCalendar={gcalConnecting}
           connectError={gcalConnectError}
           prefillSlot={gcalPrefillSlot}
+          initialTab={gcalInitialTab}
+          weeklySyncConfig={weeklyCalendarSync}
+          onUpdateWeeklySyncConfig={handleUpdateWeeklyCalendarSync}
           onConnectCalendar={handleConnectGoogleCalendar}
           onApplySchedulesUpdate={(nextSchedules, toastMsg) => {
             setSchedulesByDate(nextSchedules);
@@ -5439,6 +6414,7 @@ export default function App() {
           onClose={() => {
             setShowGoogleCalendarModal(false);
             setGcalPrefillSlot(null);
+            setGcalInitialTab('sync');
           }}
         />
       )}
@@ -5497,6 +6473,12 @@ export default function App() {
         onAttemptClose={attemptAutoCloseWindow}
         onStay={handleStayAfterExitSave}
         onAllowCloseAnyway={handleAllowCloseAnyway}
+      />
+
+      <SyncConflictModal
+        conflict={pendingSyncConflict}
+        resolving={resolvingSyncConflict}
+        onChoose={(choice) => void handleResolveSyncConflict(choice)}
       />
 
       <OfflineIndicator />
