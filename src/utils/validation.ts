@@ -26,6 +26,7 @@ import type {
   SyncConflictVersion,
 } from '../types/sop';
 import { migrateLegacyMinutesToByDateHour, migrateLegacySchedulesToByDate } from './dates';
+import { normalizeDailyCalendarSyncConfig } from './googleCalendarDailySync';
 import { normalizeWeeklyCalendarSyncConfig } from './googleCalendarWeeklySync';
 import { summarizeSnapshotDiff, summarizeSnapshotForConflict } from './scheduledAutosave';
 
@@ -329,6 +330,9 @@ export function validarSnapshotImportado(raw: unknown): SnapshotValidationResult
   if (raw.weeklyCalendarSync !== undefined && isPlainObject(raw.weeklyCalendarSync)) {
     out.weeklyCalendarSync = normalizeWeeklyCalendarSyncConfig(raw.weeklyCalendarSync);
   }
+  if (raw.dailyCalendarSync !== undefined && isPlainObject(raw.dailyCalendarSync)) {
+    out.dailyCalendarSync = normalizeDailyCalendarSyncConfig(raw.dailyCalendarSync);
+  }
   if (raw.syncMeta !== undefined && isPlainObject(raw.syncMeta)) {
     const sm = raw.syncMeta;
     const validTriggers = new Set<SnapshotSyncMeta['trigger']>([
@@ -336,6 +340,7 @@ export function validarSnapshotImportado(raw: unknown): SnapshotValidationResult
       'scheduled',
       'exit',
       'conflict_resolution',
+      'internal_fast',
     ]);
     const rawTrigger = String(sm.trigger || 'manual') as SnapshotSyncMeta['trigger'];
     out.syncMeta = {

@@ -922,6 +922,8 @@ export function handleFirestoreError(
 // ============================================================================
 
 export const GOOGLE_CALENDAR_SCOPES = [
+  'https://www.googleapis.com/auth/calendar',
+  'https://www.googleapis.com/auth/calendar.app.created',
   'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
   'https://www.googleapis.com/auth/calendar.events',
 ] as const;
@@ -1388,12 +1390,18 @@ function stableHashPair(input: string): string {
  * metadatos de sincronización o conflictos pendientes) para detectar cambios reales y solapamientos.
  */
 export function computeSnapshotContentKey(snapshot: SopSnapshot | Record<string, unknown>): string {
-  const { stateMap } =
-    snapshot && typeof snapshot === 'object' && 'cicloConfig' in snapshot
-      ? buildCloudStateMap(snapshot as SopSnapshot)
-      : { stateMap: stripUndefinedForFirestore(snapshot) as Record<string, unknown> };
-
-  const normalized: Record<string, unknown> = { ...stateMap };
+  const hasHeavyDiaryImages =
+    snapshot &&
+    typeof snapshot === 'object' &&
+    Array.isArray((snapshot as Partial<SopSnapshot>).diaryEntries) &&
+    ((snapshot as Partial<SopSnapshot>).diaryEntries || []).some(
+      (e) => typeof e?.img === 'string' && e.img.length > 30_000
+    );
+  const rawObj =
+    hasHeavyDiaryImages && 'cicloConfig' in snapshot
+      ? buildCloudStateMap(snapshot as SopSnapshot).stateMap
+      : (stripUndefinedForFirestore(snapshot) as Record<string, unknown>);
+  const normalized: Record<string, unknown> = { ...rawObj };
   delete normalized.exportado;
   delete normalized.syncMeta;
   delete normalized.syncConflict;
@@ -1411,6 +1419,16 @@ export function computeSnapshotContentKey(snapshot: SopSnapshot | Record<string,
     delete wCfg.dismissedWeekKey;
     delete wCfg.updatedAt;
     normalized.weeklyCalendarSync = wCfg;
+  }
+  if (normalized.dailyCalendarSync && typeof normalized.dailyCalendarSync === 'object') {
+    const dCfg = { ...(normalized.dailyCalendarSync as Record<string, unknown>) };
+    delete dCfg.lastError;
+    delete dCfg.lastSyncedAt;
+    delete dCfg.lastSyncedDateIso;
+    delete dCfg.lastPushCount;
+    delete dCfg.lastPullCount;
+    delete dCfg.updatedAt;
+    normalized.dailyCalendarSync = dCfg;
   }
   return stableHashPair(JSON.stringify(normalized));
 }

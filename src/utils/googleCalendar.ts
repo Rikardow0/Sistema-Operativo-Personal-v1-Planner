@@ -452,6 +452,19 @@ export function getBrowserTimeZone(): string {
   }
 }
 
+export const SOP_DEDICATED_CALENDAR_NAME = 'S.O.P. Planificador';
+
+export function findCalendarByName(
+  calendars: GoogleCalendarListItem[],
+  targetName: string
+): GoogleCalendarListItem | null {
+  const cleanTarget = normalizeAccentUpper(targetName);
+  if (!cleanTarget) return null;
+  return (
+    calendars.find((c) => !c.primary && normalizeAccentUpper(c.summary) === cleanTarget) || null
+  );
+}
+
 export function findInformeCalendar(
   calendars: GoogleCalendarListItem[]
 ): GoogleCalendarListItem | null {
@@ -499,7 +512,7 @@ async function gcalFetch<T>(
     if (res.status === 401) {
       msg = 'La sesión de Google Calendar expiró. Vuelve a conectar Google Calendar para continuar.';
     } else if (res.status === 403) {
-      msg = 'Permiso denegado en Google Calendar. Revisa que hayas aceptado los permisos de calendario.';
+      msg = 'Permiso denegado en Google Calendar. Vuelve a conectar Google Calendar aceptando el permiso para crear y gestionar calendarios.';
     }
     throw new GoogleCalendarApiError(msg, res.status);
   }
@@ -518,6 +531,38 @@ export async function listUserCalendars(
     accessToken
   );
   return Array.isArray(data.items) ? data.items : [];
+}
+
+/**
+ * Crea un nuevo calendario secundario dedicado en la cuenta de Google del usuario
+ * para modificar y empatar bloques de S.O.P. sin alterar su calendario personal principal.
+ */
+export async function createSecondaryCalendar(
+  accessToken: string,
+  summary: string,
+  description = 'Calendario dedicado de S.O.P. V6 para empatar automáticamente tus bloques diarios sin modificar tu calendario principal.'
+): Promise<GoogleCalendarListItem> {
+  const cleanSummary = summary.trim().slice(0, 120) || SOP_DEDICATED_CALENDAR_NAME;
+  const created = await gcalFetch<{ id: string; summary: string; description?: string; timeZone?: string }>(
+    '/calendars',
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        summary: cleanSummary,
+        description,
+        timeZone: getBrowserTimeZone(),
+      }),
+    }
+  );
+  return {
+    id: created.id,
+    summary: created.summary || cleanSummary,
+    description: created.description,
+    primary: false,
+    accessRole: 'owner',
+    timeZone: created.timeZone || getBrowserTimeZone(),
+  };
 }
 
 export async function listCalendarEventsForRange(

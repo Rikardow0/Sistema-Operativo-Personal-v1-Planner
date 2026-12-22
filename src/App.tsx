@@ -63,6 +63,7 @@ import type {
   CHRItem,
   CicloConfig,
   CustomRangeSpace,
+  DailyCalendarSyncConfig,
   DailyClusterFieldKey,
   DailyClusters,
   DailyObjective,
@@ -216,7 +217,6 @@ import { ExitSaveModal } from './components/ExitSaveModal';
 import { SyncConflictModal } from './components/SyncConflictModal';
 import {
   INITIAL_EXIT_SAVE_STATE,
-  hasSnapshotChanged,
   shouldWarnOnPageUnload,
   type ExitSaveState,
 } from './utils/exitSave';
@@ -250,6 +250,35 @@ import {
   saveWeeklyCalendarSyncConfig,
   type WeeklySyncPreparedBatch,
 } from './utils/googleCalendarWeeklySync';
+import {
+  diffChangedScheduleSlots,
+  executeDailyCalendarSync,
+  getDefaultDailyCalendarSyncConfig,
+  loadDailyCalendarSyncConfig,
+  loadRemovedGcalSlotKeys,
+  mergeDailyCalendarSyncConfigs,
+  saveDailyCalendarSyncConfig,
+  saveRemovedGcalSlotKeys,
+} from './utils/googleCalendarDailySync';
+import {
+  createInternalSaveEngine,
+  type InternalSaveEngine,
+  type InternalSaveMetrics,
+} from './utils/internalSaveEngine';
+import {
+  applyAutoFillProposalToSchedules,
+  detectProactiveWeekAutoFillSuggestions,
+  type BatchAutoFillProposal,
+} from './utils/blockAutoFill';
+import {
+  applyHabitDropToDayBlock,
+  applyHabitDropToHourCell,
+  extractDraggedHabitFromTransfer,
+  removeHabitFromHourCell,
+  type DraggedHabitPayload,
+} from './utils/habitBag';
+import { DayBlocksPanel } from './components/DayBlocksPanel';
+import { HabitBagDrawer } from './components/HabitBagDrawer';
 import {
   BLOCK_NOTE_META,
   addReminderCategory,
@@ -305,7 +334,7 @@ function buildDefaultUiState(now: Date = new Date()): UiState {
     mainTab: 'agenda',
     navSubView: 'semana',
     mobileDrill: 'days',
-    agendaViewMode: 'tabla',
+    agendaViewMode: 'bloquesDia',
     quickMarkMode: false,
     modoBase24h: 'asignadas',
     autoSyncHoy: true,
@@ -334,7 +363,7 @@ export default function App() {
     tone: 'cloud' | 'local' | 'warn';
   } | null>(null);
   const saveNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [isSavingNow, setIsSavingNow] = useState(false);
+  const [exitSavingNow, setIsSavingNow] = useState(false);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
   const justSavedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -468,6 +497,29 @@ export default function App() {
   const [weeklySyncError, setWeeklySyncError] = useState<string | null>(null);
   const weeklySyncPreparedKeyRef = useRef<string>('');
   const weeklySyncAutoOpenAfterConnectRef = useRef<boolean>(false);
+  const [dailyCalendarSync, setDailyCalendarSync] = useState<DailyCalendarSyncConfig>(() =>
+    loadDailyCalendarSyncConfig(null)
+  );
+  const [dailySyncBusy, setDailySyncBusy] = useState(false);
+  const dailySyncInFlightRef = useRef<boolean>(false);
+  const prevSchedulesForGcalRef = useRef<SchedulesByDate | null>(null);
+  const dirtyGcalSlotsRef = useRef<Set<string>>(new Set());
+  const removedGcalSlotsRef = useRef<Set<string>>(loadRemovedGcalSlotKeys(null));
+  const [dirtyGcalRevision, setDirtyGcalRevision] = useState(0);
+  const [habitBagOpen, setHabitBagOpen] = useState(false);
+  const [activeTouchHabit, setActiveTouchHabit] = useState<DraggedHabitPayload | null>(null);
+  const [isDraggingHabit, setIsDraggingHabit] = useState(false);
+  const [dismissedAutoFillIds, setDismissedAutoFillIds] = useState<Set<string>>(() => new Set());
+  const [internalSaveMetrics, setInternalSaveMetrics] = useState<InternalSaveMetrics>({
+    phase: 'idle',
+    lastInternalSaveAt: null,
+    lastDurationMs: 0,
+    fastSavesCount: 0,
+    pendingRemoteSync: false,
+    lastContentKey: null,
+    errorMessage: null,
+  });
+  const isSavingNow = exitSavingNow || internalSaveMetrics.phase === 'saving_internal';
   const [sopWeeklyTemplate, setSopWeeklyTemplate] = useState<SopWeeklyTemplate>(() =>
     loadSopWeeklyTemplate(null)
   );
@@ -586,10 +638,14 @@ export default function App() {
     };
   }, [cloudUser, aiPermissionRev]);
 
-  // Carga la plantilla semanal 7×24 personalizada y la config de subida semanal a Calendar del usuario activo
+  // Carga la plantilla semanal 7×24 personalizada y las configuraciones de sincronización con Google Calendar del usuario activo
   useEffect(() => {
-    setSopWeeklyTemplate(loadSopWeeklyTemplate(cloudUser?.uid || null));
-    setWeeklyCalendarSync(loadWeeklyCalendarSyncConfig(cloudUser?.uid || null));
+    const uid = cloudUser?.uid || null;
+    setSopWeeklyTemplate(loadSopWeeklyTemplate(uid));
+    setWeeklyCalendarSync(loadWeeklyCalendarSyncConfig(uid));
+    setDailyCalendarSync(loadDailyCalendarSyncConfig(uid));
+    removedGcalSlotsRef.current = loadRemovedGcalSlotKeys(uid);
+    dirtyGcalSlotsRef.current.clear();
     weeklySyncPreparedKeyRef.current = '';
     setWeeklySyncPreparedBatch(null);
     setWeeklySyncConfirmOpen(false);
@@ -610,6 +666,18 @@ export default function App() {
     [cloudUser?.uid]
   );
 
+  const handleUpdateDailyCalendarSync = useCallback(
+    (next: DailyCalendarSyncConfig) => {
+      const stamped: DailyCalendarSyncConfig = {
+        ...next,
+        updatedAt: new Date().toISOString(),
+      };
+      setDailyCalendarSync(stamped);
+      saveDailyCalendarSyncConfig(cloudUser?.uid || null, stamped);
+    },
+    [cloudUser?.uid]
+  );
+
   const aplicarSnapshot = useCallback((d: Partial<SopSnapshot>) => {
     if (d.cicloConfig !== undefined) setCicloConfig(d.cicloConfig);
     if (d.categorias) setCategorias(d.categorias);
@@ -619,7 +687,10 @@ export default function App() {
     if (d.catalogoCHR) setCatalogoCHR(d.catalogoCHR);
     if (d.dailyObjectives) setDailyObjectives(d.dailyObjectives);
     if (d.dailyObjectiveMarks) setDailyObjectiveMarks(d.dailyObjectiveMarks);
-    if (d.schedulesByDate) setSchedulesByDate(d.schedulesByDate);
+    if (d.schedulesByDate) {
+      prevSchedulesForGcalRef.current = d.schedulesByDate;
+      setSchedulesByDate(d.schedulesByDate);
+    }
     if (d.minutesByDateHour) setMinutesByDateHour(d.minutesByDateHour);
     if (d.tasks) setTasks(d.tasks);
     if (d.tasks10d) setTasks10d(d.tasks10d);
@@ -647,6 +718,15 @@ export default function App() {
       setWeeklyCalendarSync(merged);
       saveWeeklyCalendarSyncConfig(uid, merged);
     }
+    if (d.dailyCalendarSync) {
+      const uid = cloudUserRef.current?.uid || null;
+      const mergedDaily = mergeDailyCalendarSyncConfigs(
+        loadDailyCalendarSyncConfig(uid),
+        d.dailyCalendarSync
+      );
+      setDailyCalendarSync(mergedDaily);
+      saveDailyCalendarSyncConfig(uid, mergedDaily);
+    }
   }, []);
 
   const resetEstadoEnMemoria = useCallback(() => {
@@ -669,6 +749,9 @@ export default function App() {
     setCatalogoCHR(COSTUMBRES_HABITOS_RUTINAS_DEFAULT);
     setDailyObjectives(OBJETIVOS_DIARIOS_DEFAULT);
     setDailyObjectiveMarks({});
+    prevSchedulesForGcalRef.current = {};
+    dirtyGcalSlotsRef.current.clear();
+    removedGcalSlotsRef.current.clear();
     setSchedulesByDate({});
     setMinutesByDateHour({});
     setTasks([]);
@@ -689,6 +772,9 @@ export default function App() {
     setIngresos([]);
     setNotificationsConfig(NOTIFICATIONS_CONFIG_DEFAULT);
     setWeeklyCalendarSync(getDefaultWeeklyCalendarSyncConfig());
+    setDailyCalendarSync(getDefaultDailyCalendarSyncConfig());
+    setActiveTouchHabit(null);
+    setHabitBagOpen(false);
     weeklySyncPreparedKeyRef.current = '';
     setWeeklySyncPreparedBatch(null);
     setWeeklySyncConfirmOpen(false);
@@ -1095,6 +1181,7 @@ export default function App() {
       ingresos,
       notificationsConfig,
       weeklyCalendarSync,
+      dailyCalendarSync,
     };
   }, [
     cicloConfig,
@@ -1125,6 +1212,7 @@ export default function App() {
     ingresos,
     notificationsConfig,
     weeklyCalendarSync,
+    dailyCalendarSync,
   ]);
 
   const handleOpenAuthGate = useCallback(() => {
@@ -1260,11 +1348,57 @@ export default function App() {
     };
   }, [clearExitSaveTimers]);
 
+  const internalSaveEngineRef = useRef<InternalSaveEngine<SopSnapshot> | null>(null);
+  if (!internalSaveEngineRef.current) {
+    internalSaveEngineRef.current = createInternalSaveEngine<SopSnapshot>({
+      debounceMs: 320,
+      computeKey: (snap) => computeSnapshotContentKey(snap),
+      persistLocal: async (rawSnap, contentKey) => {
+        if (pendingSyncConflictRef.current) {
+          return { ok: true };
+        }
+        const uidScope = cloudUserIdRef.current;
+        const stamped = {
+          ...rawSnap,
+          syncMeta: {
+            deviceId: deviceIdRef.current,
+            deviceLabel: deviceLabelRef.current,
+            savedAt: new Date().toISOString(),
+            contentKey,
+            trigger: 'internal_fast' as const,
+            slotLabel: 'Guardado interno rápido',
+          },
+        };
+        const [localRes] = await Promise.all([
+          savePersistedSnapshot(stamped, uidScope),
+          savePersistedUiState(uiStateRef.current, uidScope),
+        ]);
+        if (localRes.ok) {
+          setStorageError(null);
+          lastLocalSavedKeyRef.current = contentKey;
+          initialLocalBaselineSetRef.current = true;
+          setHasUnsavedChanges(Boolean(cloudUserIdRef.current && baseContentKeyRef.current !== contentKey));
+        } else {
+          setStorageError(localRes.error || 'Error guardando en motor interno');
+        }
+        return localRes;
+      },
+      onMetricsChange: (m) => setInternalSaveMetrics(m),
+    });
+  }
+
+  useEffect(() => {
+    return () => {
+      internalSaveEngineRef.current?.dispose();
+    };
+  }, []);
+
   // Reinicia la línea base local cuando cambia de usuario/sesión
   useEffect(() => {
     initialLocalBaselineSetRef.current = false;
     lastLocalSavedKeyRef.current = '';
     baseContentKeyRef.current = null;
+    internalSaveEngineRef.current?.setBaselineKey(null);
     allowImmediateUnloadRef.current = false;
     setHasUnsavedChanges(false);
     setPendingSyncConflict(null);
@@ -1272,29 +1406,29 @@ export default function App() {
     setExitSaveState(INITIAL_EXIT_SAVE_STATE);
   }, [cloudUser?.uid, guestMode, clearExitSaveTimers]);
 
-  // Detecta cambios pendientes (sin auto-guardado continuo en segundo plano; solo horarios fijos 8:00 a.m., 6:00 p.m., 11:59 p.m. y al cerrar)
+  // Motor de guardado interno rápido (write-behind coalescido en IndexedDB sin bloquear tipeo ni gastar cuota de nube)
   useEffect(() => {
     if (!hydrated || !cicloConfig || (!cloudUser && isFirebaseConfigured() && !guestMode)) return;
     if (cloudUser && !cloudHydrated) return;
 
-    const snap = buildSnapshot();
-    const contentKey = computeSnapshotContentKey(snap);
-
     if (!initialLocalBaselineSetRef.current) {
+      const snap = buildSnapshot();
+      const contentKey = computeSnapshotContentKey(snap);
       lastLocalSavedKeyRef.current = contentKey;
       if (!baseContentKeyRef.current) {
         baseContentKeyRef.current = contentKey;
       }
+      internalSaveEngineRef.current?.setBaselineKey(contentKey);
       initialLocalBaselineSetRef.current = true;
       setHasUnsavedChanges(false);
       return;
     }
 
-    const dirty = hasSnapshotChanged(contentKey, lastLocalSavedKeyRef.current, true);
-    setHasUnsavedChanges(dirty);
-    if (dirty) {
-      allowImmediateUnloadRef.current = false;
-    }
+    setHasUnsavedChanges(true);
+    allowImmediateUnloadRef.current = false;
+    internalSaveEngineRef.current?.scheduleLocalSave(() =>
+      pendingSyncConflictRef.current ? null : buildSnapshotRef.current()
+    );
   }, [hydrated, cloudHydrated, cicloConfig, guestMode, buildSnapshot, cloudUser]);
 
   const isDriveBridgeReady =
@@ -1559,29 +1693,41 @@ export default function App() {
     };
   }, [hydrated, cloudHydrated, cicloConfig, cloudUser, guestMode, aplicarSnapshot]);
 
-  // Guardado manual inmediato (botón Guardar + Ctrl/Cmd+S)
+  // Guardado manual instantáneo (vuelca al motor interno en milisegundos y sincroniza nube/Drive en segundo plano sin bloquear)
   const handleManualSave = useCallback(async () => {
-    if (!cicloConfig || isSavingNow) return;
-    setIsSavingNow(true);
-    try {
-      const rawSnap = buildSnapshot();
-      const contentKey = computeSnapshotContentKey(rawSnap);
-      const snap = stampSnapshotSyncMeta(rawSnap, 'manual', 'Guardado manual', contentKey);
-      const uidScope = cloudUser?.uid || null;
-      const [localRes] = await Promise.all([
-        savePersistedSnapshot(snap, uidScope),
-        savePersistedUiState(uiState, uidScope),
-      ]);
-      if (!localRes.ok) {
-        setStorageError(localRes.error || 'Error guardando en IndexedDB');
-        showSaveNotice('Error al guardar en local', 'warn');
-        return;
-      }
-      setStorageError(null);
-      lastLocalSavedKeyRef.current = contentKey;
-      initialLocalBaselineSetRef.current = true;
-      setHasUnsavedChanges(false);
+    if (!cicloConfig) return;
+    const flushRes = await internalSaveEngineRef.current?.flushLocalNow(() =>
+      buildSnapshotRef.current()
+    );
+    if (flushRes && !flushRes.ok) {
+      setStorageError(flushRes.error || 'Error guardando en IndexedDB');
+      showSaveNotice('Error al guardar en almacenamiento interno', 'warn');
+      return;
+    }
 
+    const rawSnap = buildSnapshotRef.current();
+    const contentKey = flushRes?.contentKey || computeSnapshotContentKey(rawSnap);
+    const snap = stampSnapshotSyncMeta(rawSnap, 'manual', 'Guardado manual', contentKey);
+    const uidScope = cloudUser?.uid || null;
+
+    setStorageError(null);
+    lastLocalSavedKeyRef.current = contentKey;
+    initialLocalBaselineSetRef.current = true;
+    setHasUnsavedChanges(false);
+    triggerJustSaved();
+
+    if (!cloudUser && !isDriveBridgeReady) {
+      baseContentKeyRef.current = contentKey;
+      showSaveNotice(
+        `Guardado interno rápido ⚡ (${internalSaveMetrics.lastDurationMs || 1} ms)`,
+        'local'
+      );
+      return;
+    }
+
+    showSaveNotice('Guardado interno listo ⚡ · sincronizando respaldo…', 'local');
+
+    void internalSaveEngineRef.current?.enqueueRemoteSync(async () => {
       if (isDriveBridgeReady && lastDriveContentKeyRef.current !== contentKey) {
         lastDriveContentKeyRef.current = contentKey;
         const driveRes = await syncSnapshotToDriveWebhook(driveBridgeCfg, snap);
@@ -1594,13 +1740,13 @@ export default function App() {
       }
 
       if (cloudUser) {
-        setCloudSyncStatus('Guardando…');
+        setCloudSyncStatus('Sincronizando cola interna…');
         try {
           const cloudRes = await saveSnapshotToFirestore(cloudUser, snap, {
             force: true,
             checkOverlap: {
               baseContentKey: baseContentKeyRef.current,
-              slotLabel: 'Guardado manual',
+              slotLabel: 'Guardado rápido',
               deviceId: deviceIdRef.current,
               deviceLabel: deviceLabelRef.current,
             },
@@ -1614,12 +1760,12 @@ export default function App() {
             showSaveNotice('Conflicto entre dispositivos detectado', 'warn');
           } else if (cloudRes.ok) {
             baseContentKeyRef.current = contentKey;
+            setHasUnsavedChanges(false);
             setCloudSyncStatus(
               cloudRes.trimmedDrawings
                 ? 'Sincronizado (dibujos pesados solo en local)'
                 : 'Sincronizado en la nube'
             );
-            triggerJustSaved();
             const savesHint =
               nextEstimate.estimatedRemainingSaves !== null
                 ? ` · ~${nextEstimate.estimatedRemainingSaves.toLocaleString('es-CO')} guardados hoy`
@@ -1630,35 +1776,27 @@ export default function App() {
             setCloudSyncStatus(msg);
             showSaveNotice(
               cloudRes.quotaExceeded
-                ? 'Guardado en local · cuota diaria de la nube agotada'
-                : 'Guardado en local · nube en pausa',
+                ? 'Guardado interno seguro · cuota diaria de la nube agotada'
+                : 'Guardado interno seguro · nube en pausa',
               'warn'
             );
           }
         } catch (err) {
           const formatted = formatCloudErrorForUi(err);
           setCloudSyncStatus(formatted);
-          showSaveNotice('Guardado en local · sin respuesta de la nube', 'warn');
+          showSaveNotice('Guardado interno seguro · sin respuesta de la nube', 'warn');
         }
-      } else {
-        baseContentKeyRef.current = contentKey;
-        triggerJustSaved();
-        showSaveNotice('Cambios guardados en este navegador', 'local');
       }
-    } finally {
-      setIsSavingNow(false);
-    }
+    });
   }, [
-    buildSnapshot,
     cicloConfig,
     cloudUser,
     driveBridgeCfg,
+    internalSaveMetrics.lastDurationMs,
     isDriveBridgeReady,
-    isSavingNow,
     showSaveNotice,
     stampSnapshotSyncMeta,
     triggerJustSaved,
-    uiState,
   ]);
 
   const attemptAutoCloseWindow = useCallback(() => {
@@ -2306,6 +2444,239 @@ export default function App() {
     showToast('Subida semanal pospuesta hasta la próxima semana');
   }, [weeklyCalendarSync, weeklyCalendarSyncDue.currentRunWeekKey, cloudUser?.uid, showToast]);
 
+  // =========================================================================
+  // MOTOR DE EMPATE AUTOMÁTICO DIARIO CON CALENDARIO DEDICADO DE GOOGLE CALENDAR
+  // =========================================================================
+  const dailySyncCtxRef = useRef({
+    gcalAccessToken,
+    dailyCalendarSync,
+    realTodayIso,
+    fechasSemanaActiva,
+    schedulesByDate,
+    categorias,
+    uid: cloudUser?.uid || null,
+  });
+  dailySyncCtxRef.current = {
+    gcalAccessToken,
+    dailyCalendarSync,
+    realTodayIso,
+    fechasSemanaActiva,
+    schedulesByDate,
+    categorias,
+    uid: cloudUser?.uid || null,
+  };
+
+  // Detecta ediciones y limpiezas del usuario en schedulesByDate para sincronizarlas automáticamente
+  useEffect(() => {
+    if (!hydrated || !cicloConfig) return;
+    if (prevSchedulesForGcalRef.current === null) {
+      prevSchedulesForGcalRef.current = schedulesByDate;
+      return;
+    }
+    if (prevSchedulesForGcalRef.current === schedulesByDate) return;
+
+    const diff = diffChangedScheduleSlots(prevSchedulesForGcalRef.current, schedulesByDate);
+    prevSchedulesForGcalRef.current = schedulesByDate;
+
+    if (diff.dirtySlotKeys.length === 0 && diff.clearedSlotKeys.length === 0) {
+      return;
+    }
+
+    diff.dirtySlotKeys.forEach((k) => {
+      dirtyGcalSlotsRef.current.add(k);
+      removedGcalSlotsRef.current.delete(k);
+    });
+    if (diff.clearedSlotKeys.length > 0) {
+      diff.clearedSlotKeys.forEach((k) => {
+        removedGcalSlotsRef.current.add(k);
+        dirtyGcalSlotsRef.current.delete(k);
+      });
+      saveRemovedGcalSlotKeys(cloudUser?.uid || null, removedGcalSlotsRef.current);
+    }
+    setDirtyGcalRevision((r) => r + 1);
+  }, [hydrated, cicloConfig, schedulesByDate, cloudUser?.uid]);
+
+  const runDailyGoogleCalendarSync = useCallback(
+    async (origin: 'auto_daily' | 'auto_edit' | 'manual') => {
+      const ctx = dailySyncCtxRef.current;
+      if (!ctx.gcalAccessToken) {
+        if (origin === 'manual') {
+          setGcalPrefillSlot(null);
+          setGcalConnectError(null);
+          setGcalInitialTab('sync');
+          setShowGoogleCalendarModal(true);
+        }
+        return;
+      }
+      if (dailySyncInFlightRef.current) {
+        if (origin === 'manual') {
+          showToast('Empate con Google Calendar en progreso…');
+        }
+        return;
+      }
+
+      dailySyncInFlightRef.current = true;
+      setDailySyncBusy(true);
+
+      const dirtySnapshot = new Set(dirtyGcalSlotsRef.current);
+      const removedSnapshot = new Set(removedGcalSlotsRef.current);
+
+      try {
+        const availableCategories = Object.keys(ctx.categorias).filter((k) => k !== 'Sin Asignar');
+        const res = await executeDailyCalendarSync({
+          accessToken: ctx.gcalAccessToken,
+          config: ctx.dailyCalendarSync,
+          todayIso: ctx.realTodayIso,
+          fechasSemanaActiva: ctx.fechasSemanaActiva,
+          schedulesByDate: ctx.schedulesByDate,
+          availableCategories,
+          dirtySlotKeys: dirtySnapshot,
+          removedSlotKeys: removedSnapshot,
+        });
+
+        if (res.schedulesChanged) {
+          prevSchedulesForGcalRef.current = res.nextSchedules;
+          setSchedulesByDate(res.nextSchedules);
+        }
+
+        dirtySnapshot.forEach((k) => dirtyGcalSlotsRef.current.delete(k));
+        if (removedSnapshot.size > 0) {
+          removedSnapshot.forEach((k) => removedGcalSlotsRef.current.delete(k));
+          saveRemovedGcalSlotKeys(ctx.uid, removedGcalSlotsRef.current);
+        }
+
+        const pushedTotal = res.createdCount + res.updatedCount + res.deletedCount;
+        const pulledTotal = res.pulledImportedCount + res.pulledUpdatedCount;
+
+        const nextCfg: DailyCalendarSyncConfig = {
+          ...dailySyncCtxRef.current.dailyCalendarSync,
+          calendarId: res.calendarId,
+          calendarSummary: res.calendarName,
+          lastSyncedDateIso: res.syncedDateIso,
+          lastSyncedAt: res.syncedAtIso,
+          lastPushCount: pushedTotal,
+          lastPullCount: pulledTotal,
+          lastError: null,
+          updatedAt: res.syncedAtIso,
+        };
+        setDailyCalendarSync(nextCfg);
+        saveDailyCalendarSyncConfig(ctx.uid, nextCfg);
+
+        if (res.wasCalendarCreated) {
+          showToast(
+            `Calendario dedicado "${res.calendarName}" creado y empatado (${res.createdCount} bloques subidos)`
+          );
+        } else if (origin === 'manual') {
+          showToast(
+            `Empate listo en "${res.calendarName}" · ↑${res.createdCount + res.updatedCount} subidos · ↓${pulledTotal} traídos`
+          );
+        } else if (pulledTotal > 0) {
+          showToast(
+            `Google Calendar ("${res.calendarName}"): ${pulledTotal} bloque(s) empatados en tu agenda`
+          );
+        }
+      } catch (err) {
+        if (err instanceof GoogleCalendarApiError && err.isAuthError) {
+          clearGoogleCalendarAccessToken();
+        }
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'No se pudo completar el empate automático con Google Calendar.';
+        const errCfg: DailyCalendarSyncConfig = {
+          ...dailySyncCtxRef.current.dailyCalendarSync,
+          lastError: msg,
+          updatedAt: new Date().toISOString(),
+        };
+        setDailyCalendarSync(errCfg);
+        saveDailyCalendarSyncConfig(ctx.uid, errCfg);
+        if (origin === 'manual') {
+          showToast(msg);
+        }
+      } finally {
+        dailySyncInFlightRef.current = false;
+        setDailySyncBusy(false);
+      }
+    },
+    [showToast]
+  );
+
+  // Disparo automático todos los días (al cambiar de día o conectar token) + refresco periódico cada 15 min
+  useEffect(() => {
+    if (!hydrated || !cicloConfig || !gcalAccessToken || !dailyCalendarSync.enabled) return;
+
+    const needsDailyRun = dailyCalendarSync.lastSyncedDateIso !== realTodayIso;
+    if (needsDailyRun) {
+      void runDailyGoogleCalendarSync('auto_daily');
+    }
+
+    if (!dailyCalendarSync.autoPullDaily) return;
+
+    const intervalId = window.setInterval(() => {
+      if (!document.hidden) {
+        void runDailyGoogleCalendarSync('auto_daily');
+      }
+    }, 15 * 60 * 1000);
+
+    const onVisibility = () => {
+      if (document.hidden) return;
+      const latest = dailySyncCtxRef.current.dailyCalendarSync;
+      const lastMs = latest.lastSyncedAt ? Date.parse(latest.lastSyncedAt) : 0;
+      if (
+        latest.lastSyncedDateIso !== dailySyncCtxRef.current.realTodayIso ||
+        !lastMs ||
+        Date.now() - lastMs > 10 * 60 * 1000
+      ) {
+        void runDailyGoogleCalendarSync('auto_daily');
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [
+    hydrated,
+    cicloConfig,
+    gcalAccessToken,
+    dailyCalendarSync.enabled,
+    dailyCalendarSync.autoPullDaily,
+    dailyCalendarSync.lastSyncedDateIso,
+    realTodayIso,
+    runDailyGoogleCalendarSync,
+  ]);
+
+  // Empate incremental automático (~3.2 s después de colocar o editar bloques en S.O.P.)
+  useEffect(() => {
+    if (
+      !hydrated ||
+      !cicloConfig ||
+      !gcalAccessToken ||
+      !dailyCalendarSync.enabled ||
+      !dailyCalendarSync.autoPushOnEdit
+    ) {
+      return;
+    }
+    if (dirtyGcalSlotsRef.current.size === 0 && removedGcalSlotsRef.current.size === 0) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      void runDailyGoogleCalendarSync('auto_edit');
+    }, 3200);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    hydrated,
+    cicloConfig,
+    gcalAccessToken,
+    dailyCalendarSync.enabled,
+    dailyCalendarSync.autoPushOnEdit,
+    dirtyGcalRevision,
+    runDailyGoogleCalendarSync,
+  ]);
+
   // Métricas y analítica
   const metricasCumplimientoSem = useMemo(
     () =>
@@ -2817,6 +3188,137 @@ export default function App() {
       trackAnalyticsEvent('hora_cumplimiento_cambiado', { dia });
     },
     [fechasSemanaActiva]
+  );
+
+  const handleQuickSaveHour = useCallback((isoDate: string, hora: number, patch: Partial<CeldaHora>) => {
+    setSchedulesByDate((prev) => {
+      const next = { ...prev };
+      const existing = next[isoDate]?.[hora]
+        ? { ...crearCeldaHoraDefault(), ...next[isoDate][hora] }
+        : crearCeldaHoraDefault();
+      const updated = { ...existing, ...patch };
+      const comp = compactarDia({ ...(next[isoDate] || {}), [hora]: updated });
+      if (comp) next[isoDate] = comp;
+      else delete next[isoDate];
+      return next;
+    });
+    trackAnalyticsEvent('hora_modificada', { modo: 'quick_bloques_dia' });
+  }, []);
+
+  const handleDropHabitOnHour = useCallback(
+    (isoDate: string, hora: number, habit: DraggedHabitPayload) => {
+      const hh = `${String(hora).padStart(2, '0')}:00`;
+      setSchedulesByDate((prev) => {
+        const res = applyHabitDropToHourCell({
+          schedulesByDate: prev,
+          isoDate,
+          hora,
+          habit,
+          categorias,
+        });
+        if (res.alreadyPresent) {
+          showToast(`"${habit.nombre}" ya estaba en las ${hh}`);
+          return prev;
+        }
+        showToast(
+          res.assignedAsPrimaryActivity
+            ? `Hábito "${habit.nombre}" colocado en las ${hh}`
+            : `Hábito "${habit.nombre}" agregado al bloque de las ${hh}`
+        );
+        return res.nextSchedules;
+      });
+      setIsDraggingHabit(false);
+    },
+    [categorias, showToast]
+  );
+
+  const handleDropHabitOnBlock = useCallback(
+    (isoDate: string, _blockId: string, blockHours: number[], habit: DraggedHabitPayload) => {
+      setSchedulesByDate((prev) => {
+        const res = applyHabitDropToDayBlock({
+          schedulesByDate: prev,
+          isoDate,
+          blockHours,
+          habit,
+          categorias,
+        });
+        if (!res.added || res.targetHora === null) {
+          showToast(`"${habit.nombre}" ya está en todas las horas de este bloque`);
+          return prev;
+        }
+        showToast(
+          `Hábito "${habit.nombre}" soltado a las ${String(res.targetHora).padStart(2, '0')}:00`
+        );
+        return res.nextSchedules;
+      });
+      setIsDraggingHabit(false);
+    },
+    [categorias, showToast]
+  );
+
+  const handleRemoveHabitFromHour = useCallback(
+    (isoDate: string, hora: number, habitName: string) => {
+      setSchedulesByDate((prev) =>
+        removeHabitFromHourCell({
+          schedulesByDate: prev,
+          isoDate,
+          hora,
+          habitName,
+        })
+      );
+      showToast(`Hábito "${habitName}" retirado de las ${String(hora).padStart(2, '0')}:00`);
+    },
+    [showToast]
+  );
+
+  const handleQuickAddCHR = useCallback(
+    (item: Omit<CHRItem, 'id'>) => {
+      const newId = `chr_${Date.now()}`;
+      setCatalogoCHR((prev) => [...prev, { ...item, id: newId }]);
+      showToast(`${item.tipo} "${item.nombre}" añadido a la Bolsa de Hábitos`);
+    },
+    [showToast]
+  );
+
+  const handleApplyAutoFillBatch = useCallback(
+    (proposal: BatchAutoFillProposal) => {
+      setSchedulesByDate((prev) => {
+        const res = applyAutoFillProposalToSchedules(prev, proposal);
+        if (res.updatedCount === 0) {
+          showToast('Los bloques sugeridos ya estaban completos');
+          return prev;
+        }
+        showToast(
+          `Rellenado automático aplicado en ${res.updatedCount} ${res.updatedCount === 1 ? 'bloque' : 'bloques'}`
+        );
+        return res.nextSchedules;
+      });
+      setDismissedAutoFillIds((prev) => {
+        const next = new Set(prev);
+        next.add(proposal.id);
+        return next;
+      });
+    },
+    [showToast]
+  );
+
+  const handleDismissAutoFillProposal = useCallback((id: string) => {
+    setDismissedAutoFillIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+  }, []);
+
+  const proactiveAutoFillProposals = useMemo(
+    () =>
+      detectProactiveWeekAutoFillSuggestions({
+        schedulesByDate,
+        fechasSemanaActiva,
+        dismissedIds: dismissedAutoFillIds,
+        maxResults: 4,
+      }),
+    [schedulesByDate, fechasSemanaActiva, dismissedAutoFillIds]
   );
 
   const pintarCeldaConPincel = useCallback(
@@ -3626,7 +4128,10 @@ export default function App() {
           if (nextAuto) sincronizarConHoy(true, true, false);
         }}
         agendaViewMode={uiState.agendaViewMode}
-        onChangeAgendaViewMode={(mode) => updateUi({ agendaViewMode: mode })}
+        onChangeAgendaViewMode={(mode) => {
+          if (mode !== 'tabla' && planBrushActive) setPlanBrushActive(false);
+          updateUi({ agendaViewMode: mode, mobileDrill: 'days' });
+        }}
         planBrushActive={planBrushActive}
         planBrushLabel={planBrushLabel}
         planBrushTone={planBrushTone}
@@ -3641,11 +4146,25 @@ export default function App() {
             showToast('Modo Pincel activo: elige una categoría en Progreso Sem y arrastra sobre el calendario');
           }
         }}
+        habitBagOpen={habitBagOpen}
+        onToggleHabitBag={() => setHabitBagOpen((prev) => !prev)}
         sintesisLlenos={stSintesisDia.dailyLlenos}
         sintesisTotal={stSintesisDia.dailyTotal}
         logroDiaActivoOk={Boolean(clusterDiaActivo.logroConseguido)}
         onOpenSynthesis={() => setSynthesisTargetIso(fechaDiaActivo.isoDate)}
         gcalConnected={Boolean(gcalAccessToken)}
+        gcalDailyAutoEnabled={dailyCalendarSync.enabled}
+        gcalDailySyncing={dailySyncBusy}
+        onTriggerDailyGcalSync={() => {
+          if (dailyCalendarSync.enabled) {
+            void runDailyGoogleCalendarSync('manual');
+          } else {
+            setGcalPrefillSlot(null);
+            setGcalConnectError(null);
+            setGcalInitialTab('sync');
+            setShowGoogleCalendarModal(true);
+          }
+        }}
         gcalWeeklyEnabled={weeklyCalendarSync.enabled}
         gcalWeeklyDue={weeklyCalendarSyncDue.isDue}
         onOpenGoogleCalendar={() => {
@@ -3675,6 +4194,54 @@ export default function App() {
       />
     );
   };
+
+  const renderHabitBag = () => (
+    <HabitBagDrawer
+      catalogoCHR={catalogoCHR}
+      isOpen={habitBagOpen}
+      onToggleOpen={() => setHabitBagOpen((prev) => !prev)}
+      activeTouchHabit={activeTouchHabit}
+      onSelectTouchHabit={setActiveTouchHabit}
+      onDraggingChange={setIsDraggingHabit}
+      onAddCHR={handleQuickAddCHR}
+    />
+  );
+
+  const renderDayBlocksWorkspace = (fromMobile: boolean) => (
+    <DayBlocksPanel
+      selectedDia={uiState.selectedDia}
+      realTodayIso={realTodayIso}
+      fechasSemanaActiva={fechasSemanaActiva}
+      bloquesDia={bloquesDia}
+      selectedBlockId={uiState.selectedBlockId}
+      currentSchedule={currentSchedule}
+      schedulesByDate={schedulesByDate}
+      categorias={categorias}
+      proactiveProposals={proactiveAutoFillProposals}
+      onApplyBatchProposal={handleApplyAutoFillBatch}
+      onDismissProposal={handleDismissAutoFillProposal}
+      onSelectDia={(dia) => updateUi({ selectedDia: dia })}
+      onSelectBlock={(blockId) => updateUi({ selectedBlockId: blockId })}
+      onOpenHourCommand={(dia, hora) =>
+        updateUi(
+          fromMobile
+            ? { selectedDia: dia, selectedHora: hora, mobileDrill: 'hourCommand' }
+            : { selectedDia: dia, selectedHora: hora, navSubView: 'hora' }
+        )
+      }
+      onQuickSaveHour={handleQuickSaveHour}
+      onToggleCumplimientoHora={(dia, hora) => toggleCumplimientoHora(dia, hora)}
+      activeTouchHabit={activeTouchHabit}
+      isDraggingHabit={isDraggingHabit}
+      onDropHabitOnHour={handleDropHabitOnHour}
+      onDropHabitOnBlock={handleDropHabitOnBlock}
+      onRemoveHabitFromHour={handleRemoveHabitFromHour}
+      onSwitchClassicView={(mode) => {
+        if (mode !== 'tabla' && planBrushActive) setPlanBrushActive(false);
+        updateUi({ agendaViewMode: mode, mobileDrill: 'days' });
+      }}
+    />
+  );
 
   const renderBarrasProgreso = () => {
     const doneTotalHours =
@@ -3845,10 +4412,21 @@ export default function App() {
         diasReplica={uiState.diasReplica || []}
         onChangeDiasReplica={(dias) => updateUi({ diasReplica: dias })}
         onBack={() =>
-          updateUi(fromMobile ? { mobileDrill: 'hours' } : { navSubView: 'semana' })
+          updateUi(
+            fromMobile
+              ? { mobileDrill: uiState.agendaViewMode === 'bloquesDia' ? 'days' : 'hours' }
+              : { navSubView: 'semana' }
+          )
         }
         onUpdateHour={(patch) =>
           setCeldaEnFecha(fechaDiaActivo.isoDate, uiState.selectedHora, { ...curCell, ...patch })
+        }
+        schedulesByDate={schedulesByDate}
+        fechasSemanaActiva={fechasSemanaActiva}
+        onApplyAutoFillBatch={handleApplyAutoFillBatch}
+        activeTouchHabit={activeTouchHabit}
+        onDropHabitOnCurrentHour={(habit) =>
+          handleDropHabitOnHour(fechaDiaActivo.isoDate, uiState.selectedHora, habit)
         }
         catalogoRecordatorios={getReminderCatalog(diarioMatrix.catalogoRecordatorios)}
         onApplyWeeklyReminder={(catRec) => {
@@ -4752,9 +5330,11 @@ export default function App() {
                 disabled={isSavingNow}
                 onClick={() => void handleManualSave()}
                 title={
-                  lastSavedLabel
-                    ? `Guardar ahora (Ctrl+S) · Último guardado: ${lastSavedLabel}`
-                    : 'Guardar ahora (Ctrl+S)'
+                  internalSaveMetrics.pendingRemoteSync
+                    ? 'Guardado interno listo ⚡ · Sincronizando respaldo en segundo plano…'
+                    : lastSavedLabel
+                      ? `Motor interno activo (${internalSaveMetrics.fastSavesCount} auto-guardados locales) · Guardar ahora (Ctrl+S) · Último: ${lastSavedLabel}`
+                      : 'Motor de guardado interno rápido activo · Guardar ahora (Ctrl+S)'
                 }
                 aria-label="Guardar cambios"
                 className={`relative px-2 py-1.5 text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-60 ${
@@ -4775,11 +5355,20 @@ export default function App() {
                 <span className="hidden xl:inline">
                   {isSavingNow ? 'Guardando…' : justSaved ? 'Guardado' : 'Guardar'}
                 </span>
-                {hasUnsavedChanges && !isSavingNow && !justSaved && (
+                {internalSaveMetrics.pendingRemoteSync && !isSavingNow ? (
                   <span
-                    className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"
-                    title="Cambios pendientes por guardar"
+                    className="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-pulse shrink-0"
+                    title="Sincronizando con la nube en segundo plano"
                   />
+                ) : (
+                  hasUnsavedChanges &&
+                  !isSavingNow &&
+                  !justSaved && (
+                    <span
+                      className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"
+                      title="Guardado en motor interno local · pendiente sincronizar en nube"
+                    />
+                  )
                 )}
               </button>
               <button
@@ -4918,8 +5507,21 @@ export default function App() {
           </div>
         </header>
 
-        <main className="p-4 lg:p-5 max-w-[1680px] mx-auto grid grid-cols-1 md:grid-cols-[230px_minmax(0,1fr)] lg:grid-cols-[260px_minmax(0,1fr)] gap-4 lg:gap-5 items-start">
-          {/* Sidebar Izquierda */}
+        <main
+          className={
+            uiState.mainTab === 'agenda' &&
+            uiState.navSubView === 'semana' &&
+            uiState.agendaViewMode === 'bloquesDia'
+              ? 'p-4 lg:p-5 max-w-4xl mx-auto grid grid-cols-1 gap-4 items-start'
+              : 'p-4 lg:p-5 max-w-[1680px] mx-auto grid grid-cols-1 md:grid-cols-[230px_minmax(0,1fr)] lg:grid-cols-[260px_minmax(0,1fr)] gap-4 lg:gap-5 items-start'
+          }
+        >
+          {/* Sidebar Izquierda (oculta cuando se usa el panel enfocado solo para Bloques del Día, conservada en vistas clásicas y demás pestañas) */}
+          {!(
+            uiState.mainTab === 'agenda' &&
+            uiState.navSubView === 'semana' &&
+            uiState.agendaViewMode === 'bloquesDia'
+          ) && (
           <aside className="flex flex-col gap-4 md:sticky md:top-16">
             {renderBarrasProgreso()}
 
@@ -5038,6 +5640,7 @@ export default function App() {
               )}
             </div>
           </aside>
+          )}
 
           {/* Workspace Principal */}
           <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 min-w-0 overflow-hidden transition-colors">
@@ -5068,10 +5671,13 @@ export default function App() {
                   }}
                   onDismissError={() => setWeeklySyncError(null)}
                 />
-                {renderBannerDiarioSemana()}
+                {uiState.navSubView === 'semana' && renderHabitBag()}
+                {uiState.agendaViewMode !== 'bloquesDia' && renderBannerDiarioSemana()}
 
                 {uiState.navSubView !== 'semana' ? (
                   renderHourCommandView(false)
+                ) : uiState.agendaViewMode === 'bloquesDia' ? (
+                  renderDayBlocksWorkspace(false)
                 ) : uiState.agendaViewMode === 'tableroDoble' ? (
                   <DualBoardView
                     metrics={metricasCumplimientoSem}
@@ -5256,9 +5862,26 @@ export default function App() {
                               const cell = currentSchedule[d][h];
                               const isAss = cell.categoria !== 'Sin Asignar';
                               const cat = categorias[cell.categoria] || CANONES_PRECONFIGURADOS['Sin Asignar'];
+                              const isoCell = fechasSemanaActiva[d].isoDate;
+                              const habitsCount = Array.isArray(cell.costumbresActivas)
+                                ? cell.costumbresActivas.length
+                                : 0;
                               return (
                                 <td
                                   key={d}
+                                  onDragOver={(e) => {
+                                    if (isDraggingHabit || e.dataTransfer.types.includes('application/x-sop-habit')) {
+                                      e.preventDefault();
+                                      e.dataTransfer.dropEffect = 'copy';
+                                    }
+                                  }}
+                                  onDrop={(e) => {
+                                    const dropped = extractDraggedHabitFromTransfer(e.dataTransfer);
+                                    if (dropped) {
+                                      e.preventDefault();
+                                      handleDropHabitOnHour(isoCell, h, dropped);
+                                    }
+                                  }}
                                   onMouseDown={(e) => {
                                     if (!planBrushActive) return;
                                     e.preventDefault();
@@ -5283,7 +5906,11 @@ export default function App() {
                                   }}
                                   className={`p-1.5 align-top relative min-h-[54px] transition-colors bg-white dark:bg-slate-900 ${
                                     cell.estado === 'Cumplido' ? 'cell-cumplida-ring' : ''
-                                  } ${planBrushActive ? 'cursor-crosshair hover:ring-2 hover:ring-inset hover:ring-indigo-400/70' : ''}`}
+                                  } ${planBrushActive ? 'cursor-crosshair hover:ring-2 hover:ring-inset hover:ring-indigo-400/70' : ''} ${
+                                    isDraggingHabit || activeTouchHabit
+                                      ? 'hover:ring-2 hover:ring-inset hover:ring-emerald-400/80'
+                                      : ''
+                                  }`}
                                   style={
                                     isAss
                                       ? { backgroundColor: `${cat.color}${antiSpy.enabled ? '22' : '14'}` }
@@ -5294,6 +5921,10 @@ export default function App() {
                                     type="button"
                                     aria-label={`Abrir ${d} ${String(h).padStart(2, '0')}:00 ${cell.actividad || 'Bloque libre'}`}
                                     onClick={() => {
+                                      if (activeTouchHabit) {
+                                        handleDropHabitOnHour(isoCell, h, activeTouchHabit);
+                                        return;
+                                      }
                                       if (!planBrushActive) {
                                         updateUi({ selectedDia: d, selectedHora: h, navSubView: 'hora' });
                                       }
@@ -5317,12 +5948,21 @@ export default function App() {
                                     >
                                       {cell.actividad || 'Bloque libre'}
                                     </div>
-                                    {(cell.tipoNota ||
+                                    {(habitsCount > 0 ||
+                                      cell.tipoNota ||
                                       (cell.categoriaRecordatorio && cell.categoriaRecordatorio.trim()) ||
                                       cell.gcalEventId ||
                                       cell.gcalDocUrl ||
                                       cell.gcalStatus === 'error') && (
                                       <div className="mt-1 flex flex-wrap items-center gap-1">
+                                        {habitsCount > 0 && (
+                                          <span
+                                            title={`Hábitos: ${(cell.costumbresActivas || []).join(', ')}`}
+                                            className="px-1 py-0.5 rounded text-[9px] font-bold leading-tight bg-emerald-50 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800/70"
+                                          >
+                                            🌱 {habitsCount}
+                                          </span>
+                                        )}
                                         {cell.tipoNota && (
                                           <span
                                             className={`px-1 py-0.5 rounded text-[9px] font-bold leading-tight ${BLOCK_NOTE_META[cell.tipoNota].badgeClass}`}
@@ -5881,8 +6521,11 @@ export default function App() {
                   }}
                   onDismissError={() => setWeeklySyncError(null)}
                 />
+                {renderHabitBag()}
 
-                {uiState.agendaViewMode === 'tableroDoble' ? (
+                {uiState.agendaViewMode === 'bloquesDia' ? (
+                  renderDayBlocksWorkspace(true)
+                ) : uiState.agendaViewMode === 'tableroDoble' ? (
                   <DualBoardView
                     metrics={metricasCumplimientoSem}
                     modoBase24h={uiState.modoBase24h}
@@ -6580,8 +7223,13 @@ export default function App() {
           initialTab={gcalInitialTab}
           weeklySyncConfig={weeklyCalendarSync}
           onUpdateWeeklySyncConfig={handleUpdateWeeklyCalendarSync}
+          dailySyncConfig={dailyCalendarSync}
+          dailySyncBusy={dailySyncBusy}
+          onUpdateDailySyncConfig={handleUpdateDailyCalendarSync}
+          onRunDailySyncNow={() => void runDailyGoogleCalendarSync('manual')}
           onConnectCalendar={handleConnectGoogleCalendar}
           onApplySchedulesUpdate={(nextSchedules, toastMsg) => {
+            prevSchedulesForGcalRef.current = nextSchedules;
             setSchedulesByDate(nextSchedules);
             trackAnalyticsEvent('google_calendar_sincronizado');
             showToast(toastMsg);
