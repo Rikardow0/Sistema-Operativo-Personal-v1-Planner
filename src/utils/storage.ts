@@ -180,7 +180,12 @@ function sanitizeUiState(raw: unknown): Partial<UiState> | null {
   if (r.mainTab === 'agenda' || r.mainTab === 'botmatrix' || r.mainTab === 'diario' || r.mainTab === 'herramientas') {
     out.mainTab = r.mainTab;
   }
-  if (r.agendaViewMode === 'tabla' || r.agendaViewMode === 'tableroDoble' || r.agendaViewMode === 'modoManana') {
+  if (
+    r.agendaViewMode === 'bloquesDia' ||
+    r.agendaViewMode === 'tabla' ||
+    r.agendaViewMode === 'tableroDoble' ||
+    r.agendaViewMode === 'modoManana'
+  ) {
     out.agendaViewMode = r.agendaViewMode;
   }
   if (r.modoBase24h === '24h' || r.modoBase24h === 'asignadas') {

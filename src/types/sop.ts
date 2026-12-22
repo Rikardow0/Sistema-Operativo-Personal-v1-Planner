@@ -16,7 +16,7 @@ export type ModoBase24h = 'asignadas' | '24h';
 export type TipoBloqueNota = 'recordatorio' | 'pendiente' | 'tarea';
 
 export type MainTab = 'agenda' | 'botmatrix' | 'diario' | 'herramientas';
-export type AgendaViewMode = 'tabla' | 'tableroDoble' | 'modoManana';
+export type AgendaViewMode = 'bloquesDia' | 'tabla' | 'tableroDoble' | 'modoManana';
 export type NavSubView = 'semana' | 'hora' | 'minutos';
 export type MobileDrill = 'days' | 'blocks' | 'hours' | 'hourCommand' | 'minutes';
 export type BotMatrixTab =
@@ -397,6 +397,26 @@ export interface WeeklyCalendarSyncConfig {
   updatedAt?: string | null;
 }
 
+export interface DailyCalendarSyncConfig {
+  enabled: boolean;
+  autoPushOnEdit: boolean;
+  autoPullDaily: boolean;
+  bidirectional: boolean;
+  calendarId: string;
+  calendarSummary: string;
+  dedicatedCalendarName: string;
+  durationMinutes: number;
+  windowDaysPast: number;
+  windowDaysFuture: number;
+  deleteRemovedEvents: boolean;
+  lastSyncedDateIso: string | null;
+  lastSyncedAt: string | null;
+  lastPushCount: number;
+  lastPullCount: number;
+  lastError: string | null;
+  updatedAt?: string | null;
+}
+
 export type ScheduledAutosaveSlotId = '08:00' | '18:00' | '23:59';
 
 export interface SnapshotSyncMeta {
@@ -404,7 +424,7 @@ export interface SnapshotSyncMeta {
   deviceLabel: string;
   savedAt: string;
   contentKey: string;
-  trigger: 'scheduled' | 'manual' | 'exit' | 'conflict_resolution';
+  trigger: 'scheduled' | 'manual' | 'exit' | 'conflict_resolution' | 'internal_fast';
   slotLabel?: string | null;
 }
 
@@ -467,6 +487,7 @@ export interface SopSnapshot {
   ingresos: IngresoItem[];
   notificationsConfig?: NotificationsConfig;
   weeklyCalendarSync?: WeeklyCalendarSyncConfig;
+  dailyCalendarSync?: DailyCalendarSyncConfig;
   syncMeta?: SnapshotSyncMeta;
   syncConflict?: SyncConflictRecord | null;
 }

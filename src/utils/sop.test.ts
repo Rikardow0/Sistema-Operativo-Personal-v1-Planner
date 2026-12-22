@@ -2764,6 +2764,438 @@ test('buildCoachSnapshot and computeLocalCoachAlerts detect bottlenecks, lagging
   assert.match(optimalAlerts[0].titulo, /Zona Óptima/);
 });
 
+test('internal save engine coalesces rapid edits, flushes manual saves immediately, and coalesces remote syncs', async () => {
+  const { createInternalSaveEngine } = await import('./internalSaveEngine');
 
+  const persisted: string[] = [];
+  const engine = createInternalSaveEngine<{ text: string }>({
+    debounceMs: 25,
+    computeKey: (p) => `k:${p.text}`,
+    persistLocal: async (p) => {
+      persisted.push(p.text);
+      return { ok: true };
+    },
+  });
 
+  // 1. Rapid keystrokes within debounce window coalesce into 1 write
+  engine.scheduleLocalSave(() => ({ text: 'h' }));
+  engine.scheduleLocalSave(() => ({ text: 'ho' }));
+  engine.scheduleLocalSave(() => ({ text: 'hola' }));
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual(persisted, ['hola']);
 
+  // 2. Same content key is skipped without redundant IndexedDB writes
+  engine.scheduleLocalSave(() => ({ text: 'hola' }));
+  await new Promise((r) => setTimeout(r, 45));
+  assert.deepEqual(persisted, ['hola']);
+
+  // 3. flushLocalNow persists immediately and cancels pending debounce
+  engine.scheduleLocalSave(() => ({ text: 'borrador' }));
+  const flushRes = await engine.flushLocalNow(() => ({ text: 'guardado-instantaneo' }));
+  assert.equal(flushRes.ok, true);
+  assert.equal(flushRes.contentKey, 'k:guardado-instantaneo');
+  assert.deepEqual(persisted, ['hola', 'guardado-instantaneo']);
+  await new Promise((r) => setTimeout(r, 45));
+  assert.deepEqual(persisted, ['hola', 'guardado-instantaneo']);
+
+  // 4. Multiple rapid remote sync calls coalesce to at most 1 in-flight + 1 trailing run
+  const remoteRuns: number[] = [];
+  let counter = 0;
+  const makeRemoteTask = () => async () => {
+    const myId = ++counter;
+    await new Promise((r) => setTimeout(r, 20));
+    remoteRuns.push(myId);
+  };
+
+  const p1 = engine.enqueueRemoteSync(makeRemoteTask());
+  const p2 = engine.enqueueRemoteSync(makeRemoteTask());
+  const p3 = engine.enqueueRemoteSync(makeRemoteTask());
+  await Promise.all([p1, p2, p3]);
+  assert.equal(remoteRuns.length, 2);
+  assert.equal(engine.getMetrics().pendingRemoteSync, false);
+
+  engine.dispose();
+});
+
+test('daily Google Calendar sync strictly enforces a dedicated secondary calendar and plans bidirectional sync', async () => {
+  const {
+    diffChangedScheduleSlots,
+    ensureDedicatedDailyCalendar,
+    getDefaultDailyCalendarSyncConfig,
+    planDailyCalendarReconciliation,
+    resolveDedicatedCalendarFromList,
+  } = await import('./googleCalendarDailySync');
+  const { SOP_DEDICATED_CALENDAR_NAME } = await import('./googleCalendar');
+
+  // 1. Must NEVER select primary personal calendar even if preferredCalendarId or summary matches
+  const calendars = [
+    { id: 'ricardo@gmail.com', summary: SOP_DEDICATED_CALENDAR_NAME, primary: true },
+  ];
+  assert.equal(
+    resolveDedicatedCalendarFromList(calendars, 'ricardo@gmail.com', SOP_DEDICATED_CALENDAR_NAME),
+    null
+  );
+
+  // 2. ensureDedicatedDailyCalendar creates a new secondary calendar via POST /calendars when missing
+  const origFetch = globalThis.fetch;
+  const fetchCalls: Array<{ url: string; method: string; body: string }> = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    fetchCalls.push({
+      url,
+      method: init?.method || 'GET',
+      body: typeof init?.body === 'string' ? init.body : '',
+    });
+    return new Response(
+      JSON.stringify({
+        id: 'sec_sop_cal_123@group.calendar.google.com',
+        summary: 'S.O.P. Planificador',
+        accessRole: 'owner',
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const cfg = getDefaultDailyCalendarSyncConfig();
+    const ensured = await ensureDedicatedDailyCalendar({
+      accessToken: 'tok_test',
+      calendars,
+      config: cfg,
+    });
+    assert.equal(ensured.wasCreated, true);
+    assert.equal(ensured.calendar.id, 'sec_sop_cal_123@group.calendar.google.com');
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(fetchCalls[0].method, 'POST');
+    assert.match(fetchCalls[0].url, /\/calendar\/v3\/calendars$/);
+    assert.match(fetchCalls[0].body, /S\.O\.P\. Planificador/);
+
+    // Once the secondary calendar exists in list, it reuses it without calling POST /calendars again
+    const reused = await ensureDedicatedDailyCalendar({
+      accessToken: 'tok_test',
+      calendars: [...calendars, ensured.calendar],
+      config: { ...cfg, calendarId: ensured.calendar.id },
+    });
+    assert.equal(reused.wasCreated, false);
+    assert.equal(reused.calendar.id, ensured.calendar.id);
+    assert.equal(fetchCalls.length, 1);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // 3. diffChangedScheduleSlots detects modified and cleared slots
+  const prevSched: SchedulesByDate = {
+    '2026-12-22': {
+      8: { ...crearCeldaHoraDefault(), categoria: '⚡ Productividad', actividad: 'Bloque A' },
+      10: { ...crearCeldaHoraDefault(), categoria: '📚 Erudición', actividad: 'Lectura' },
+    },
+  };
+  const nextSched: SchedulesByDate = {
+    '2026-12-22': {
+      8: { ...crearCeldaHoraDefault(), categoria: '⚡ Productividad', actividad: 'Bloque A Editado' },
+      14: { ...crearCeldaHoraDefault(), categoria: '⚡ Productividad', actividad: 'Nuevo Bloque' },
+    },
+  };
+  const diff = diffChangedScheduleSlots(prevSched, nextSched);
+  assert.deepEqual(diff.dirtySlotKeys.sort(), ['2026-12-22|14', '2026-12-22|8']);
+  assert.deepEqual(diff.clearedSlotKeys, ['2026-12-22|10']);
+
+  // 4. planDailyCalendarReconciliation handles create, update, delete, [PROCESADO] protection, and external pull
+  const calId = 'sec_sop_cal_123@group.calendar.google.com';
+  const plan = planDailyCalendarReconciliation({
+    targetDates: ['2026-12-22'],
+    schedulesByDate: {
+      '2026-12-22': {
+        8: {
+          ...crearCeldaHoraDefault(),
+          categoria: '⚡ Productividad',
+          actividad: 'Bloque A Editado',
+          gcalEventId: 'ev_8',
+          gcalCalendarId: calId,
+        },
+        9: {
+          ...crearCeldaHoraDefault(),
+          categoria: '📚 Erudición',
+          actividad: '#Investigador: Análisis IA',
+          gcalEventId: 'ev_9_proc',
+          gcalCalendarId: calId,
+        },
+        14: {
+          ...crearCeldaHoraDefault(),
+          categoria: '⚡ Productividad',
+          actividad: 'Nuevo Bloque',
+        },
+      },
+    },
+    existingEvents: [
+      {
+        id: 'ev_8',
+        summary: 'Bloque A',
+        description: '',
+        start: { dateTime: '2026-12-22T08:00:00-05:00' },
+        end: { dateTime: '2026-12-22T09:00:00-05:00' },
+        extendedProperties: { private: { sopSlotKey: '2026-12-22|8' } },
+      },
+      {
+        id: 'ev_9_proc',
+        summary: '[PROCESADO] #Investigador: Análisis IA',
+        description: 'Resultado Drive https://docs.google.com/document/d/abc123/edit',
+        start: { dateTime: '2026-12-22T09:00:00-05:00' },
+        end: { dateTime: '2026-12-22T10:00:00-05:00' },
+        extendedProperties: { private: { sopSlotKey: '2026-12-22|9' } },
+      },
+      {
+        id: 'ev_10_removed',
+        summary: 'Lectura',
+        description: '',
+        start: { dateTime: '2026-12-22T10:00:00-05:00' },
+        end: { dateTime: '2026-12-22T11:00:00-05:00' },
+        extendedProperties: { private: { sopSlotKey: '2026-12-22|10' } },
+      },
+      {
+        id: 'ev_16_external',
+        summary: 'Cita creada en Google Calendar',
+        description: 'Sincronizada hacia S.O.P.',
+        start: { dateTime: '2026-12-22T16:00:00-05:00' },
+        end: { dateTime: '2026-12-22T17:00:00-05:00' },
+      },
+    ],
+    calendarId: calId,
+    durationMinutes: 60,
+    bidirectional: true,
+    deleteRemovedEvents: true,
+    dirtySlotKeys: new Set(['2026-12-22|8', '2026-12-22|14']),
+    removedSlotKeys: new Set(['2026-12-22|10']),
+  });
+
+  assert.equal(plan.skippedProtectedCount, 1);
+  assert.ok(plan.pushItems.some((p) => p.action === 'update' && p.hora === 8));
+  assert.ok(plan.pushItems.some((p) => p.action === 'create' && p.hora === 14));
+  assert.ok(plan.pushItems.some((p) => p.action === 'delete' && p.hora === 10));
+  // Both the [PROCESADO] event and the external event at 16:00 are pulled back into S.O.P.
+  const pullIds = plan.pullCandidates.map((e) => e.id).sort();
+  assert.deepEqual(pullIds, ['ev_16_external', 'ev_9_proc']);
+});
+
+test('block auto-fill suggests and propagates blocks sharing hour, day, or action', async () => {
+  const {
+    applyAutoFillProposalToSchedules,
+    computeCellAutoFillSuggestions,
+    computeRelatedBlocksToAutoFill,
+    detectProactiveWeekAutoFillSuggestions,
+  } = await import('./blockAutoFill');
+
+  const fechas = getFechasDeSemana(2026, 11, 4); // Semana con Lunes..Domingo
+  const monIso = fechas.Lunes.isoDate;
+  const tueIso = fechas.Martes.isoDate;
+  const wedIso = fechas.Miércoles.isoDate;
+  const thuIso = fechas.Jueves.isoDate;
+
+  const schedules: SchedulesByDate = {
+    [monIso]: {
+      7: {
+        ...crearCeldaHoraDefault(),
+        categoria: '⚡ Productividad',
+        actividad: 'Deep Work S.O.P.',
+        descripcion: 'Sprint arquitectura',
+        costumbresActivas: ['Hidratación'],
+      },
+    },
+    [tueIso]: {
+      7: {
+        ...crearCeldaHoraDefault(),
+        categoria: '⚡ Productividad',
+        actividad: 'Deep Work S.O.P.',
+        descripcion: 'Sprint arquitectura',
+        costumbresActivas: ['Hidratación'],
+      },
+    },
+    [thuIso]: {
+      15: {
+        ...crearCeldaHoraDefault(),
+        categoria: 'Sin Asignar',
+        actividad: 'deep work s.o.p.',
+        descripcion: '',
+        costumbresActivas: [],
+      },
+    },
+  };
+
+  // 1. Suggestion on empty Wednesday 07:00 finds "Deep Work S.O.P." by shared hour
+  const cellSugs = computeCellAutoFillSuggestions({
+    schedulesByDate: schedules,
+    fechasSemanaActiva: fechas,
+    targetIsoDate: wedIso,
+    targetDia: 'Miércoles',
+    targetHora: 7,
+    draftActividad: '',
+  });
+  assert.ok(cellSugs.length >= 1);
+  assert.equal(cellSugs[0].patch.actividad, 'Deep Work S.O.P.');
+  assert.equal(cellSugs[0].dimension, 'hora');
+
+  // 2. Typing partial action name at a totally different hour finds shared action template
+  const actionSugs = computeCellAutoFillSuggestions({
+    schedulesByDate: schedules,
+    fechasSemanaActiva: fechas,
+    targetIsoDate: wedIso,
+    targetDia: 'Miércoles',
+    targetHora: 19,
+    draftActividad: 'Deep Work',
+  });
+  assert.ok(actionSugs.some((s) => s.patch.actividad === 'Deep Work S.O.P.'));
+
+  // 3. Related blocks from Monday 07:00 include same-hour week fill, contiguous 08:00 extension, and shared-action unification on Thursday 15:00
+  const related = computeRelatedBlocksToAutoFill({
+    schedulesByDate: schedules,
+    fechasSemanaActiva: fechas,
+    sourceIsoDate: monIso,
+    sourceDia: 'Lunes',
+    sourceHora: 7,
+    cell: schedules[monIso][7],
+  });
+  const syncActionProp = related.find((p) => p.mode === 'sync_shared_action');
+  assert.ok(syncActionProp);
+  const unified = applyAutoFillProposalToSchedules(schedules, syncActionProp);
+  assert.equal(unified.updatedCount, 1);
+  assert.equal(unified.nextSchedules[thuIso][15].categoria, '⚡ Productividad');
+  assert.equal(unified.nextSchedules[thuIso][15].descripcion, 'Sprint arquitectura');
+  assert.deepEqual(unified.nextSchedules[thuIso][15].costumbresActivas, ['Hidratación']);
+
+  // 4. Proactive weekly scanner detects the repeated 07:00 pattern and fills remaining empty days without overwriting occupied ones
+  const proactive = detectProactiveWeekAutoFillSuggestions({
+    schedulesByDate: unified.nextSchedules,
+    fechasSemanaActiva: fechas,
+  });
+  const hour7Prop = proactive.find((p) => p.dimension === 'hora');
+  assert.ok(hour7Prop);
+  const filled = applyAutoFillProposalToSchedules(unified.nextSchedules, hour7Prop);
+  assert.equal(filled.updatedCount, 5); // Mié, Jue, Vie, Sáb, Dom a las 07:00
+  assert.equal(filled.nextSchedules[wedIso][7].actividad, 'Deep Work S.O.P.');
+});
+
+test('habit bag serializes drag payloads and drops/removes habits on hours and day blocks', async () => {
+  const {
+    HABIT_DRAG_MIME,
+    applyHabitDropToDayBlock,
+    applyHabitDropToHourCell,
+    encodeHabitTextFallback,
+    extractDraggedHabitFromTransfer,
+    removeHabitFromHourCell,
+    serializeDraggedHabit,
+  } = await import('./habitBag');
+
+  const habit = { id: 'chr_1', nombre: 'Lectura 30 min', tipo: 'Hábito' as const };
+  const serialized = serializeDraggedHabit(habit);
+  const extractedCustom = extractDraggedHabitFromTransfer({
+    getData: (type: string) => (type === HABIT_DRAG_MIME ? serialized : ''),
+  });
+  assert.deepEqual(extractedCustom, habit);
+
+  const fallbackText = encodeHabitTextFallback(habit);
+  const extractedFallback = extractDraggedHabitFromTransfer({
+    getData: (type: string) => (type === 'text/plain' ? fallbackText : ''),
+  });
+  assert.deepEqual(extractedFallback, habit);
+
+  // Drop onto empty hour assigns smart category + activity + active habit
+  const drop1 = applyHabitDropToHourCell({
+    schedulesByDate: {},
+    isoDate: '2026-12-22',
+    hora: 6,
+    habit,
+    categorias: CANONES_PRECONFIGURADOS,
+  });
+  assert.equal(drop1.added, true);
+  assert.equal(drop1.assignedAsPrimaryActivity, true);
+  assert.equal(drop1.nextSchedules['2026-12-22'][6].actividad, 'Lectura 30 min');
+  assert.notEqual(drop1.nextSchedules['2026-12-22'][6].categoria, 'Sin Asignar');
+  assert.deepEqual(drop1.nextSchedules['2026-12-22'][6].costumbresActivas, ['Lectura 30 min']);
+
+  // Duplicate drop onto same hour is idempotent
+  const dropDup = applyHabitDropToHourCell({
+    schedulesByDate: drop1.nextSchedules,
+    isoDate: '2026-12-22',
+    hora: 6,
+    habit,
+    categorias: CANONES_PRECONFIGURADOS,
+  });
+  assert.equal(dropDup.added, false);
+  assert.equal(dropDup.alreadyPresent, true);
+
+  // Dropping onto a Day Block (05:00-08:00 where 06:00 is already occupied) chooses first free hour (05:00)
+  const blockDrop = applyHabitDropToDayBlock({
+    schedulesByDate: drop1.nextSchedules,
+    isoDate: '2026-12-22',
+    blockHours: [5, 6, 7, 8],
+    habit: { id: 'chr_2', nombre: 'Hidratación consciente', tipo: 'Costumbre' },
+    categorias: CANONES_PRECONFIGURADOS,
+  });
+  assert.equal(blockDrop.added, true);
+  assert.equal(blockDrop.targetHora, 5);
+  assert.equal(blockDrop.nextSchedules['2026-12-22'][5].actividad, 'Hidratación consciente');
+
+  // Removing habit cleans costumbresActivas
+  const afterRemove = removeHabitFromHourCell({
+    schedulesByDate: blockDrop.nextSchedules,
+    isoDate: '2026-12-22',
+    hora: 6,
+    habitName: 'Lectura 30 min',
+  });
+  assert.deepEqual(afterRemove['2026-12-22'][6].costumbresActivas, []);
+});
+
+test('snapshot validation and contentKey support dailyCalendarSync, internal_fast trigger, and bloquesDia view', async () => {
+  const { crearSnapshotInicial } = await import('./validation');
+  const { computeSnapshotContentKey } = await import('./cloudSync');
+  const { getDefaultDailyCalendarSyncConfig } = await import('./googleCalendarDailySync');
+
+  const snap = crearSnapshotInicial(2026);
+  snap.dailyCalendarSync = {
+    ...getDefaultDailyCalendarSyncConfig(),
+    dedicatedCalendarName: 'S.O.P. Agenda Dedicada',
+    lastSyncedDateIso: '2026-12-22',
+    lastSyncedAt: '2026-12-22T10:00:00.000Z',
+    lastPushCount: 4,
+    lastPullCount: 1,
+  };
+  snap.syncMeta = {
+    deviceId: 'dev_fast_1',
+    deviceLabel: 'Navegador Casa',
+    savedAt: '2026-12-22T10:00:01.000Z',
+    contentKey: 'k_fast_1',
+    trigger: 'internal_fast',
+    slotLabel: 'Guardado interno rápido',
+  };
+
+  const validated = validarSnapshotImportado(JSON.parse(JSON.stringify(snap)));
+  assert.equal(validated.ok, true);
+  assert.equal(validated.data?.dailyCalendarSync?.dedicatedCalendarName, 'S.O.P. Agenda Dedicada');
+  assert.equal(validated.data?.syncMeta?.trigger, 'internal_fast');
+
+  // Volatile daily sync telemetry must NOT mutate snapshot contentKey
+  const key1 = computeSnapshotContentKey(snap);
+  const snapWithUpdatedTelemetry = {
+    ...snap,
+    dailyCalendarSync: {
+      ...snap.dailyCalendarSync,
+      lastSyncedAt: '2026-12-22T18:30:00.000Z',
+      lastPushCount: 19,
+      lastPullCount: 7,
+      lastError: 'Temporary network timeout',
+      updatedAt: '2026-12-22T18:30:00.000Z',
+    },
+  };
+  const key2 = computeSnapshotContentKey(snapWithUpdatedTelemetry);
+  assert.equal(key1, key2);
+
+  // Changing actual user config (dedicatedCalendarName) MUST update contentKey
+  const snapWithRenamedCal = {
+    ...snap,
+    dailyCalendarSync: {
+      ...snap.dailyCalendarSync,
+      dedicatedCalendarName: 'S.O.P. Otro Calendario',
+    },
+  };
+  assert.notEqual(computeSnapshotContentKey(snapWithRenamedCal), key1);
+});

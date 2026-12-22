@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   ArrowLeft,
   BellRing,
@@ -8,10 +8,13 @@ import {
   Copy,
   ExternalLink,
   FileText,
+  Hand,
   Hash,
   MapPin,
+  Sparkles,
   Tag,
   Target,
+  Wand2,
   X,
 } from 'lucide-react';
 import { ALCANCES, BTN, CARD, DIAS, HORAS, INP, MESES, PRIORIDADES } from '../constants/catalogs';
@@ -24,8 +27,14 @@ import type {
   FechaDiaInfo,
   MinutesByDateHour,
   Prioridad,
+  SchedulesByDate,
   TipoAsignacion,
 } from '../types/sop';
+import {
+  computeCellAutoFillSuggestions,
+  computeRelatedBlocksToAutoFill,
+  type BatchAutoFillProposal,
+} from '../utils/blockAutoFill';
 import { BLOCK_NOTE_META } from '../utils/blockReminders';
 import { generarHorasDeBloque, obtenerMinutoDeHora } from '../utils/dates';
 import {
@@ -36,6 +45,10 @@ import {
   formatDriveTag,
   parseCalendarEventSpecialistInfo,
 } from '../utils/googleCalendar';
+import {
+  extractDraggedHabitFromTransfer,
+  type DraggedHabitPayload,
+} from '../utils/habitBag';
 import {
   MAX_MINUTE_COLORS,
   findMinutesAtCapacity,
@@ -87,6 +100,11 @@ interface HourCommandCenterProps {
     summary: string;
     description: string;
   }) => void;
+  schedulesByDate?: SchedulesByDate;
+  fechasSemanaActiva?: Record<DiaNombre, FechaDiaInfo>;
+  onApplyAutoFillBatch?: (proposal: BatchAutoFillProposal) => void;
+  activeTouchHabit?: DraggedHabitPayload | null;
+  onDropHabitOnCurrentHour?: (habit: DraggedHabitPayload) => void;
 }
 
 export function HourCommandCenter({
@@ -120,6 +138,11 @@ export function HourCommandCenter({
   onChangeReminderCategory,
   onOpenReminderCatalog,
   onOpenCalendarForHour,
+  schedulesByDate,
+  fechasSemanaActiva,
+  onApplyAutoFillBatch,
+  activeTouchHabit,
+  onDropHabitOnCurrentHour,
 }: HourCommandCenterProps) {
   const [subMinDesde, setSubMinDesde] = useState(0);
   const [subMinHasta, setSubMinHasta] = useState(14);
@@ -128,12 +151,54 @@ export function HourCommandCenter({
   const [subMinCat, setSubMinCat] = useState('⚡ Productividad');
   const [nuevaSeleccionTexto, setNuevaSeleccionTexto] = useState('');
   const [driveDocDraft, setDriveDocDraft] = useState('');
+  const [habitZoneDragOver, setHabitZoneDragOver] = useState(false);
 
   const [clonModo, setClonModo] = useState<'rango' | 'multiple'>('rango');
   const [clonDesde, setClonDesde] = useState(7);
   const [clonHasta, setClonHasta] = useState(11);
   const [clonHorasSel, setClonHorasSel] = useState<number[]>([]);
   const [clonDiasSel, setClonDiasSel] = useState<DiaNombre[]>([]);
+
+  const autoFillSuggestions = useMemo(() => {
+    if (!schedulesByDate || !fechasSemanaActiva) return [];
+    return computeCellAutoFillSuggestions({
+      schedulesByDate,
+      fechasSemanaActiva,
+      targetIsoDate: fechaDiaActivo.isoDate,
+      targetDia: selectedDia,
+      targetHora: selectedHora,
+      draftActividad: currentHourData.actividad,
+      draftCategoria: currentHourData.categoria,
+      maxResults: 5,
+    });
+  }, [
+    schedulesByDate,
+    fechasSemanaActiva,
+    fechaDiaActivo.isoDate,
+    selectedDia,
+    selectedHora,
+    currentHourData.actividad,
+    currentHourData.categoria,
+  ]);
+
+  const relatedAutoFillProposals = useMemo(() => {
+    if (!schedulesByDate || !fechasSemanaActiva) return [];
+    return computeRelatedBlocksToAutoFill({
+      schedulesByDate,
+      fechasSemanaActiva,
+      sourceIsoDate: fechaDiaActivo.isoDate,
+      sourceDia: selectedDia,
+      sourceHora: selectedHora,
+      cell: currentHourData,
+    });
+  }, [
+    schedulesByDate,
+    fechasSemanaActiva,
+    fechaDiaActivo.isoDate,
+    selectedDia,
+    selectedHora,
+    currentHourData,
+  ]);
 
   const parsedSpecialist = parseCalendarEventSpecialistInfo(
     currentHourData.actividad,
@@ -251,6 +316,77 @@ export function HourCommandCenter({
           value={currentHourData.descripcion}
           onChange={(e) => onUpdateHour({ descripcion: e.target.value })}
         />
+
+        {(autoFillSuggestions.length > 0 || relatedAutoFillProposals.length > 0) && (
+          <div className="rounded-xl border border-amber-200/80 dark:border-amber-800/70 bg-amber-50/60 dark:bg-amber-950/30 p-3 space-y-2.5">
+            {autoFillSuggestions.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-bold text-amber-950 dark:text-amber-200 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                  <span>Sugerencias de rellenado automático (bloques que comparten hora, día o acción)</span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {autoFillSuggestions.map((sug) => (
+                    <button
+                      key={sug.id}
+                      type="button"
+                      onClick={() =>
+                        onUpdateHour({
+                          categoria: sug.patch.categoria,
+                          actividad: sug.patch.actividad,
+                          descripcion: sug.patch.descripcion || currentHourData.descripcion,
+                          prioridad: sug.patch.prioridad,
+                          costumbresActivas: Array.from(
+                            new Set([
+                              ...(currentHourData.costumbresActivas || []),
+                              ...sug.patch.costumbresActivas,
+                            ])
+                          ),
+                          ...(sug.patch.tipoNota ? { tipoNota: sug.patch.tipoNota } : {}),
+                          ...(sug.patch.categoriaRecordatorio
+                            ? { categoriaRecordatorio: sug.patch.categoriaRecordatorio }
+                            : {}),
+                        })
+                      }
+                      className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-amber-100/80 dark:hover:bg-amber-900/50 border border-amber-200 dark:border-amber-800 text-xs text-left cursor-pointer transition-colors"
+                    >
+                      <span className="font-bold text-slate-900 dark:text-slate-100">
+                        {sug.patch.actividad || sug.patch.categoria}
+                      </span>
+                      <span className="text-[11px] text-amber-800 dark:text-amber-300">
+                        {' '}
+                        · {sug.reason}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {relatedAutoFillProposals.length > 0 && onApplyAutoFillBatch && (
+              <div className="space-y-1.5 pt-1 border-t border-amber-200/60 dark:border-amber-800/50">
+                <div className="text-[11px] font-bold text-indigo-900 dark:text-indigo-200 flex items-center gap-1.5">
+                  <Wand2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+                  <span>Propagar / rellenar bloques relacionados en un toque</span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {relatedAutoFillProposals.map((prop) => (
+                    <button
+                      key={prop.id}
+                      type="button"
+                      onClick={() => onApplyAutoFillBatch(prop)}
+                      title={prop.subtitle}
+                      className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shadow-2xs"
+                    >
+                      <Clock className="w-3 h-3" aria-hidden="true" />
+                      <span>{prop.title}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Clasificación del bloque: Recordatorio semanal, Pendiente o Tarea + Tipo de recordatorio */}
         {(() => {
@@ -908,10 +1044,57 @@ export function HourCommandCenter({
         })}
       </div>
 
-      <div className={`${CARD} space-y-3`}>
-        <h3 className="text-xs font-bold text-slate-700 dark:text-slate-200">
-          Hábitos, Costumbres y Micro-objetivos de esta hora
-        </h3>
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+          if (!habitZoneDragOver) setHabitZoneDragOver(true);
+        }}
+        onDragLeave={() => setHabitZoneDragOver(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setHabitZoneDragOver(false);
+          const habit = extractDraggedHabitFromTransfer(e.dataTransfer);
+          if (habit) {
+            if (onDropHabitOnCurrentHour) {
+              onDropHabitOnCurrentHour(habit);
+            } else if (!(currentHourData.costumbresActivas || []).includes(habit.nombre)) {
+              onUpdateHour({
+                costumbresActivas: [...(currentHourData.costumbresActivas || []), habit.nombre],
+              });
+            }
+          }
+        }}
+        className={`${CARD} space-y-3 transition-all ${
+          habitZoneDragOver ? 'ring-2 ring-emerald-500 bg-emerald-50/40 dark:bg-emerald-950/30' : ''
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-xs font-bold text-slate-700 dark:text-slate-200">
+            Hábitos, Costumbres y Micro-objetivos de esta hora (suelta aquí desde la Bolsa)
+          </h3>
+          {activeTouchHabit && (
+            <button
+              type="button"
+              onClick={() => {
+                if (onDropHabitOnCurrentHour) {
+                  onDropHabitOnCurrentHour(activeTouchHabit);
+                } else if (!(currentHourData.costumbresActivas || []).includes(activeTouchHabit.nombre)) {
+                  onUpdateHour({
+                    costumbresActivas: [
+                      ...(currentHourData.costumbresActivas || []),
+                      activeTouchHabit.nombre,
+                    ],
+                  });
+                }
+              }}
+              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Hand className="w-3 h-3" aria-hidden="true" />
+              <span>Soltar "{activeTouchHabit.nombre}" aquí</span>
+            </button>
+          )}
+        </div>
         <div className="flex flex-wrap gap-1.5">
           {catalogoCHR.map((item) => {
             const active = (currentHourData.costumbresActivas || []).includes(item.nombre);
