@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Calendar,
@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Clock,
   CloudUpload,
+  ExternalLink,
   Loader2,
   RefreshCw,
   ShieldAlert,
@@ -29,14 +30,27 @@ import {
   buildLocalWeekCalendarPreview,
   executeCalendarPushPlan,
   listCalendarEventsForRange,
-  listUserCalendars,
+  listUserCalendarsWithFallback,
   planPushWeekToCalendar,
+  verifyUploadedCalendarEvents,
   type GoogleCalendarEventItem,
   type GoogleCalendarListItem,
   type PushPlanItem,
   type PushWeekPlan,
+  type UploadedCalendarPushItem,
+  type VerifyUploadedEventsResult,
 } from '../utils/googleCalendar';
 import { resolveTargetCalendarForWeeklySync } from '../utils/googleCalendarWeeklySync';
+
+interface CalendarVerificationReceipt {
+  calendarName: string;
+  calendarId: string;
+  createdCount: number;
+  updatedCount: number;
+  uploadedItems: UploadedCalendarPushItem[];
+  verification: VerifyUploadedEventsResult | null;
+  verificationError: string | null;
+}
 
 interface CalendarSaveConfirmModalProps {
   open: boolean;
@@ -55,6 +69,8 @@ interface CalendarSaveConfirmModalProps {
     nextSchedules: SchedulesByDate;
     createdCount: number;
     updatedCount: number;
+    verifiedCount?: number;
+    verifiedTotal?: number;
     calendarId: string;
     calendarName: string;
     uploadedAtIso: string;
@@ -82,7 +98,11 @@ export function CalendarSaveConfirmModal({
   const durSelectId = useId();
   const promptToggleId = useId();
 
+  const weeklySyncConfigRef = useRef(weeklySyncConfig);
+  weeklySyncConfigRef.current = weeklySyncConfig;
+
   const [calendars, setCalendars] = useState<GoogleCalendarListItem[]>([]);
+  const [usedPrimaryFallback, setUsedPrimaryFallback] = useState(false);
   const [selectedCalendarId, setSelectedCalendarId] = useState<string>('');
   const [durationMinutes, setDurationMinutes] = useState<number>(
     weeklySyncConfig.durationMinutes === 30 || weeklySyncConfig.durationMinutes === 60
@@ -98,6 +118,8 @@ export function CalendarSaveConfirmModal({
     null
   );
   const [expandedSlotKey, setExpandedSlotKey] = useState<string | null>(null);
+  const [verificationReceipt, setVerificationReceipt] =
+    useState<CalendarVerificationReceipt | null>(null);
 
   const weekStartIso = fechasSemanaActiva.Lunes.isoDate;
   const weekEndIso = fechasSemanaActiva.Domingo.isoDate;
@@ -169,13 +191,17 @@ export function CalendarSaveConfirmModal({
       setProgress(null);
       setExpandedSlotKey(null);
       setRemoteEvents(null);
+      setVerificationReceipt(null);
+      setUsedPrimaryFallback(false);
     }
   }, [open]);
 
   // Cargar lista de calendarios (solo lectura) si el modal está abierto y hay token
+  // Nota: se lee weeklySyncConfig desde ref para evitar recargas al cambiar el dropdown o checkbox.
   useEffect(() => {
     if (!open || !accessToken) {
       setCalendars([]);
+      setUsedPrimaryFallback(false);
       setSelectedCalendarId('');
       setRemoteEvents(null);
       return;
@@ -184,12 +210,13 @@ export function CalendarSaveConfirmModal({
     setLoadingCalendars(true);
     setApiError(null);
 
-    listUserCalendars(accessToken)
-      .then((list) => {
+    listUserCalendarsWithFallback(accessToken)
+      .then(({ calendars: list, usedPrimaryFallback: fallbackUsed }) => {
         if (!active) return;
         setCalendars(list);
+        setUsedPrimaryFallback(fallbackUsed);
         const preferred = resolveTargetCalendarForWeeklySync(list, {
-          ...weeklySyncConfig,
+          ...weeklySyncConfigRef.current,
           scope: 'all_assigned',
         });
         setSelectedCalendarId(preferred?.id || list[0]?.id || '');
@@ -205,7 +232,7 @@ export function CalendarSaveConfirmModal({
     return () => {
       active = false;
     };
-  }, [open, accessToken, weeklySyncConfig, handleApiError]);
+  }, [open, accessToken, handleApiError]);
 
   const loadRemoteWeekEvents = useCallback(
     async (token: string, calId: string) => {
@@ -256,6 +283,7 @@ export function CalendarSaveConfirmModal({
 
     setExecuting(true);
     setApiError(null);
+    setVerificationReceipt(null);
     setProgress({ completed: 0, total: livePlan.items.length, label: 'Iniciando envío…' });
 
     try {
@@ -273,8 +301,45 @@ export function CalendarSaveConfirmModal({
         },
       });
 
+      const succeeded = result.createdCount + result.updatedCount;
+      let verification: VerifyUploadedEventsResult | null = null;
+      let verificationError: string | null = null;
+
+      // Verificación real de lectura en Google Calendar tras la subida
+      if (result.uploadedItems.length > 0) {
+        setProgress({
+          completed: livePlan.items.length,
+          total: livePlan.items.length,
+          label: 'Verificando en vivo que los eventos quedaron en Google Calendar…',
+        });
+        try {
+          verification = await verifyUploadedCalendarEvents({
+            accessToken,
+            calendarId: selectedCalendar.id,
+            timeMinIso: buildLocalIsoDateTime(weekStartIso, 0, 0),
+            timeMaxIso: addMinutesToLocalDateTime(weekEndIso, 23, 59, 1),
+            expectedEventIds: result.uploadedItems.map((u) => u.eventId),
+          });
+          setRemoteEvents(verification.remoteEvents);
+        } catch (verifyErr) {
+          verificationError =
+            verifyErr instanceof Error
+              ? verifyErr.message
+              : 'No se pudo releer Google Calendar para confirmar los eventos.';
+        }
+
+        setVerificationReceipt({
+          calendarName: selectedCalendar.summary,
+          calendarId: selectedCalendar.id,
+          createdCount: result.createdCount,
+          updatedCount: result.updatedCount,
+          uploadedItems: result.uploadedItems,
+          verification,
+          verificationError,
+        });
+      }
+
       if (result.failedItems.length > 0) {
-        const succeeded = result.createdCount + result.updatedCount;
         const firstReason = result.failedItems[0]?.message || 'Error al subir evento';
         setApiError(
           succeeded > 0
@@ -286,6 +351,8 @@ export function CalendarSaveConfirmModal({
             nextSchedules: result.nextSchedules,
             createdCount: result.createdCount,
             updatedCount: result.updatedCount,
+            verifiedCount: verification?.verifiedCount,
+            verifiedTotal: verification?.expectedCount,
             calendarId: selectedCalendar.id,
             calendarName: selectedCalendar.summary,
             uploadedAtIso: result.uploadedAtIso,
@@ -298,6 +365,8 @@ export function CalendarSaveConfirmModal({
         nextSchedules: result.nextSchedules,
         createdCount: result.createdCount,
         updatedCount: result.updatedCount,
+        verifiedCount: verification?.verifiedCount,
+        verifiedTotal: verification?.expectedCount,
         calendarId: selectedCalendar.id,
         calendarName: selectedCalendar.summary,
         uploadedAtIso: result.uploadedAtIso,
@@ -311,6 +380,11 @@ export function CalendarSaveConfirmModal({
   };
 
   const effectiveError = apiError || connectError;
+  const allUploadedAndVerified = Boolean(
+    verificationReceipt &&
+      livePlan.items.length === 0 &&
+      !effectiveError
+  );
 
   return (
     <div
@@ -376,6 +450,7 @@ export function CalendarSaveConfirmModal({
                     onChange={(e) => {
                       const nextId = e.target.value;
                       setSelectedCalendarId(nextId);
+                      setVerificationReceipt(null);
                       const found = calendars.find((c) => c.id === nextId);
                       if (found) {
                         onUpdateWeeklySyncConfig({
@@ -404,11 +479,12 @@ export function CalendarSaveConfirmModal({
                   <button
                     type="button"
                     disabled={loadingRemoteEvents || executing || !selectedCalendarId}
-                    onClick={() =>
-                      accessToken &&
-                      selectedCalendarId &&
-                      void loadRemoteWeekEvents(accessToken, selectedCalendarId)
-                    }
+                    onClick={() => {
+                      setVerificationReceipt(null);
+                      if (accessToken && selectedCalendarId) {
+                        void loadRemoteWeekEvents(accessToken, selectedCalendarId);
+                      }
+                    }}
                     aria-label="Actualizar comparación con Google Calendar"
                     className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer disabled:opacity-50 shrink-0"
                   >
@@ -418,6 +494,11 @@ export function CalendarSaveConfirmModal({
                     />
                   </button>
                 </div>
+                {usedPrimaryFallback && (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Usando tu calendario principal por defecto (sin lista de calendarios secundarios).
+                  </p>
+                )}
               </div>
 
               <div className="space-y-1">
@@ -509,6 +590,101 @@ export function CalendarSaveConfirmModal({
             </div>
           )}
 
+          {/* Comprobante de verificación real post-subida en Google Calendar */}
+          {verificationReceipt && (
+            <div
+              className={`rounded-xl border p-3.5 space-y-2.5 text-xs ${
+                verificationReceipt.verification?.allVerified
+                  ? 'bg-emerald-50/80 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/80 text-emerald-950 dark:text-emerald-100'
+                  : 'bg-amber-50/80 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/80 text-amber-950 dark:text-amber-100'
+              }`}
+            >
+              <div className="flex items-start gap-2">
+                {verificationReceipt.verification?.allVerified ? (
+                  <CheckCircle2
+                    className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <AlertTriangle
+                    className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                )}
+                <div className="space-y-0.5 leading-relaxed">
+                  {verificationReceipt.verification ? (
+                    verificationReceipt.verification.allVerified ? (
+                      <div className="font-bold">
+                        Verificado en Google Calendar: {verificationReceipt.verification.verifiedCount}{' '}
+                        de {verificationReceipt.verification.expectedCount}{' '}
+                        {verificationReceipt.verification.expectedCount === 1
+                          ? 'evento confirmado'
+                          : 'eventos confirmados'}{' '}
+                        en "{verificationReceipt.calendarName}"
+                      </div>
+                    ) : (
+                      <div className="font-bold">
+                        Verificación parcial: {verificationReceipt.verification.verifiedCount} de{' '}
+                        {verificationReceipt.verification.expectedCount} evento(s) visibles en "
+                        {verificationReceipt.calendarName}" ({verificationReceipt.verification.missingIds.length}{' '}
+                        sin confirmar aún)
+                      </div>
+                    )
+                  ) : (
+                    <div className="font-bold">
+                      Envío completado ({verificationReceipt.createdCount} creados,{' '}
+                      {verificationReceipt.updatedCount} actualizados), pero no se pudo releer
+                      Google Calendar para confirmar.
+                    </div>
+                  )}
+                  <div className="text-[11px] opacity-85">
+                    {verificationReceipt.verificationError
+                      ? verificationReceipt.verificationError
+                      : `${verificationReceipt.createdCount} creado(s), ${verificationReceipt.updatedCount} actualizado(s). Abre cualquiera para comprobarlo directamente en Google Calendar:`}
+                  </div>
+                </div>
+              </div>
+
+              {verificationReceipt.uploadedItems.length > 0 && (
+                <div className="rounded-lg bg-white/90 dark:bg-slate-900/85 border border-slate-200/80 dark:border-slate-700/80 divide-y divide-slate-200/70 dark:divide-slate-800 max-h-44 overflow-y-auto">
+                  {verificationReceipt.uploadedItems.map((item) => {
+                    const verifiedEv = verificationReceipt.verification?.verifiedById[item.eventId];
+                    const openHref = verifiedEv?.htmlLink || item.htmlLink;
+                    const hourRange = `${String(item.hora).padStart(2, '0')}:00`;
+                    return (
+                      <div
+                        key={item.slotKey}
+                        className="px-2.5 py-2 flex items-center justify-between gap-2 text-[11px]"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                            {verifiedEv ? '✓ ' : ''}
+                            {item.summary}
+                          </div>
+                          <div className="text-slate-500 dark:text-slate-400">
+                            {item.dia} {item.isoDate} · {hourRange} ·{' '}
+                            {item.action === 'create' ? 'Creado' : 'Actualizado'}
+                          </div>
+                        </div>
+                        {openHref && (
+                          <a
+                            href={openHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 font-semibold shrink-0 transition-colors"
+                          >
+                            <span>Abrir</span>
+                            <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                          </a>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Resumen de horas y detalles */}
           {loadingRemoteEvents ? (
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 flex items-center justify-center gap-2 text-xs text-slate-600 dark:text-slate-300">
@@ -516,19 +692,21 @@ export function CalendarSaveConfirmModal({
               <span>Comparando tus horas y detalles con Google Calendar…</span>
             </div>
           ) : livePlan.items.length === 0 ? (
-            <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 p-3.5 flex items-start gap-2.5 text-xs text-emerald-900 dark:text-emerald-200">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" aria-hidden="true" />
-              <div>
-                {livePlan.unchangedCount > 0 ? (
-                  <>
-                    Todas las horas configuradas ({livePlan.unchangedCount}) y sus detalles ya están
-                    al día en <strong>"{selectedCalendar?.summary || 'Google Calendar'}"</strong>.
-                  </>
-                ) : (
-                  <>No hay horas con actividades o detalles configurados en esta semana.</>
-                )}
+            !verificationReceipt && (
+              <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 p-3.5 flex items-start gap-2.5 text-xs text-emerald-900 dark:text-emerald-200">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" aria-hidden="true" />
+                <div>
+                  {livePlan.unchangedCount > 0 ? (
+                    <>
+                      Todas las horas configuradas ({livePlan.unchangedCount}) y sus detalles ya están
+                      al día en <strong>"{selectedCalendar?.summary || 'Google Calendar'}"</strong>.
+                    </>
+                  ) : (
+                    <>No hay horas con actividades o detalles configurados en esta semana.</>
+                  )}
+                </div>
               </div>
-            </div>
+            )
           ) : (
             <div className="space-y-2.5">
               {/* Métricas claras */}
@@ -684,39 +862,53 @@ export function CalendarSaveConfirmModal({
 
         {/* Footer */}
         <div className="px-4 sm:px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/80 flex flex-wrap items-center justify-end gap-2 shrink-0">
-          <button
-            type="button"
-            disabled={executing}
-            onClick={onClose}
-            className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50 transition-colors"
-          >
-            Solo guardar en S.O.P.
-          </button>
-
-          {accessToken && (
+          {allUploadedAndVerified ? (
             <button
               type="button"
-              disabled={
-                executing ||
-                loadingCalendars ||
-                loadingRemoteEvents ||
-                !selectedCalendar ||
-                livePlan.items.length === 0
-              }
-              onClick={() => void handleConfirmPush()}
+              disabled={executing}
+              onClick={onClose}
               className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
             >
-              {executing ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <CloudUpload className="w-3.5 h-3.5" aria-hidden="true" />
-              )}
-              <span>
-                {executing
-                  ? 'Enviando…'
-                  : `Confirmar y enviar (${livePlan.items.length})`}
-              </span>
+              <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Listo · Cerrar</span>
             </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                disabled={executing}
+                onClick={onClose}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50 transition-colors"
+              >
+                Solo guardar en S.O.P.
+              </button>
+
+              {accessToken && (
+                <button
+                  type="button"
+                  disabled={
+                    executing ||
+                    loadingCalendars ||
+                    loadingRemoteEvents ||
+                    !selectedCalendar ||
+                    livePlan.items.length === 0
+                  }
+                  onClick={() => void handleConfirmPush()}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
+                >
+                  {executing ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <CloudUpload className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                  <span>
+                    {executing
+                      ? 'Enviando…'
+                      : `Confirmar y enviar (${livePlan.items.length})`}
+                  </span>
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>

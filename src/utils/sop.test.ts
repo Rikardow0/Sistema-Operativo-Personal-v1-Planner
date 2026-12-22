@@ -3450,6 +3450,269 @@ test('buildConflictInspection extracts full untruncated content and exact diffs 
   assert.equal(inspection.counts.strategyDiff, 2); // 1 enfoque diff + finances changed
 });
 
+test('listUserCalendarsWithFallback falls back to primary on 403 or empty list but throws on 401', async () => {
+  const {
+    GoogleCalendarApiError,
+    PRIMARY_FALLBACK_CALENDAR,
+    listUserCalendarsWithFallback,
+  } = await import('./googleCalendar');
+
+  const originalFetch = globalThis.fetch;
+  try {
+    // Case 1: 403 insufficientPermissions on calendarList -> clean fallback to primary
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 403,
+            message: 'Request had insufficient authentication scopes.',
+            errors: [{ reason: 'insufficientPermissions', message: 'Insufficient Permission' }],
+          },
+        }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } }
+      )) as typeof fetch;
+
+    const res403 = await listUserCalendarsWithFallback('test-token');
+    assert.equal(res403.usedPrimaryFallback, true);
+    assert.equal(res403.calendars.length, 1);
+    assert.equal(res403.calendars[0].id, PRIMARY_FALLBACK_CALENDAR.id);
+
+    // Case 2: 200 with empty items -> fallback to primary
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ items: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch;
+
+    const resEmpty = await listUserCalendarsWithFallback('test-token');
+    assert.equal(resEmpty.usedPrimaryFallback, true);
+    assert.equal(resEmpty.calendars[0].id, 'primary');
+
+    // Case 3: 401 unauthorized -> must still throw auth error so user reconnects
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({ error: { code: 401, message: 'Invalid Credentials' } }),
+        { status: 401, headers: { 'Content-Type': 'application/json' } }
+      )) as typeof fetch;
+
+    await assert.rejects(
+      () => listUserCalendarsWithFallback('expired-token'),
+      (err: unknown) => err instanceof GoogleCalendarApiError && err.isAuthError === true
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('executeCalendarPushPlan + verifyUploadedCalendarEvents validates v3 payloads, tracks uploadedItems, and verifies readback', async () => {
+  const {
+    executeCalendarPushPlan,
+    updateCalendarEvent,
+    verifyUploadedCalendarEvents,
+  } = await import('./googleCalendar');
+
+  const originalFetch = globalThis.fetch;
+  const persistedRemoteEvents = new Map<string, Record<string, unknown>>();
+  let patchedEndGreaterThanStart = false;
+
+  try {
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method || 'GET').toUpperCase();
+
+      // POST create event
+      if (method === 'POST' && url.includes('/calendars/primary/events')) {
+        const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+        const startObj = body.start as { dateTime?: string; timeZone?: string };
+        const endObj = body.end as { dateTime?: string; timeZone?: string };
+        assert.ok(startObj?.dateTime && endObj?.dateTime);
+        assert.ok(Date.parse(endObj.dateTime) > Date.parse(startObj.dateTime));
+        const ev = {
+          id: 'gcal_created_900',
+          summary: body.summary,
+          description: body.description,
+          status: 'confirmed',
+          htmlLink: 'https://www.google.com/calendar/event?eid=gcal_created_900',
+          start: body.start,
+          end: body.end,
+          extendedProperties: body.extendedProperties,
+        };
+        persistedRemoteEvents.set(ev.id, ev);
+        return new Response(JSON.stringify(ev), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      // PATCH update event
+      if (method === 'PATCH' && url.includes('/calendars/primary/events/')) {
+        const eventId = decodeURIComponent(url.split('/events/')[1].split('?')[0]);
+        const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+        const startObj = body.start as { dateTime?: string } | undefined;
+        const endObj = body.end as { dateTime?: string } | undefined;
+        if (startObj?.dateTime && endObj?.dateTime) {
+          patchedEndGreaterThanStart = Date.parse(endObj.dateTime) > Date.parse(startObj.dateTime);
+        }
+        const ev = {
+          id: eventId,
+          summary: body.summary,
+          description: body.description,
+          status: 'confirmed',
+          htmlLink: `https://www.google.com/calendar/event?eid=${eventId}`,
+          start: body.start,
+          end: body.end,
+          extendedProperties: body.extendedProperties,
+        };
+        persistedRemoteEvents.set(eventId, ev);
+        return new Response(JSON.stringify(ev), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      // GET list events for readback verification
+      if (method === 'GET' && url.includes('/calendars/primary/events')) {
+        return new Response(
+          JSON.stringify({ items: Array.from(persistedRemoteEvents.values()) }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      return new Response(JSON.stringify({ error: { message: `Unhandled ${method} ${url}` } }), {
+        status: 500,
+      });
+    }) as typeof fetch;
+
+    // 1. Direct updateCalendarEvent guard against invalid endDateTime <= startDateTime
+    await updateCalendarEvent('test-token', 'primary', 'gcal_existing_800', {
+      summary: 'Bloque 8am actualizado',
+      startDateTime: '2026-12-22T08:00:00-05:00',
+      endDateTime: '2026-12-22T08:00:00-05:00', // equal to start -> must auto-adjust to +30 min
+    });
+    assert.equal(patchedEndGreaterThanStart, true);
+
+    // 2. Full push plan (1 create + 1 update)
+    const schedules: SchedulesByDate = {
+      '2026-12-22': {
+        8: {
+          ...crearCeldaHoraDefault(),
+          categoria: '⚡ Productividad',
+          actividad: 'Revisión estratégica',
+          gcalEventId: 'gcal_existing_800',
+        },
+        9: {
+          ...crearCeldaHoraDefault(),
+          categoria: '💼 Prácticas',
+          actividad: 'Sesión técnica',
+        },
+      },
+    };
+
+    const pushRes = await executeCalendarPushPlan({
+      accessToken: 'test-token',
+      calendarId: 'primary',
+      schedulesByDate: schedules,
+      plan: {
+        items: [
+          {
+            slotKey: '2026-12-22|8',
+            isoDate: '2026-12-22',
+            dia: 'Martes',
+            hora: 8,
+            action: 'update',
+            existingEventId: 'gcal_existing_800',
+            draft: {
+              summary: 'Revisión estratégica',
+              description: 'Notas detalladas de las 8am',
+              startDateTime: '2026-12-22T08:00:00-05:00',
+              endDateTime: '2026-12-22T09:00:00-05:00',
+              sopSlotKey: '2026-12-22|8',
+            },
+            isSpecialist: false,
+            minuteRangeCount: 0,
+            subBlockCount: 0,
+            detailCount: 2,
+            categoria: '⚡ Productividad',
+            estado: 'Pendiente',
+            prioridad: 'Alta',
+            tipoNota: null,
+            categoriaRecordatorio: '',
+          },
+          {
+            slotKey: '2026-12-22|9',
+            isoDate: '2026-12-22',
+            dia: 'Martes',
+            hora: 9,
+            action: 'create',
+            draft: {
+              summary: 'Sesión técnica',
+              description: 'Detalles de las 9am',
+              startDateTime: '2026-12-22T09:00:00-05:00',
+              endDateTime: '2026-12-22T10:00:00-05:00',
+              sopSlotKey: '2026-12-22|9',
+            },
+            isSpecialist: false,
+            minuteRangeCount: 0,
+            subBlockCount: 0,
+            detailCount: 1,
+            categoria: '💼 Prácticas',
+            estado: 'Pendiente',
+            prioridad: 'Media',
+            tipoNota: null,
+            categoriaRecordatorio: '',
+          },
+        ],
+        skippedProtectedCount: 0,
+        unchangedCount: 0,
+        totalMinuteRanges: 0,
+        validation: { valid: true, totalTokensInWindow: 0, warnings: [] },
+      },
+    });
+
+    assert.equal(pushRes.createdCount, 1);
+    assert.equal(pushRes.updatedCount, 1);
+    assert.equal(pushRes.failedItems.length, 0);
+    assert.equal(pushRes.uploadedItems.length, 2);
+    assert.equal(pushRes.uploadedItems[0].eventId, 'gcal_existing_800');
+    assert.equal(pushRes.uploadedItems[1].eventId, 'gcal_created_900');
+
+    // 3. Verify readback confirms 2/2 events
+    const verifiedAll = await verifyUploadedCalendarEvents({
+      accessToken: 'test-token',
+      calendarId: 'primary',
+      timeMinIso: '2026-12-21T00:00:00-05:00',
+      timeMaxIso: '2026-12-28T00:00:00-05:00',
+      expectedEventIds: pushRes.uploadedItems.map((u) => u.eventId),
+    });
+    assert.equal(verifiedAll.allVerified, true);
+    assert.equal(verifiedAll.verifiedCount, 2);
+    assert.equal(verifiedAll.missingIds.length, 0);
+    assert.equal(
+      verifiedAll.verifiedById['gcal_created_900']?.htmlLink,
+      'https://www.google.com/calendar/event?eid=gcal_created_900'
+    );
+
+    // 4. Verify readback catches missing or cancelled events
+    persistedRemoteEvents.set('gcal_created_900', {
+      ...persistedRemoteEvents.get('gcal_created_900'),
+      status: 'cancelled',
+    });
+    const verifiedPartial = await verifyUploadedCalendarEvents({
+      accessToken: 'test-token',
+      calendarId: 'primary',
+      timeMinIso: '2026-12-21T00:00:00-05:00',
+      timeMaxIso: '2026-12-28T00:00:00-05:00',
+      expectedEventIds: ['gcal_existing_800', 'gcal_created_900', 'never_created_id'],
+    });
+    assert.equal(verifiedPartial.allVerified, false);
+    assert.equal(verifiedPartial.verifiedCount, 1);
+    assert.deepEqual(verifiedPartial.missingIds, ['gcal_created_900', 'never_created_id']);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
 
 
 

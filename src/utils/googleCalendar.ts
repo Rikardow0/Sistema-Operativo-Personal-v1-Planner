@@ -715,6 +715,36 @@ export async function listUserCalendars(
   return Array.isArray(data.items) ? data.items : [];
 }
 
+export const PRIMARY_FALLBACK_CALENDAR: GoogleCalendarListItem = {
+  id: 'primary',
+  summary: 'Calendario principal',
+  primary: true,
+  accessRole: 'owner',
+};
+
+/**
+ * Obtiene los calendarios con permiso de escritura y, si el usuario solo concedió
+ * el permiso `calendar.events` (403 al listar `calendarList`) o la lista viene vacía,
+ * usa el calendario `primary` para no bloquear la subida de eventos.
+ */
+export async function listUserCalendarsWithFallback(accessToken: string): Promise<{
+  calendars: GoogleCalendarListItem[];
+  usedPrimaryFallback: boolean;
+}> {
+  try {
+    const list = await listUserCalendars(accessToken);
+    if (list.length > 0) {
+      return { calendars: list, usedPrimaryFallback: false };
+    }
+    return { calendars: [PRIMARY_FALLBACK_CALENDAR], usedPrimaryFallback: true };
+  } catch (err) {
+    if (err instanceof GoogleCalendarApiError && err.isPermissionError) {
+      return { calendars: [PRIMARY_FALLBACK_CALENDAR], usedPrimaryFallback: true };
+    }
+    throw err;
+  }
+}
+
 /**
  * Crea un nuevo calendario secundario dedicado en la cuenta de Google del usuario
  * para modificar y empatar bloques de S.O.P. sin alterar su calendario personal principal.
@@ -855,14 +885,19 @@ export async function updateCalendarEvent(
     body.description = cleanDesc;
   }
   if (patch.startDateTime !== undefined) {
-    body.start = tz
-      ? { dateTime: patch.startDateTime, timeZone: tz }
-      : { dateTime: patch.startDateTime };
+    const cleanStart = String(patch.startDateTime).trim();
+    body.start = tz ? { dateTime: cleanStart, timeZone: tz } : { dateTime: cleanStart };
   }
   if (patch.endDateTime !== undefined) {
-    body.end = tz
-      ? { dateTime: patch.endDateTime, timeZone: tz }
-      : { dateTime: patch.endDateTime };
+    let cleanEnd = String(patch.endDateTime).trim();
+    if (patch.startDateTime !== undefined) {
+      const startMs = Date.parse(String(patch.startDateTime));
+      const endMs = Date.parse(cleanEnd);
+      if (Number.isFinite(startMs) && (!Number.isFinite(endMs) || endMs <= startMs)) {
+        cleanEnd = new Date(startMs + 60 * 60 * 1000).toISOString();
+      }
+    }
+    body.end = tz ? { dateTime: cleanEnd, timeZone: tz } : { dateTime: cleanEnd };
   }
   if (patch.sopSlotKey) {
     body.extendedProperties = {
@@ -1441,12 +1476,85 @@ export interface FailedCalendarPushItem {
   message: string;
 }
 
+export interface UploadedCalendarPushItem {
+  slotKey: string;
+  isoDate: string;
+  dia: DiaNombre;
+  hora: number;
+  eventId: string;
+  summary: string;
+  startDateTime: string;
+  endDateTime: string;
+  htmlLink?: string;
+  action: 'create' | 'update';
+}
+
 export interface ExecuteCalendarPushResult {
   nextSchedules: SchedulesByDate;
   createdCount: number;
   updatedCount: number;
+  uploadedItems: UploadedCalendarPushItem[];
   failedItems: FailedCalendarPushItem[];
   uploadedAtIso: string;
+}
+
+export interface VerifyUploadedEventsResult {
+  expectedCount: number;
+  verifiedCount: number;
+  allVerified: boolean;
+  missingIds: string[];
+  verifiedEvents: GoogleCalendarEventItem[];
+  verifiedById: Record<string, GoogleCalendarEventItem>;
+  remoteEvents: GoogleCalendarEventItem[];
+}
+
+/**
+ * Comprueba leyendo directamente desde Google Calendar API que los eventos recién
+ * subidos existan realmente en el calendario destino.
+ */
+export async function verifyUploadedCalendarEvents(params: {
+  accessToken: string;
+  calendarId: string;
+  timeMinIso: string;
+  timeMaxIso: string;
+  expectedEventIds: string[];
+}): Promise<VerifyUploadedEventsResult> {
+  const uniqueExpected = Array.from(
+    new Set(params.expectedEventIds.map((id) => String(id || '').trim()).filter(Boolean))
+  );
+  const remoteEvents = await listCalendarEventsForRange(
+    params.accessToken,
+    params.calendarId,
+    params.timeMinIso,
+    params.timeMaxIso
+  );
+  const byId = new Map<string, GoogleCalendarEventItem>();
+  for (const ev of remoteEvents) {
+    if (ev.id && ev.status !== 'cancelled') {
+      byId.set(ev.id, ev);
+    }
+  }
+  const verifiedEvents: GoogleCalendarEventItem[] = [];
+  const verifiedById: Record<string, GoogleCalendarEventItem> = {};
+  const missingIds: string[] = [];
+  for (const id of uniqueExpected) {
+    const found = byId.get(id);
+    if (found) {
+      verifiedEvents.push(found);
+      verifiedById[id] = found;
+    } else {
+      missingIds.push(id);
+    }
+  }
+  return {
+    expectedCount: uniqueExpected.length,
+    verifiedCount: verifiedEvents.length,
+    allVerified: uniqueExpected.length > 0 && missingIds.length === 0,
+    missingIds,
+    verifiedEvents,
+    verifiedById,
+    remoteEvents,
+  };
 }
 
 /**
@@ -1474,6 +1582,7 @@ export async function executeCalendarPushPlan(params: {
   const nextSchedules: SchedulesByDate = { ...schedulesByDate };
   let createdCount = 0;
   let updatedCount = 0;
+  const uploadedItems: UploadedCalendarPushItem[] = [];
   const failedItems: FailedCalendarPushItem[] = [];
   const uploadedAtIso = new Date().toISOString();
   const total = plan.items.length;
@@ -1487,6 +1596,7 @@ export async function executeCalendarPushPlan(params: {
 
     try {
       let resultEv: GoogleCalendarEventItem;
+      let resolvedAction: 'create' | 'update' = item.action;
       if (item.action === 'update' && item.existingEventId) {
         try {
           resultEv = await updateCalendarEvent(accessToken, calendarId, item.existingEventId, {
@@ -1498,6 +1608,7 @@ export async function executeCalendarPushPlan(params: {
             sopSlotKey: item.draft.sopSlotKey,
           });
           updatedCount++;
+          resolvedAction = 'update';
         } catch (updateErr) {
           if (
             updateErr instanceof GoogleCalendarApiError &&
@@ -1506,6 +1617,7 @@ export async function executeCalendarPushPlan(params: {
             // El evento previo ya no existe en este calendario: crear uno nuevo limpiamente
             resultEv = await createCalendarEvent(accessToken, calendarId, item.draft);
             createdCount++;
+            resolvedAction = 'create';
           } else {
             throw updateErr;
           }
@@ -1513,7 +1625,21 @@ export async function executeCalendarPushPlan(params: {
       } else {
         resultEv = await createCalendarEvent(accessToken, calendarId, item.draft);
         createdCount++;
+        resolvedAction = 'create';
       }
+
+      uploadedItems.push({
+        slotKey: item.slotKey,
+        isoDate: item.isoDate,
+        dia: item.dia,
+        hora: item.hora,
+        eventId: resultEv.id,
+        summary: resultEv.summary || item.draft.summary,
+        startDateTime: resultEv.start?.dateTime || item.draft.startDateTime,
+        endDateTime: resultEv.end?.dateTime || item.draft.endDateTime,
+        htmlLink: resultEv.htmlLink,
+        action: resolvedAction,
+      });
 
       const dayObj = { ...(nextSchedules[item.isoDate] || {}) };
       const existingCell = dayObj[item.hora];
@@ -1554,6 +1680,7 @@ export async function executeCalendarPushPlan(params: {
     nextSchedules,
     createdCount,
     updatedCount,
+    uploadedItems,
     failedItems,
     uploadedAtIso,
   };

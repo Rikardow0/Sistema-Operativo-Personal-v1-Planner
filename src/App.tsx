@@ -1744,27 +1744,7 @@ export default function App() {
           }
 
           if (targets.googleCalendar) {
-            const activeWeekDates = getFechasDeSemana(
-              uiState.selectedYear,
-              uiState.selectedMonthIdx,
-              uiState.selectedWeekNum
-            );
-            const weekPreview = buildLocalWeekCalendarPreview({
-              fechasSemana: activeWeekDates,
-              schedulesByDate: snap.schedulesByDate,
-              minutesByDateHour: snap.minutesByDateHour,
-              tasks: snap.tasks,
-              durationMinutes:
-                weeklyCalendarSync.durationMinutes === 30 ||
-                weeklyCalendarSync.durationMinutes === 60
-                  ? weeklyCalendarSync.durationMinutes
-                  : 60,
-            });
-            if (weekPreview.items.length > 0) {
-              setShowCalendarSaveModal(true);
-            } else {
-              showToast('No hay horas configuradas en esta semana para enviar a Google Calendar');
-            }
+            setShowCalendarSaveModal(true);
           }
         }
       } finally {
@@ -1779,11 +1759,9 @@ export default function App() {
       isDriveBridgeReady,
       isSavingNow,
       showSaveNotice,
-      showToast,
       stampSnapshotSyncMeta,
       triggerJustSaved,
       uiState,
-      weeklyCalendarSync.durationMinutes,
       writeQuota,
     ]
   );
@@ -6833,6 +6811,8 @@ export default function App() {
           nextSchedules,
           createdCount,
           updatedCount,
+          verifiedCount,
+          verifiedTotal,
           calendarId,
           calendarName,
           uploadedAtIso,
@@ -6849,13 +6829,35 @@ export default function App() {
             updatedAt: uploadedAtIso,
           };
           handleUpdateWeeklyCalendarSync(updatedCfg);
-          setShowCalendarSaveModal(false);
+
+          // Persistir los nuevos gcalEventId solo en IndexedDB local (0 escritos Firebase)
+          // para no perder los vínculos al recargar la página.
+          const uidScope = cloudUser?.uid || null;
+          const localSnap = buildSnapshot();
+          const syncedSnap = {
+            ...localSnap,
+            schedulesByDate: nextSchedules,
+            weeklyCalendarSync: updatedCfg,
+          };
+          const syncedKey = computeSnapshotContentKey(syncedSnap);
+          void savePersistedSnapshot(syncedSnap, uidScope).then((res) => {
+            if (res.ok) {
+              lastLocalSavedKeyRef.current = syncedKey;
+              setHasUnsavedChanges(false);
+            }
+          });
+
           trackAnalyticsEvent('google_calendar_envio_al_guardar', {
             creados: createdCount,
             actualizados: updatedCount,
+            verificados: verifiedCount ?? 0,
           });
+          const verifiedLabel =
+            typeof verifiedCount === 'number' && typeof verifiedTotal === 'number'
+              ? ` · ${verifiedCount}/${verifiedTotal} verificados`
+              : '';
           showToast(
-            `Google Calendar ("${calendarName}") actualizado: ${createdCount} creados, ${updatedCount} actualizados`
+            `Google Calendar ("${calendarName}") actualizado: ${createdCount} creados, ${updatedCount} actualizados${verifiedLabel}`
           );
         }}
         onClose={() => setShowCalendarSaveModal(false)}

@@ -59,7 +59,7 @@ import {
   formatDriveTag,
   getBrowserTimeZone,
   listCalendarEventsForRange,
-  listUserCalendars,
+  listUserCalendarsWithFallback,
   parseCalendarEventSpecialistInfo,
   planPushWeekToCalendar,
   stripErrorPrefixForRetry,
@@ -373,8 +373,8 @@ export function GoogleCalendarModal({
     setLoadingCalendars(true);
     setApiError(null);
 
-    listUserCalendars(accessToken)
-      .then((list) => {
+    listUserCalendarsWithFallback(accessToken)
+      .then(({ calendars: list }) => {
         if (!active) return;
         setCalendars(list);
         const informe = findInformeCalendar(list);
