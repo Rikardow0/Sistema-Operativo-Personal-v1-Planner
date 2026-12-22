@@ -273,6 +273,27 @@ export function CalendarSaveConfirmModal({
         },
       });
 
+      if (result.failedItems.length > 0) {
+        const succeeded = result.createdCount + result.updatedCount;
+        const firstReason = result.failedItems[0]?.message || 'Error al subir evento';
+        setApiError(
+          succeeded > 0
+            ? `Se subieron ${succeeded} hora(s), pero ${result.failedItems.length} fallaron: ${firstReason}`
+            : `No se pudieron subir ${result.failedItems.length} hora(s): ${firstReason}`
+        );
+        if (succeeded > 0) {
+          onPushCompleted({
+            nextSchedules: result.nextSchedules,
+            createdCount: result.createdCount,
+            updatedCount: result.updatedCount,
+            calendarId: selectedCalendar.id,
+            calendarName: selectedCalendar.summary,
+            uploadedAtIso: result.uploadedAtIso,
+          });
+        }
+        return;
+      }
+
       onPushCompleted({
         nextSchedules: result.nextSchedules,
         createdCount: result.createdCount,
@@ -469,10 +490,22 @@ export function CalendarSaveConfirmModal({
           {effectiveError && (
             <div
               role="alert"
-              className="rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/80 p-3 flex items-start gap-2 text-xs text-rose-800 dark:text-rose-200"
+              className="rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/80 p-3 space-y-2 text-xs text-rose-800 dark:text-rose-200"
             >
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-              <span>{effectiveError}</span>
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <span className="leading-relaxed">{effectiveError}</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pl-6">
+                <button
+                  type="button"
+                  disabled={connectingCalendar || executing}
+                  onClick={onConnectCalendar}
+                  className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-700 hover:bg-rose-100/60 dark:hover:bg-rose-900/40 text-rose-800 dark:text-rose-200 font-semibold text-[11px] cursor-pointer disabled:opacity-50"
+                >
+                  {connectingCalendar ? 'Reconectando…' : 'Reconectar Google Calendar'}
+                </button>
+              </div>
             </div>
           )}
 

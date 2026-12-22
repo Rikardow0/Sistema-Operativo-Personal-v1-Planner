@@ -9,6 +9,7 @@ import {
   Calendar,
   Check,
   CheckSquare,
+  ChevronDown,
   Compass,
   Database,
   Eraser,
@@ -240,6 +241,15 @@ import {
   type GoogleCalendarPrefillSlot,
 } from './components/GoogleCalendarModal';
 import { CalendarSaveConfirmModal } from './components/CalendarSaveConfirmModal';
+import { SaveDestinationsModal } from './components/SaveDestinationsModal';
+import {
+  loadSaveDestinationsConfig,
+  resolveEffectiveSaveTargets,
+  saveSaveDestinationsConfig,
+  shouldWriteToFirebaseOnAutoSave,
+  shouldWriteToFirebaseOnExit,
+  type SaveDestinationsConfig,
+} from './utils/saveDestinations';
 import { WeeklyCalendarSyncPrompt } from './components/WeeklyCalendarSyncPrompt';
 import {
   GoogleCalendarApiError,
@@ -455,6 +465,14 @@ export default function App() {
   const [sopTemplateInitialMode, setSopTemplateInitialMode] = useState<'editor' | 'copyCurrentWeek'>('editor');
   const [showGoogleCalendarModal, setShowGoogleCalendarModal] = useState(false);
   const [showCalendarSaveModal, setShowCalendarSaveModal] = useState(false);
+  const [showSaveDestinationsModal, setShowSaveDestinationsModal] = useState(false);
+  const [saveDestinations, setSaveDestinations] = useState<SaveDestinationsConfig>(() =>
+    loadSaveDestinationsConfig(null)
+  );
+  const saveDestinationsRef = useRef<SaveDestinationsConfig>(saveDestinations);
+  useEffect(() => {
+    saveDestinationsRef.current = saveDestinations;
+  }, [saveDestinations]);
   const [gcalInitialTab, setGcalInitialTab] = useState<GoogleCalendarModalTab>('sync');
   const [gcalPrefillSlot, setGcalPrefillSlot] = useState<GoogleCalendarPrefillSlot | null>(null);
   const [gcalAccessToken, setGcalAccessToken] = useState<string | null>(() =>
@@ -1335,7 +1353,11 @@ export default function App() {
         const uidScope = cloudUserRef.current?.uid || null;
         await savePersistedSnapshot(resolvedSnapshot, uidScope);
 
-        if (cloudUserRef.current) {
+        const allowCloudSyncOnResolve = shouldWriteToFirebaseOnExit(
+          saveDestinationsRef.current,
+          Boolean(cloudUserRef.current)
+        );
+        if (allowCloudSyncOnResolve && cloudUserRef.current) {
           const cloudRes = await saveSnapshotToFirestore(
             cloudUserRef.current,
             resolvedSnapshot,
@@ -1346,6 +1368,8 @@ export default function App() {
           } else {
             setCloudSyncStatus(cloudRes.error || 'Conflicto resuelto en local');
           }
+        } else if (cloudUserRef.current) {
+          setCloudSyncStatus('Conflicto resuelto en local · 0 escritos Firebase');
         }
 
         baseContentKeyRef.current = chosenKey;
@@ -1412,8 +1436,12 @@ export default function App() {
               ...(existingLocal.data as SopSnapshot),
               syncConflict: conflict,
             };
+            const allowCloudAutosaveConflict = shouldWriteToFirebaseOnAutoSave(
+              saveDestinationsRef.current,
+              Boolean(cloudUserRef.current)
+            );
             await savePersistedSnapshot(localConflictSnap, uidScope);
-            if (cloudUserRef.current) {
+            if (allowCloudAutosaveConflict && cloudUserRef.current) {
               await saveSnapshotToFirestore(cloudUserRef.current, localConflictSnap, {
                 force: true,
               });
@@ -1441,9 +1469,13 @@ export default function App() {
         }
         setStorageError(null);
 
-        // 3. Si hay cuenta en la nube, guardar verificando sobreposición entre dispositivos
+        // 3. Solo escribe en Firebase durante auto-guardado si el usuario activó explícitamente esa opción
         const activeCloudUser = cloudUserRef.current;
-        if (activeCloudUser) {
+        const allowCloudAutosave = shouldWriteToFirebaseOnAutoSave(
+          saveDestinationsRef.current,
+          Boolean(activeCloudUser)
+        );
+        if (allowCloudAutosave && activeCloudUser) {
           const cloudRes = await saveSnapshotToFirestore(activeCloudUser, stampedSnap, {
             force: false,
             checkOverlap: {
@@ -1488,8 +1520,10 @@ export default function App() {
         setLastScheduledAutosave(info);
         triggerJustSaved();
         showSaveNotice(
-          activeCloudUser ? `${slotLabel} guardado en la nube` : `${slotLabel} guardado en local`,
-          activeCloudUser ? 'cloud' : 'local'
+          allowCloudAutosave && activeCloudUser
+            ? `${slotLabel} guardado en la nube`
+            : `${slotLabel} guardado en local · 0 escritos Firebase`,
+          allowCloudAutosave && activeCloudUser ? 'cloud' : 'local'
         );
       } catch {
         // Mantiene datos intactos en memoria si falla un auto-guardado programado
@@ -1565,133 +1599,204 @@ export default function App() {
     };
   }, [hydrated, cloudHydrated, cicloConfig, cloudUser, guestMode, aplicarSnapshot]);
 
-  // Guardado manual inmediato (botón Guardar + Ctrl/Cmd+S)
-  const handleManualSave = useCallback(async () => {
-    if (!cicloConfig || isSavingNow) return;
-    setIsSavingNow(true);
-    try {
-      const rawSnap = buildSnapshot();
-      const contentKey = computeSnapshotContentKey(rawSnap);
-      const snap = stampSnapshotSyncMeta(rawSnap, 'manual', 'Guardado manual', contentKey);
-      const uidScope = cloudUser?.uid || null;
-      const [localRes] = await Promise.all([
-        savePersistedSnapshot(snap, uidScope),
-        savePersistedUiState(uiState, uidScope),
-      ]);
-      if (!localRes.ok) {
-        setStorageError(localRes.error || 'Error guardando en IndexedDB');
-        showSaveNotice('Error al guardar en local', 'warn');
-        return;
-      }
-      setStorageError(null);
-      lastLocalSavedKeyRef.current = contentKey;
-      initialLocalBaselineSetRef.current = true;
-      setHasUnsavedChanges(false);
+  useEffect(() => {
+    setSaveDestinations(loadSaveDestinationsConfig(cloudUser?.uid || null));
+  }, [cloudUser?.uid]);
 
-      if (isDriveBridgeReady && lastDriveContentKeyRef.current !== contentKey) {
-        lastDriveContentKeyRef.current = contentKey;
-        const driveRes = await syncSnapshotToDriveWebhook(driveBridgeCfg, snap);
-        setDriveBridgeCfg((prev) => ({
-          ...prev,
-          lastSync: driveRes.ok ? new Date().toLocaleString('es-CO') : prev.lastSync,
-          lastStatus: driveRes.ok ? 'ok' : 'error',
-          lastError: driveRes.ok ? null : driveRes.message,
-        }));
-      }
+  const handleUpdateSaveDestinations = useCallback(
+    (next: SaveDestinationsConfig) => {
+      setSaveDestinations(next);
+      saveSaveDestinationsConfig(cloudUser?.uid || null, next);
+    },
+    [cloudUser?.uid]
+  );
 
-      let hadSyncConflict = false;
-      if (cloudUser) {
-        setCloudSyncStatus('Guardando…');
-        try {
-          const cloudRes = await saveSnapshotToFirestore(cloudUser, snap, {
-            force: true,
-            checkOverlap: {
-              baseContentKey: baseContentKeyRef.current,
-              slotLabel: 'Guardado manual',
-              deviceId: deviceIdRef.current,
-              deviceLabel: deviceLabelRef.current,
-            },
-          });
-          const nextEstimate = cloudRes.quotaEstimate || getFirestoreWriteQuotaEstimate();
-          setWriteQuota(nextEstimate);
-          if (cloudRes.conflict) {
-            hadSyncConflict = true;
-            await savePersistedSnapshot({ ...snap, syncConflict: cloudRes.conflict }, uidScope);
-            setPendingSyncConflict(cloudRes.conflict);
-            setCloudSyncStatus('Datos sobrepuestos detectados · elige qué conservar');
-            showSaveNotice('Conflicto entre dispositivos detectado', 'warn');
-          } else if (cloudRes.ok) {
-            baseContentKeyRef.current = contentKey;
-            setCloudSyncStatus(
-              cloudRes.trimmedDrawings
-                ? 'Sincronizado (dibujos pesados solo en local)'
-                : 'Sincronizado en la nube'
-            );
+  // Ejecuta el guardado solo en los destinos elegidos por el usuario (protegiendo la cuota de Firebase)
+  const executeSaveWithDestinations = useCallback(
+    async (chosenConfig: SaveDestinationsConfig) => {
+      if (!cicloConfig || isSavingNow) return;
+      const targets = resolveEffectiveSaveTargets(chosenConfig, {
+        hasCloudUser: Boolean(cloudUser),
+        hasDriveBridge: isDriveBridgeReady,
+      });
+      if (targets.selectedCount === 0) return;
+
+      setIsSavingNow(true);
+      try {
+        const rawSnap = buildSnapshot();
+        const contentKey = computeSnapshotContentKey(rawSnap);
+        const snap = stampSnapshotSyncMeta(rawSnap, 'manual', 'Guardado manual', contentKey);
+        const uidScope = cloudUser?.uid || null;
+        const completedTargets: string[] = [];
+
+        if (targets.local) {
+          const [localRes] = await Promise.all([
+            savePersistedSnapshot(snap, uidScope),
+            savePersistedUiState(uiState, uidScope),
+          ]);
+          if (!localRes.ok) {
+            setStorageError(localRes.error || 'Error guardando en IndexedDB');
+            showSaveNotice('Error al guardar en local', 'warn');
+            return;
+          }
+          setStorageError(null);
+          lastLocalSavedKeyRef.current = contentKey;
+          initialLocalBaselineSetRef.current = true;
+          setHasUnsavedChanges(false);
+          completedTargets.push('Local');
+        }
+
+        if (targets.jsonFile) {
+          const blob = new Blob([JSON.stringify(snap, null, 2)], { type: 'application/json' });
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = `sop_v6_respaldo_${cicloConfig.anioBase}.json`;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+          completedTargets.push('Archivo JSON');
+        }
+
+        if (targets.drive && isDriveBridgeReady) {
+          lastDriveContentKeyRef.current = contentKey;
+          const driveRes = await syncSnapshotToDriveWebhook(driveBridgeCfg, snap);
+          setDriveBridgeCfg((prev) => ({
+            ...prev,
+            lastSync: driveRes.ok ? new Date().toLocaleString('es-CO') : prev.lastSync,
+            lastStatus: driveRes.ok ? 'ok' : 'error',
+            lastError: driveRes.ok ? null : driveRes.message,
+          }));
+          if (driveRes.ok) {
+            completedTargets.push('Google Drive');
+          } else {
+            showSaveNotice(driveRes.message || 'Error al sincronizar con Google Drive', 'warn');
+          }
+        }
+
+        let hadSyncConflict = false;
+        let usedCloud = false;
+        let hadCloudWarning = false;
+        let nextQuotaEstimate = writeQuota;
+
+        if (targets.firebase && cloudUser) {
+          setCloudSyncStatus('Guardando…');
+          try {
+            const cloudRes = await saveSnapshotToFirestore(cloudUser, snap, {
+              force: true,
+              checkOverlap: {
+                baseContentKey: baseContentKeyRef.current,
+                slotLabel: 'Guardado manual',
+                deviceId: deviceIdRef.current,
+                deviceLabel: deviceLabelRef.current,
+              },
+            });
+            nextQuotaEstimate = cloudRes.quotaEstimate || getFirestoreWriteQuotaEstimate();
+            setWriteQuota(nextQuotaEstimate);
+            if (cloudRes.conflict) {
+              hadSyncConflict = true;
+              await savePersistedSnapshot({ ...snap, syncConflict: cloudRes.conflict }, uidScope);
+              setPendingSyncConflict(cloudRes.conflict);
+              setCloudSyncStatus('Datos sobrepuestos detectados · elige qué conservar');
+              showSaveNotice('Conflicto entre dispositivos detectado', 'warn');
+            } else if (cloudRes.ok) {
+              baseContentKeyRef.current = contentKey;
+              usedCloud = true;
+              completedTargets.push('Firebase');
+              setCloudSyncStatus(
+                cloudRes.trimmedDrawings
+                  ? 'Sincronizado (dibujos pesados solo en local)'
+                  : 'Sincronizado en la nube'
+              );
+            } else {
+              hadCloudWarning = true;
+              const msg = cloudRes.error || 'Error guardando en la nube';
+              setCloudSyncStatus(msg);
+              showSaveNotice(
+                cloudRes.quotaExceeded
+                  ? 'Guardado en local · cuota diaria de la nube agotada'
+                  : 'Guardado en local · nube en pausa',
+                'warn'
+              );
+            }
+          } catch (err) {
+            hadCloudWarning = true;
+            const formatted = formatCloudErrorForUi(err);
+            setCloudSyncStatus(formatted);
+            showSaveNotice('Guardado en local · sin respuesta de la nube', 'warn');
+          }
+        } else if (targets.local) {
+          baseContentKeyRef.current = contentKey;
+        }
+
+        if (!hadSyncConflict) {
+          if (usedCloud) {
             triggerJustSaved();
             const savesHint =
-              nextEstimate.estimatedRemainingSaves !== null
-                ? ` · ~${nextEstimate.estimatedRemainingSaves.toLocaleString('es-CO')} guardados hoy`
-                : ` · ~${formatCompactWriteCount(nextEstimate.remainingUnits)} uds restantes`;
-            showSaveNotice(`Guardado en la nube${savesHint}`, 'cloud');
-          } else {
-            const msg = cloudRes.error || 'Error guardando en la nube';
-            setCloudSyncStatus(msg);
+              nextQuotaEstimate.estimatedRemainingSaves !== null
+                ? ` · ~${nextQuotaEstimate.estimatedRemainingSaves.toLocaleString('es-CO')} guardados hoy`
+                : ` · ~${formatCompactWriteCount(nextQuotaEstimate.remainingUnits)} uds restantes`;
+            showSaveNotice(`Guardado en ${completedTargets.join(' + ')}${savesHint}`, 'cloud');
+          } else if (!hadCloudWarning && completedTargets.length > 0) {
+            triggerJustSaved();
             showSaveNotice(
-              cloudRes.quotaExceeded
-                ? 'Guardado en local · cuota diaria de la nube agotada'
-                : 'Guardado en local · nube en pausa',
-              'warn'
+              `Guardado en ${completedTargets.join(' + ')} · 0 escritos Firebase`,
+              'local'
             );
           }
-        } catch (err) {
-          const formatted = formatCloudErrorForUi(err);
-          setCloudSyncStatus(formatted);
-          showSaveNotice('Guardado en local · sin respuesta de la nube', 'warn');
-        }
-      } else {
-        baseContentKeyRef.current = contentKey;
-        triggerJustSaved();
-        showSaveNotice('Cambios guardados en este navegador', 'local');
-      }
 
-      // Ofrecer envío a Google Calendar (con confirmación explícita) si hay horas o detalles configurados en la semana activa
-      if (!hadSyncConflict && weeklyCalendarSync.syncOnSavePrompt !== false) {
-        const activeWeekDates = getFechasDeSemana(
-          uiState.selectedYear,
-          uiState.selectedMonthIdx,
-          uiState.selectedWeekNum
-        );
-        const weekPreview = buildLocalWeekCalendarPreview({
-          fechasSemana: activeWeekDates,
-          schedulesByDate: snap.schedulesByDate,
-          minutesByDateHour: snap.minutesByDateHour,
-          tasks: snap.tasks,
-          durationMinutes:
-            weeklyCalendarSync.durationMinutes === 30 || weeklyCalendarSync.durationMinutes === 60
-              ? weeklyCalendarSync.durationMinutes
-              : 60,
-        });
-        if (weekPreview.items.length > 0) {
-          setShowCalendarSaveModal(true);
+          if (targets.googleCalendar) {
+            const activeWeekDates = getFechasDeSemana(
+              uiState.selectedYear,
+              uiState.selectedMonthIdx,
+              uiState.selectedWeekNum
+            );
+            const weekPreview = buildLocalWeekCalendarPreview({
+              fechasSemana: activeWeekDates,
+              schedulesByDate: snap.schedulesByDate,
+              minutesByDateHour: snap.minutesByDateHour,
+              tasks: snap.tasks,
+              durationMinutes:
+                weeklyCalendarSync.durationMinutes === 30 ||
+                weeklyCalendarSync.durationMinutes === 60
+                  ? weeklyCalendarSync.durationMinutes
+                  : 60,
+            });
+            if (weekPreview.items.length > 0) {
+              setShowCalendarSaveModal(true);
+            } else {
+              showToast('No hay horas configuradas en esta semana para enviar a Google Calendar');
+            }
+          }
         }
+      } finally {
+        setIsSavingNow(false);
       }
-    } finally {
-      setIsSavingNow(false);
+    },
+    [
+      buildSnapshot,
+      cicloConfig,
+      cloudUser,
+      driveBridgeCfg,
+      isDriveBridgeReady,
+      isSavingNow,
+      showSaveNotice,
+      showToast,
+      stampSnapshotSyncMeta,
+      triggerJustSaved,
+      uiState,
+      weeklyCalendarSync.durationMinutes,
+      writeQuota,
+    ]
+  );
+
+  // Guardado manual inmediato (botón Guardar + Ctrl/Cmd+S): abre selector de destino si está activado
+  const handleManualSave = useCallback(async () => {
+    if (!cicloConfig || isSavingNow) return;
+    if (saveDestinationsRef.current.askEveryTime) {
+      setShowSaveDestinationsModal(true);
+      return;
     }
-  }, [
-    buildSnapshot,
-    cicloConfig,
-    cloudUser,
-    driveBridgeCfg,
-    isDriveBridgeReady,
-    isSavingNow,
-    showSaveNotice,
-    stampSnapshotSyncMeta,
-    triggerJustSaved,
-    uiState,
-    weeklyCalendarSync.durationMinutes,
-    weeklyCalendarSync.syncOnSavePrompt,
-  ]);
+    await executeSaveWithDestinations(saveDestinationsRef.current);
+  }, [cicloConfig, executeSaveWithDestinations, isSavingNow]);
 
   const attemptAutoCloseWindow = useCallback(() => {
     clearExitSaveTimers();
@@ -1733,8 +1838,11 @@ export default function App() {
       allowImmediateUnloadRef.current = false;
       setIsSavingNow(true);
 
-      const showCloud = Boolean(cloudUser);
-      const showDrive = isDriveBridgeReady;
+      const showCloud = shouldWriteToFirebaseOnExit(
+        saveDestinationsRef.current,
+        Boolean(cloudUser)
+      );
+      const showDrive = isDriveBridgeReady && saveDestinationsRef.current.drive;
 
       setExitSaveState({
         phase: 'saving',
@@ -1785,7 +1893,7 @@ export default function App() {
           cloudStatus: showCloud ? 'saving' : prev.cloudStatus,
         }));
 
-        if (cloudUser) {
+        if (showCloud && cloudUser) {
           if (isCloudQuotaPaused()) {
             cloudFailed = true;
             failureDetail =
@@ -1996,6 +2104,27 @@ export default function App() {
   const currentSchedule = useMemo(
     () => construirSemanaDesdeFechas(schedulesByDate, fechasSemanaActiva),
     [schedulesByDate, fechasSemanaActiva]
+  );
+
+  const weekCalendarHoursCount = useMemo(
+    () =>
+      buildLocalWeekCalendarPreview({
+        fechasSemana: fechasSemanaActiva,
+        schedulesByDate,
+        minutesByDateHour,
+        tasks,
+        durationMinutes:
+          weeklyCalendarSync.durationMinutes === 30 || weeklyCalendarSync.durationMinutes === 60
+            ? weeklyCalendarSync.durationMinutes
+            : 60,
+      }).items.length,
+    [
+      fechasSemanaActiva,
+      minutesByDateHour,
+      schedulesByDate,
+      tasks,
+      weeklyCalendarSync.durationMinutes,
+    ]
   );
 
   // Sincronizar objetivos diarios automáticamente cuando se añaden hábitos/costumbres/rutinas
@@ -4855,6 +4984,16 @@ export default function App() {
               <button
                 type="button"
                 disabled={isSavingNow}
+                onClick={() => setShowSaveDestinationsModal(true)}
+                title="Elegir dónde guardar (Local, Google Calendar, JSON, Drive o Firebase)"
+                aria-label="Elegir dónde guardar"
+                className="border-l border-slate-200 dark:border-slate-700 px-1.5 py-1.5 text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700/70 hover:text-indigo-700 dark:hover:text-indigo-300 inline-flex items-center transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                disabled={isSavingNow}
                 onClick={() => void runExitSaveFlow('button')}
                 title="Guardar todos los cambios y cerrar automáticamente la página"
                 aria-label="Guardar y cerrar página"
@@ -5532,6 +5671,16 @@ export default function App() {
                 {hasUnsavedChanges && !isSavingNow && !justSaved && (
                   <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
                 )}
+              </button>
+              <button
+                type="button"
+                disabled={isSavingNow}
+                onClick={() => setShowSaveDestinationsModal(true)}
+                aria-label="Elegir dónde guardar"
+                title="Elegir dónde guardar"
+                className="border-l border-slate-200 dark:border-slate-700 px-1.5 py-1 text-slate-600 dark:text-slate-300 inline-flex items-center cursor-pointer disabled:opacity-60"
+              >
+                <ChevronDown className="w-3 h-3" aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -6712,6 +6861,25 @@ export default function App() {
         onClose={() => setShowCalendarSaveModal(false)}
       />
 
+      <SaveDestinationsModal
+        open={showSaveDestinationsModal}
+        config={saveDestinations}
+        hasCloudUser={Boolean(cloudUser)}
+        cloudUserEmail={cloudUser?.email}
+        hasDriveBridge={isDriveBridgeReady}
+        weekCalendarHoursCount={weekCalendarHoursCount}
+        writeQuota={writeQuota}
+        isSaving={isSavingNow}
+        onSavePreferences={handleUpdateSaveDestinations}
+        onConfirmSave={(chosen) => {
+          setShowSaveDestinationsModal(false);
+          void executeSaveWithDestinations(chosen);
+        }}
+        onOpenAuthGate={handleOpenAuthGate}
+        onOpenDriveSettings={() => updateUi({ mainTab: 'herramientas', toolsSubTab: 'respaldo' })}
+        onClose={() => setShowSaveDestinationsModal(false)}
+      />
+
       {showAiSettingsModal && (
         <AiSettingsModal
           cloudUser={cloudUser}
@@ -6760,8 +6928,8 @@ export default function App() {
 
       <ExitSaveModal
         state={exitSaveState}
-        showCloudStep={Boolean(cloudUser)}
-        showDriveStep={isDriveBridgeReady}
+        showCloudStep={shouldWriteToFirebaseOnExit(saveDestinations, Boolean(cloudUser))}
+        showDriveStep={isDriveBridgeReady && saveDestinations.drive}
         onRetry={() => void runExitSaveFlow(exitSaveState.origin)}
         onAttemptClose={attemptAutoCloseWindow}
         onStay={handleStayAfterExitSave}

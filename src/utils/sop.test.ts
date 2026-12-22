@@ -36,6 +36,20 @@ import {
   computeLocalCoachAlerts,
 } from './coachAgent';
 import type { SchedulesByDate } from '../types/sop';
+import {
+  DEFAULT_SAVE_DESTINATIONS,
+  applySaveDestinationPreset,
+  normalizeSaveDestinationsConfig,
+  resolveEffectiveSaveTargets,
+  shouldWriteToFirebaseOnAutoSave,
+  shouldWriteToFirebaseOnExit,
+} from './saveDestinations';
+import {
+  executeCalendarPushPlan,
+  normalizeCalendarRangeIso,
+  sanitizeCalendarEventPayload,
+} from './googleCalendar';
+import { buildConflictInspection } from './conflictInspector';
 
 test('ISO-date schedule indexing avoids cross-month duplicate dates', () => {
   // 2026-05-01 (Viernes) appears both in April week 5 and May week 1 in a 5-week/month calendar
@@ -2994,6 +3008,448 @@ test('planPushWeekToCalendar includes minute-only hours, detects unchanged event
   assert.equal(normalizeWeeklyCalendarSyncConfig({}).syncOnSavePrompt, true);
   assert.equal(normalizeWeeklyCalendarSyncConfig({ syncOnSavePrompt: false }).syncOnSavePrompt, false);
 });
+
+test('saveDestinations protects Firebase quota by default and resolves effective targets', () => {
+  assert.equal(DEFAULT_SAVE_DESTINATIONS.local, true);
+  assert.equal(DEFAULT_SAVE_DESTINATIONS.googleCalendar, true);
+  assert.equal(DEFAULT_SAVE_DESTINATIONS.firebase, false);
+  assert.equal(DEFAULT_SAVE_DESTINATIONS.drive, false);
+  assert.equal(DEFAULT_SAVE_DESTINATIONS.jsonFile, false);
+  assert.equal(DEFAULT_SAVE_DESTINATIONS.askEveryTime, true);
+  assert.equal(DEFAULT_SAVE_DESTINATIONS.allowAutomaticFirebaseWrites, false);
+
+  // Automatic autosaves and exit saves do not write to Firebase by default
+  assert.equal(shouldWriteToFirebaseOnAutoSave(DEFAULT_SAVE_DESTINATIONS, true), false);
+  assert.equal(shouldWriteToFirebaseOnExit(DEFAULT_SAVE_DESTINATIONS, true), false);
+
+  // Never allows 0 active destinations (falls back to local)
+  const normalizedEmpty = normalizeSaveDestinationsConfig({
+    local: false,
+    firebase: false,
+    drive: false,
+    googleCalendar: false,
+    jsonFile: false,
+  });
+  assert.equal(normalizedEmpty.local, true);
+  assert.equal(normalizedEmpty.firebase, false);
+
+  // Local + Calendar + JSON + Drive consumes 0 Firebase writes
+  const noFirebaseTargets = resolveEffectiveSaveTargets(
+    {
+      ...DEFAULT_SAVE_DESTINATIONS,
+      local: true,
+      googleCalendar: true,
+      jsonFile: true,
+      drive: true,
+      firebase: false,
+    },
+    { hasCloudUser: true, hasDriveBridge: true }
+  );
+  assert.equal(noFirebaseTargets.consumesFirebaseQuota, false);
+  assert.equal(noFirebaseTargets.firebase, false);
+  assert.equal(noFirebaseTargets.selectedCount, 4);
+
+  // Firebase consumes quota ONLY when explicitly enabled AND cloud user exists
+  const withFirebaseNoUser = resolveEffectiveSaveTargets(
+    applySaveDestinationPreset(DEFAULT_SAVE_DESTINATIONS, 'include_firebase', true),
+    { hasCloudUser: false, hasDriveBridge: false }
+  );
+  assert.equal(withFirebaseNoUser.consumesFirebaseQuota, false);
+
+  const withFirebaseAndUser = resolveEffectiveSaveTargets(
+    applySaveDestinationPreset(DEFAULT_SAVE_DESTINATIONS, 'include_firebase', true),
+    { hasCloudUser: true, hasDriveBridge: false }
+  );
+  assert.equal(withFirebaseAndUser.consumesFirebaseQuota, true);
+  assert.equal(withFirebaseAndUser.firebase, true);
+  assert.equal(shouldWriteToFirebaseOnExit({ ...DEFAULT_SAVE_DESTINATIONS, firebase: true }, true), true);
+  assert.equal(
+    shouldWriteToFirebaseOnAutoSave(
+      { ...DEFAULT_SAVE_DESTINATIONS, allowAutomaticFirebaseWrites: true },
+      true
+    ),
+    true
+  );
+
+  // Presets keep Firebase off
+  const localOnly = applySaveDestinationPreset(withFirebaseAndUser as unknown as typeof DEFAULT_SAVE_DESTINATIONS, 'local_only', true);
+  assert.equal(localOnly.local, true);
+  assert.equal(localOnly.firebase, false);
+  assert.equal(localOnly.googleCalendar, false);
+});
+
+test('googleCalendar normalizes bare dates and sanitizes payloads before upload', () => {
+  const startIso = normalizeCalendarRangeIso('2026-12-21', 'start');
+  const endIso = normalizeCalendarRangeIso('2026-12-27', 'end');
+  assert.match(startIso, /^2026-12-21T00:00:00([+-]\d{2}:\d{2}|Z)$/);
+  assert.match(endIso, /^2026-12-28T00:00:00([+-]\d{2}:\d{2}|Z)$/);
+
+  // Already-RFC3339 strings pass through untouched
+  assert.equal(normalizeCalendarRangeIso('2026-12-21T08:00:00Z', 'start'), '2026-12-21T08:00:00Z');
+
+  // Sanitizes control characters, empty summary, huge descriptions, invalid timezone, and end <= start
+  const hugeDesc = `Nota\u0000\u0007 válida ${'X'.repeat(9000)}`;
+  const safe = sanitizeCalendarEventPayload({
+    summary: '\u0000   ',
+    description: hugeDesc,
+    startDateTime: '2026-12-22T10:00:00-05:00',
+    endDateTime: '2026-12-22T09:00:00-05:00',
+    timeZone: 'Etc/Unknown_Invalid_Zone',
+    sopSlotKey: '2026-12-22|10',
+  });
+  assert.equal(safe.summary, 'Bloque S.O.P.');
+  assert.ok(!safe.description.includes('\u0000'));
+  assert.ok(safe.description.length <= 7500);
+  assert.ok(new Date(safe.endDateTime).getTime() > new Date(safe.startDateTime).getTime());
+  assert.equal(safe.timeZone, undefined);
+});
+
+test('executeCalendarPushPlan recovers from 404 update, retries 403 rateLimitExceeded, and preserves partial success', async () => {
+  const originalFetch = globalThis.fetch;
+  let rateLimitAttempts = 0;
+  let sawPostFallbackForDeletedUpdate = false;
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = (init?.method || 'GET').toUpperCase();
+
+    // Item 1: PATCH returns 404 (event deleted remotely) -> must fallback to POST create
+    if (method === 'PATCH' && url.includes('/events/deleted_ev_1')) {
+      return new Response(
+        JSON.stringify({ error: { code: 404, message: 'Not Found' } }),
+        { status: 404, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (method === 'POST' && url.endsWith('/events')) {
+      const body = JSON.parse(String(init?.body || '{}'));
+      const slotKey = body?.extendedProperties?.private?.sopSlotKey;
+
+      if (slotKey === '2026-12-22|8') {
+        sawPostFallbackForDeletedUpdate = true;
+        return new Response(
+          JSON.stringify({
+            id: 'recreated_ev_1',
+            summary: body.summary,
+            description: body.description,
+            start: body.start,
+            end: body.end,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (slotKey === '2026-12-22|9') {
+        rateLimitAttempts++;
+        if (rateLimitAttempts === 1) {
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: 403,
+                message: 'Rate Limit Exceeded',
+                errors: [{ reason: 'userRateLimitExceeded', message: 'Rate Limit Exceeded' }],
+              },
+            }),
+            { status: 403, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            id: 'created_ev_2',
+            summary: body.summary,
+            description: body.description,
+            start: body.start,
+            end: body.end,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      // Item 3: deterministic 400 Bad Request -> reported in failedItems without losing items 1 & 2
+      if (slotKey === '2026-12-22|10') {
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 400,
+              message: 'Invalid time range',
+              errors: [{ reason: 'invalid', message: 'Invalid time range' }],
+            },
+          }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+    }
+
+    return new Response(JSON.stringify({ error: { message: 'Unexpected test route' } }), { status: 500 });
+  }) as typeof fetch;
+
+  try {
+    const schedulesByDate: SchedulesByDate = {
+      '2026-12-22': {
+        8: { ...crearCeldaHoraDefault(), categoria: '⚡ Productividad', actividad: 'Bloque 8am', gcalEventId: 'deleted_ev_1' },
+        9: { ...crearCeldaHoraDefault(), categoria: '⚡ Productividad', actividad: 'Bloque 9am' },
+        10: { ...crearCeldaHoraDefault(), categoria: '⚡ Productividad', actividad: 'Bloque 10am' },
+      },
+    };
+
+    const result = await executeCalendarPushPlan({
+      accessToken: 'fake-token',
+      calendarId: 'primary',
+      paceDelayMs: 0,
+      schedulesByDate,
+      plan: {
+        items: [
+          {
+            slotKey: '2026-12-22|8',
+            isoDate: '2026-12-22',
+            dia: 'Martes',
+            hora: 8,
+            action: 'update',
+            existingEventId: 'deleted_ev_1',
+            draft: {
+              summary: 'Bloque 8am',
+              description: 'Detalle 8am',
+              startDateTime: '2026-12-22T08:00:00-05:00',
+              endDateTime: '2026-12-22T09:00:00-05:00',
+              sopSlotKey: '2026-12-22|8',
+            },
+            isSpecialist: false,
+            minuteRangeCount: 0,
+            subBlockCount: 0,
+            detailCount: 1,
+            categoria: '⚡ Productividad',
+            estado: 'Pendiente',
+            prioridad: 'Media',
+            tipoNota: null,
+            categoriaRecordatorio: '',
+          },
+          {
+            slotKey: '2026-12-22|9',
+            isoDate: '2026-12-22',
+            dia: 'Martes',
+            hora: 9,
+            action: 'create',
+            draft: {
+              summary: 'Bloque 9am',
+              description: 'Detalle 9am',
+              startDateTime: '2026-12-22T09:00:00-05:00',
+              endDateTime: '2026-12-22T10:00:00-05:00',
+              sopSlotKey: '2026-12-22|9',
+            },
+            isSpecialist: false,
+            minuteRangeCount: 0,
+            subBlockCount: 0,
+            detailCount: 1,
+            categoria: '⚡ Productividad',
+            estado: 'Pendiente',
+            prioridad: 'Media',
+            tipoNota: null,
+            categoriaRecordatorio: '',
+          },
+          {
+            slotKey: '2026-12-22|10',
+            isoDate: '2026-12-22',
+            dia: 'Martes',
+            hora: 10,
+            action: 'create',
+            draft: {
+              summary: 'Bloque 10am',
+              description: 'Detalle 10am',
+              startDateTime: '2026-12-22T10:00:00-05:00',
+              endDateTime: '2026-12-22T11:00:00-05:00',
+              sopSlotKey: '2026-12-22|10',
+            },
+            isSpecialist: false,
+            minuteRangeCount: 0,
+            subBlockCount: 0,
+            detailCount: 1,
+            categoria: '⚡ Productividad',
+            estado: 'Pendiente',
+            prioridad: 'Media',
+            tipoNota: null,
+            categoriaRecordatorio: '',
+          },
+        ],
+        skippedProtectedCount: 0,
+        unchangedCount: 0,
+        totalMinuteRanges: 0,
+        validation: {
+          valid: true,
+          totalTokensInWindow: 0,
+          warnings: [],
+        },
+      },
+    });
+
+    assert.equal(sawPostFallbackForDeletedUpdate, true);
+    assert.equal(rateLimitAttempts, 2);
+    assert.equal(result.createdCount, 2);
+    assert.equal(result.updatedCount, 0);
+    assert.equal(result.failedItems.length, 1);
+    assert.equal(result.failedItems[0].slotKey, '2026-12-22|10');
+    assert.equal(result.nextSchedules['2026-12-22']?.[8]?.gcalEventId, 'recreated_ev_1');
+    assert.equal(result.nextSchedules['2026-12-22']?.[9]?.gcalEventId, 'created_ev_2');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('buildConflictInspection extracts full untruncated content and exact diffs across all sections', () => {
+  const longDiaryText = `Reflexión extensa de cierre semanal sin truncar: ${'aprendizaje profundo '.repeat(25)}FIN_EXACTO`;
+
+  const snapA = {
+    schedulesByDate: {
+      '2026-12-22': {
+        8: {
+          ...crearCeldaHoraDefault(),
+          categoria: '⚡ Productividad',
+          actividad: 'Revisión estratégica versión A',
+          descripcion: 'Notas detalladas completas A',
+          estado: 'Cumplido' as const,
+          tipoNota: 'recordatorio' as const,
+          categoriaRecordatorio: 'Seguimiento',
+          recordatorioSemanal: true,
+        },
+        10: {
+          ...crearCeldaHoraDefault(),
+          categoria: '📖 Costumbre de Erudición',
+          actividad: 'Bloque solo en A',
+          estado: 'Pendiente' as const,
+        },
+      },
+    },
+    minutesByDateHour: {
+      '2026-12-22-8': {
+        0: { minute: 0, categoria: '⚡ Productividad', actividad: 'Arranque minuto 0', descripcion: 'Checklist A', estado: 'Cumplido' as const },
+        1: { minute: 1, categoria: '⚡ Productividad', actividad: 'Arranque minuto 0', descripcion: 'Checklist A', estado: 'Cumplido' as const },
+      },
+    },
+    tasks: [
+      { id: 't1', titulo: 'Entregar informe', prioridad: 'Alta' as const, categoria: '⚡ Productividad', asignada: null },
+      { id: 't2', titulo: 'Solo en A', prioridad: 'Media' as const, categoria: '💼 Prácticas', asignada: null },
+    ],
+    diaryEntries: [
+      {
+        id: 'd1',
+        fecha: '2026-12-22',
+        semanaKey: '2026-11-4',
+        diarioTipo: 'Reflexión',
+        proyecto: 'SOP',
+        canon: '⚡ Productividad',
+        texto: longDiaryText,
+        color: '#2563eb',
+        img: null,
+        notificar: false,
+      },
+    ],
+    dailyClusters: {
+      '2026-12-22': {
+        tema: 'Arquitectura local',
+        logro: 'Ahorro cuota Firebase',
+        logroConseguido: true,
+        pildoras: '',
+        podcast: '',
+        audiolibro: '',
+        libro: '',
+        cursos: '',
+        documental: '',
+        teoria: '',
+      },
+    },
+    enfoquesMatrix: {
+      semana: { '2026-12-W4': 'Cerrar pendientes clave A' },
+    },
+    finanzas: { totalDeuda: 100, totalGanancia: 500, totalPagado: 50, llegadoEnElMes: 200 },
+    ingresos: [{ id: 'ing1', anio: '2026', mes: 11, fecha: '2026-12-22', concepto: 'Consultoría', monto: 200, tipo: 'Ingreso' as const }],
+  };
+
+  const snapB = {
+    schedulesByDate: {
+      '2026-12-22': {
+        8: {
+          ...crearCeldaHoraDefault(),
+          categoria: '⚡ Productividad',
+          actividad: 'Revisión estratégica versión B',
+          descripcion: 'Notas detalladas completas B',
+          estado: 'Pendiente' as const,
+        },
+        14: {
+          ...crearCeldaHoraDefault(),
+          categoria: '💼 Prácticas',
+          actividad: 'Bloque solo en B',
+          estado: 'Cumplido' as const,
+        },
+      },
+    },
+    tasks: [
+      { id: 't1', titulo: 'Entregar informe', prioridad: 'Alta' as const, categoria: '⚡ Productividad', asignada: null },
+      { id: 't3', titulo: 'Solo en B', prioridad: 'Alta' as const, categoria: '⚡ Productividad', asignada: '2026-12-22 14:00' },
+    ],
+    diaryEntries: [
+      {
+        id: 'd1',
+        fecha: '2026-12-22',
+        semanaKey: '2026-11-4',
+        diarioTipo: 'Reflexión',
+        proyecto: 'SOP',
+        canon: '⚡ Productividad',
+        texto: 'Versión B del diario',
+        color: '#2563eb',
+        img: null,
+        notificar: false,
+      },
+    ],
+    dailyClusters: {
+      '2026-12-22': {
+        tema: 'Arquitectura local',
+        logro: 'Ahorro cuota Firebase',
+        logroConseguido: true,
+        pildoras: '',
+        podcast: '',
+        audiolibro: '',
+        libro: '',
+        cursos: '',
+        documental: '',
+        teoria: '',
+      },
+    },
+    enfoquesMatrix: {
+      semana: { '2026-12-W4': 'Cerrar pendientes clave B' },
+    },
+    finanzas: { totalDeuda: 80, totalGanancia: 500, totalPagado: 70, llegadoEnElMes: 200 },
+    ingresos: [{ id: 'ing1', anio: '2026', mes: 11, fecha: '2026-12-22', concepto: 'Consultoría', monto: 200, tipo: 'Ingreso' as const }],
+  };
+
+  const inspection = buildConflictInspection(snapA, snapB);
+  assert.equal(inspection.counts.agendaTotal, 3);
+  assert.equal(inspection.counts.agendaDiff, 3);
+
+  const row8 = inspection.scheduleRows.find((r) => r.hora === 8)!;
+  assert.equal(row8.status, 'modified');
+  assert.equal(row8.a?.minuteRanges.length, 1);
+  assert.equal(row8.a?.recordatorioSemanal, true);
+  assert.equal(row8.b?.minuteRanges.length, 0);
+
+  const row10 = inspection.scheduleRows.find((r) => r.hora === 10)!;
+  assert.equal(row10.status, 'only_a');
+
+  const row14 = inspection.scheduleRows.find((r) => r.hora === 14)!;
+  assert.equal(row14.status, 'only_b');
+
+  assert.equal(inspection.counts.tasksTotal, 3);
+  assert.equal(inspection.counts.tasksDiff, 2); // t1 same, t2 only_a, t3 only_b
+
+  assert.equal(inspection.counts.diaryTotal, 1);
+  assert.equal(inspection.counts.diaryDiff, 1);
+  assert.equal(inspection.diaryRows[0].a?.texto, longDiaryText);
+  assert.ok(inspection.diaryRows[0].a?.texto.endsWith('FIN_EXACTO'));
+
+  assert.equal(inspection.counts.clustersTotal, 1);
+  assert.equal(inspection.counts.clustersDiff, 0);
+  assert.equal(inspection.finances.changed, true);
+  assert.equal(inspection.counts.strategyDiff, 2); // 1 enfoque diff + finances changed
+});
+
 
 
 

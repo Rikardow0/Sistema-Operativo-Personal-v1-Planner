@@ -9,6 +9,7 @@ import type {
 import { compactarDia, crearCeldaHoraDefault, formatIsoDate, parseIsoDate } from './dates';
 import {
   SOP_DEDICATED_CALENDAR_NAME,
+  GoogleCalendarApiError,
   addMinutesToLocalDateTime,
   applyPulledCalendarEventsToSchedules,
   buildLocalIsoDateTime,
@@ -575,8 +576,8 @@ export async function executeDailyCalendarSync(params: {
   const existingEvents = await listCalendarEventsForRange(
     accessToken,
     calendar.id,
-    minIso,
-    maxIso
+    buildLocalIsoDateTime(minIso, 0, 0),
+    addMinutesToLocalDateTime(maxIso, 23, 59, 1)
   );
 
   const plan = planDailyCalendarReconciliation({
@@ -628,19 +629,34 @@ export async function executeDailyCalendarSync(params: {
 
     if (!item.draft) continue;
 
-    const saved =
-      item.action === 'update' && item.existingEventId
-        ? await updateCalendarEvent(accessToken, calendar.id, item.existingEventId, {
-            summary: item.draft.summary,
-            description: item.draft.description,
-            startDateTime: item.draft.startDateTime,
-            endDateTime: item.draft.endDateTime,
-            timeZone: item.draft.timeZone || getBrowserTimeZone(),
-            sopSlotKey: item.slotKey,
-          })
-        : await createCalendarEvent(accessToken, calendar.id, item.draft);
+    let saved: GoogleCalendarEventItem;
+    let wasUpdated = false;
+    if (item.action === 'update' && item.existingEventId) {
+      try {
+        saved = await updateCalendarEvent(accessToken, calendar.id, item.existingEventId, {
+          summary: item.draft.summary,
+          description: item.draft.description,
+          startDateTime: item.draft.startDateTime,
+          endDateTime: item.draft.endDateTime,
+          timeZone: item.draft.timeZone || getBrowserTimeZone(),
+          sopSlotKey: item.slotKey,
+        });
+        wasUpdated = true;
+      } catch (updateErr) {
+        if (
+          updateErr instanceof GoogleCalendarApiError &&
+          (updateErr.status === 404 || updateErr.status === 410)
+        ) {
+          saved = await createCalendarEvent(accessToken, calendar.id, item.draft);
+        } else {
+          throw updateErr;
+        }
+      }
+    } else {
+      saved = await createCalendarEvent(accessToken, calendar.id, item.draft);
+    }
 
-    if (item.action === 'update') updatedCount++;
+    if (wasUpdated) updatedCount++;
     else createdCount++;
 
     const parsed = parseCalendarEventSpecialistInfo(saved.summary, saved.description);

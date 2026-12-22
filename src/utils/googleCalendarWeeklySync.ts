@@ -9,11 +9,11 @@ import type {
   WeeklyCalendarSyncScope,
   WeeklyCalendarSyncTarget,
 } from '../types/sop';
-import { compactarDia, formatIsoDate, getIsoWeekKey } from './dates';
+import { formatIsoDate, getIsoWeekKey } from './dates';
 import {
   addMinutesToLocalDateTime,
   buildLocalIsoDateTime,
-  createCalendarEvent,
+  executeCalendarPushPlan,
   findInformeCalendar,
   formatHourDetailsForCalendar,
   hasHourCalendarDetails,
@@ -21,8 +21,6 @@ import {
   listUserCalendars,
   parseCalendarEventSpecialistInfo,
   planPushWeekToCalendar,
-  updateCalendarEvent,
-  type GoogleCalendarEventItem,
   type GoogleCalendarListItem,
   type PushWeekPlan,
 } from './googleCalendar';
@@ -447,51 +445,23 @@ export async function executeWeeklyCalendarSyncBatch(params: {
   schedulesByDate: SchedulesByDate;
 }): Promise<WeeklySyncExecutionResult> {
   const { accessToken, calendar, plan, schedulesByDate } = params;
-  const nextSchedules: SchedulesByDate = { ...schedulesByDate };
-  let createdCount = 0;
-  let updatedCount = 0;
-  const uploadedAtIso = new Date().toISOString();
+  const result = await executeCalendarPushPlan({
+    accessToken,
+    calendarId: calendar.id,
+    plan,
+    schedulesByDate,
+  });
 
-  for (const item of plan.items) {
-    let resultEv: GoogleCalendarEventItem;
-    if (item.action === 'update' && item.existingEventId) {
-      resultEv = await updateCalendarEvent(accessToken, calendar.id, item.existingEventId, {
-        summary: item.draft.summary,
-        description: item.draft.description,
-        startDateTime: item.draft.startDateTime,
-        endDateTime: item.draft.endDateTime,
-        timeZone: item.draft.timeZone,
-        sopSlotKey: item.draft.sopSlotKey,
-      });
-      updatedCount++;
-    } else {
-      resultEv = await createCalendarEvent(accessToken, calendar.id, item.draft);
-      createdCount++;
-    }
-
-    const dayObj = { ...(nextSchedules[item.isoDate] || {}) };
-    const curCell = dayObj[item.hora];
-    if (curCell) {
-      const parsed = parseCalendarEventSpecialistInfo(resultEv.summary, resultEv.description);
-      dayObj[item.hora] = {
-        ...curCell,
-        gcalEventId: resultEv.id,
-        gcalCalendarId: calendar.id,
-        gcalStatus: parsed.status,
-        gcalDocUrl: parsed.docUrl || curCell.gcalDocUrl,
-        gcalLastSync: uploadedAtIso,
-      };
-      const comp = compactarDia(dayObj);
-      if (comp) nextSchedules[item.isoDate] = comp;
-    }
+  if (result.failedItems.length > 0 && result.createdCount + result.updatedCount === 0) {
+    throw new Error(result.failedItems[0].message);
   }
 
   return {
-    nextSchedules,
-    createdCount,
-    updatedCount,
+    nextSchedules: result.nextSchedules,
+    createdCount: result.createdCount,
+    updatedCount: result.updatedCount,
     calendarName: calendar.summary,
     calendarId: calendar.id,
-    uploadedAtIso,
+    uploadedAtIso: result.uploadedAtIso,
   };
 }

@@ -53,6 +53,7 @@ import {
   createCalendarEvent,
   createSecondaryCalendar,
   deleteCalendarEvent,
+  executeCalendarPushPlan,
   extractDriveTags,
   findInformeCalendar,
   formatDriveTag,
@@ -643,68 +644,37 @@ export function GoogleCalendarModal({
         await loadEventsForCalendar(accessToken, current.calendarId);
         setActiveTab('sync');
       } else if (current.kind === 'pushWeek') {
-        const nextSched: SchedulesByDate = { ...schedulesByDate };
-        let createdCount = 0;
-        let updatedCount = 0;
-        const nowIso = new Date().toISOString();
-
-        for (const item of current.plan.items) {
-          let resultEv: GoogleCalendarEventItem;
-          if (item.action === 'update' && item.existingEventId) {
-            resultEv = await updateCalendarEvent(
-              accessToken,
-              current.calendarId,
-              item.existingEventId,
-              {
-                summary: item.draft.summary,
-                description: item.draft.description,
-                startDateTime: item.draft.startDateTime,
-                endDateTime: item.draft.endDateTime,
-                timeZone: item.draft.timeZone,
-                sopSlotKey: item.draft.sopSlotKey,
-              }
-            );
-            updatedCount++;
-          } else {
-            resultEv = await createCalendarEvent(accessToken, current.calendarId, item.draft);
-            createdCount++;
-          }
-
-          const dayObj = { ...(nextSched[item.isoDate] || {}) };
-          const curCell = dayObj[item.hora];
-          if (curCell) {
-            const parsed = parseCalendarEventSpecialistInfo(resultEv.summary, resultEv.description);
-            dayObj[item.hora] = {
-              ...curCell,
-              gcalEventId: resultEv.id,
-              gcalCalendarId: current.calendarId,
-              gcalStatus: parsed.status,
-              gcalDocUrl: parsed.docUrl || curCell.gcalDocUrl,
-              gcalLastSync: nowIso,
-            };
-            const comp = compactarDia(dayObj);
-            if (comp) nextSched[item.isoDate] = comp;
-          }
-        }
+        const result = await executeCalendarPushPlan({
+          accessToken,
+          calendarId: current.calendarId,
+          plan: current.plan,
+          schedulesByDate,
+        });
 
         setPendingConfirm(null);
-        if (current.markWeeklyRunWeekKey) {
+        if (current.markWeeklyRunWeekKey && result.failedItems.length === 0) {
           onUpdateWeeklySyncConfig({
             ...weeklySyncConfig,
             calendarId: current.calendarId,
             calendarSummary: current.calendarName,
             lastUploadedWeekKey: current.markWeeklyRunWeekKey,
-            lastUploadedAt: nowIso,
-            lastUploadedCount: createdCount + updatedCount,
+            lastUploadedAt: result.uploadedAtIso,
+            lastUploadedCount: result.createdCount + result.updatedCount,
             lastUploadedCalendar: current.calendarName,
             lastError: null,
             dismissedWeekKey: null,
           });
         }
-        onApplySchedulesUpdate(
-          nextSched,
-          `S.O.P. → Google Calendar: ${createdCount} creados, ${updatedCount} actualizados`
-        );
+        if (result.createdCount + result.updatedCount > 0) {
+          onApplySchedulesUpdate(
+            result.nextSchedules,
+            `S.O.P. → Google Calendar: ${result.createdCount} creados, ${result.updatedCount} actualizados`
+          );
+        }
+        if (result.failedItems.length > 0) {
+          const firstMsg = result.failedItems[0]?.message || 'Error al subir bloque';
+          setApiError(`${result.failedItems.length} bloque(s) no se pudieron subir: ${firstMsg}`);
+        }
         await loadEventsForCalendar(accessToken, current.calendarId);
       } else if (current.kind === 'retryError') {
         const updated = await updateCalendarEvent(
@@ -914,16 +884,32 @@ export function GoogleCalendarModal({
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {/* Error Banner */}
           {(apiError || connectError) && (
-            <div className="rounded-xl border border-rose-200 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/50 px-4 py-3 text-xs text-rose-800 dark:text-rose-200 flex items-start gap-2.5">
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
-              <div className="flex-1">{apiError || connectError}</div>
-              <button
-                type="button"
-                onClick={() => setApiError(null)}
-                className="text-rose-500 hover:text-rose-700 dark:hover:text-rose-300 font-bold cursor-pointer"
-              >
-                ✕
-              </button>
+            <div
+              role="alert"
+              className="rounded-xl border border-rose-200 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/50 px-4 py-3 text-xs text-rose-800 dark:text-rose-200 space-y-2"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+                <div className="flex-1 leading-relaxed">{apiError || connectError}</div>
+                <button
+                  type="button"
+                  onClick={() => setApiError(null)}
+                  aria-label="Cerrar mensaje de error"
+                  className="text-rose-500 hover:text-rose-700 dark:hover:text-rose-300 font-bold cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+              <div className="pl-6">
+                <button
+                  type="button"
+                  disabled={connectingCalendar || actionBusy}
+                  onClick={onConnectCalendar}
+                  className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-700 hover:bg-rose-100/60 dark:hover:bg-rose-900/40 text-rose-800 dark:text-rose-200 font-semibold text-[11px] cursor-pointer disabled:opacity-50"
+                >
+                  {connectingCalendar ? 'Reconectando…' : 'Reconectar Google Calendar'}
+                </button>
+              </div>
             </div>
           )}
 

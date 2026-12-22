@@ -205,13 +205,29 @@ export interface CalendarEventDraft {
 
 export class GoogleCalendarApiError extends Error {
   status: number;
+  reason?: string;
   isAuthError: boolean;
+  isRateLimit: boolean;
+  isPermissionError: boolean;
 
-  constructor(message: string, status: number) {
+  constructor(
+    message: string,
+    status: number,
+    options?: {
+      reason?: string;
+      isRateLimit?: boolean;
+      isPermissionError?: boolean;
+    }
+  ) {
     super(message);
     this.name = 'GoogleCalendarApiError';
     this.status = status;
+    this.reason = options?.reason;
     this.isAuthError = status === 401;
+    this.isRateLimit = Boolean(options?.isRateLimit || status === 429);
+    this.isPermissionError = Boolean(
+      options?.isPermissionError ?? (status === 403 && !options?.isRateLimit)
+    );
   }
 }
 
@@ -491,43 +507,202 @@ export function findInformeCalendar(
 // ============================================================================
 
 const CALENDAR_API_BASE = 'https://www.googleapis.com/calendar/v3';
+const MAX_GCAL_SUMMARY_LEN = 200;
+const MAX_GCAL_DESCRIPTION_LEN = 7500;
+const ISO_DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const IANA_TIMEZONE_RE = /^([A-Za-z_]+\/[A-Za-z0-9_+-]+(\/[A-Za-z0-9_+-]+)?|UTC|Etc\/UTC|Etc\/GMT([+-]\d{1,2})?)$/;
+
+function stripControlChars(raw: string): string {
+  // Conserva saltos de línea (\n) y tabuladores (\t), elimina caracteres de control inválidos para JSON/API
+  return raw.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
+}
+
+export function isValidIanaTimeZone(tz: string | null | undefined): boolean {
+  if (!tz || typeof tz !== 'string') return false;
+  const trimmed = tz.trim();
+  if (!trimmed || trimmed === 'Etc/Unknown') return false;
+  if (!IANA_TIMEZONE_RE.test(trimmed)) return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: trimmed });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Normaliza fechas `YYYY-MM-DD` a RFC3339 con offset local para que Google Calendar nunca responda 400 Invalid format. */
+export function normalizeCalendarRangeIso(rawIso: string, boundary: 'start' | 'end'): string {
+  const clean = String(rawIso || '').trim();
+  if (ISO_DATE_ONLY_RE.test(clean)) {
+    return boundary === 'start'
+      ? buildLocalIsoDateTime(clean, 0, 0)
+      : addMinutesToLocalDateTime(clean, 23, 59, 1);
+  }
+  return clean;
+}
+
+/** Sanitiza título, descripción, zona horaria y claves privadas antes de enviar un evento a Google Calendar. */
+export function sanitizeCalendarEventPayload(draft: CalendarEventDraft): {
+  summary: string;
+  description: string;
+  startDateTime: string;
+  endDateTime: string;
+  timeZone?: string;
+  sopSlotKey?: string;
+} {
+  const cleanSummary =
+    stripControlChars(String(draft.summary || '')).trim().slice(0, MAX_GCAL_SUMMARY_LEN) ||
+    'Bloque S.O.P.';
+  let cleanDesc = stripControlChars(String(draft.description || '')).trim();
+  if (cleanDesc.length > MAX_GCAL_DESCRIPTION_LEN) {
+    cleanDesc = `${cleanDesc.slice(0, MAX_GCAL_DESCRIPTION_LEN - 1)}…`;
+  }
+
+  const startDateTime = String(draft.startDateTime || '').trim();
+  let endDateTime = String(draft.endDateTime || '').trim();
+  const startMs = Date.parse(startDateTime);
+  const endMs = Date.parse(endDateTime);
+  if (Number.isFinite(startMs) && (!Number.isFinite(endMs) || endMs <= startMs)) {
+    const fallbackEnd = new Date(startMs + 60 * 60 * 1000);
+    endDateTime = fallbackEnd.toISOString();
+  }
+
+  const candidateTz = (draft.timeZone || getBrowserTimeZone()).trim();
+  const timeZone = isValidIanaTimeZone(candidateTz) ? candidateTz : undefined;
+  const sopSlotKey = draft.sopSlotKey
+    ? stripControlChars(String(draft.sopSlotKey)).trim().slice(0, 120)
+    : undefined;
+
+  return {
+    summary: cleanSummary,
+    description: cleanDesc,
+    startDateTime,
+    endDateTime,
+    timeZone,
+    sopSlotKey,
+  };
+}
+
+function isRateLimitErrorPayload(status: number, reason: string | undefined, message: string): boolean {
+  if (status === 429) return true;
+  if (
+    reason === 'rateLimitExceeded' ||
+    reason === 'userRateLimitExceeded' ||
+    reason === 'calendarUsageLimitsExceeded'
+  ) {
+    return true;
+  }
+  if (status === 403 && /rate\s*limit|too\s*many\s*requests|usage\s*limits/i.test(message)) {
+    return true;
+  }
+  return false;
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 async function gcalFetch<T>(
   path: string,
   accessToken: string,
   init?: RequestInit
 ): Promise<T> {
-  const res = await fetch(`${CALENDAR_API_BASE}${path}`, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
-      ...(init?.headers || {}),
-    },
-  });
+  const maxAttempts = 4;
+  let lastError: unknown = null;
 
-  if (!res.ok) {
-    let msg = `Error de Google Calendar (${res.status})`;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    let res: Response;
     try {
-      const errJson = (await res.json()) as { error?: { message?: string } };
+      res = await fetch(`${CALENDAR_API_BASE}${path}`, {
+        ...init,
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+          ...(init?.headers || {}),
+        },
+      });
+    } catch (networkErr) {
+      lastError = networkErr;
+      if (attempt < maxAttempts - 1) {
+        await sleepMs(600 * Math.pow(2, attempt));
+        continue;
+      }
+      throw new GoogleCalendarApiError(
+        'Sin conexión con Google Calendar. Verifica tu internet e intenta de nuevo.',
+        0
+      );
+    }
+
+    if (res.ok) {
+      if (res.status === 204) {
+        return undefined as T;
+      }
+      return (await res.json()) as T;
+    }
+
+    let rawMsg = `Error de Google Calendar (${res.status})`;
+    let reason: string | undefined;
+    try {
+      const errJson = (await res.json()) as {
+        error?: {
+          message?: string;
+          status?: string;
+          errors?: Array<{ reason?: string; message?: string }>;
+        };
+      };
+      if (errJson?.error?.errors?.[0]?.reason) {
+        reason = errJson.error.errors[0].reason;
+      }
       if (errJson?.error?.message) {
-        msg = errJson.error.message;
+        rawMsg = errJson.error.message;
+      } else if (errJson?.error?.errors?.[0]?.message) {
+        rawMsg = errJson.error.errors[0].message;
       }
     } catch {
       // ignore non-json error body
     }
-    if (res.status === 401) {
-      msg = 'La sesión de Google Calendar expiró. Vuelve a conectar Google Calendar para continuar.';
-    } else if (res.status === 403) {
-      msg = 'Permiso denegado en Google Calendar. Vuelve a conectar Google Calendar aceptando el permiso para crear y gestionar calendarios.';
+
+    const rateLimit = isRateLimitErrorPayload(res.status, reason, rawMsg);
+    const transientServer = res.status === 500 || res.status === 502 || res.status === 503 || res.status === 504;
+
+    if ((rateLimit || transientServer) && attempt < maxAttempts - 1) {
+      const retryAfterHeader = res.headers.get('Retry-After');
+      const retryAfterSec = retryAfterHeader ? Number(retryAfterHeader) : NaN;
+      const delay =
+        Number.isFinite(retryAfterSec) && retryAfterSec > 0 && retryAfterSec <= 10
+          ? retryAfterSec * 1000
+          : 650 * Math.pow(2, attempt);
+      await sleepMs(delay);
+      continue;
     }
-    throw new GoogleCalendarApiError(msg, res.status);
+
+    let userMsg = rawMsg;
+    if (res.status === 401) {
+      userMsg = 'La sesión de Google Calendar expiró. Pulsa "Reconectar Google Calendar" para continuar.';
+    } else if (rateLimit) {
+      userMsg = `Google Calendar limitó temporalmente la velocidad de subida (${rawMsg}). Espera unos segundos e intenta de nuevo.`;
+    } else if (res.status === 403) {
+      if (reason === 'accessNotConfigured' || /has not been used|not enabled/i.test(rawMsg)) {
+        userMsg = `La API de Google Calendar no está habilitada en el proyecto (${rawMsg}).`;
+      } else {
+        userMsg = `Permiso insuficiente en Google Calendar (${reason || '403'}: ${rawMsg}). Reconecta Google Calendar aceptando los permisos solicitados.`;
+      }
+    } else if (res.status === 400) {
+      userMsg = `Google Calendar rechazó los datos enviados (${rawMsg}).`;
+    } else if (res.status === 404 || res.status === 410) {
+      userMsg = `El calendario o evento ya no existe en Google Calendar (${rawMsg}).`;
+    }
+
+    throw new GoogleCalendarApiError(userMsg, res.status, {
+      reason,
+      isRateLimit: rateLimit,
+      isPermissionError: res.status === 403 && !rateLimit,
+    });
   }
 
-  if (res.status === 204) {
-    return undefined as T;
-  }
-  return (await res.json()) as T;
+  throw lastError instanceof Error
+    ? lastError
+    : new GoogleCalendarApiError('No se pudo completar la operación en Google Calendar.', 0);
 }
 
 export async function listUserCalendars(
@@ -549,17 +724,21 @@ export async function createSecondaryCalendar(
   summary: string,
   description = 'Calendario dedicado de S.O.P. V6 para empatar automáticamente tus bloques diarios sin modificar tu calendario principal.'
 ): Promise<GoogleCalendarListItem> {
-  const cleanSummary = summary.trim().slice(0, 120) || SOP_DEDICATED_CALENDAR_NAME;
+  const cleanSummary = stripControlChars(summary).trim().slice(0, 120) || SOP_DEDICATED_CALENDAR_NAME;
+  const tz = getBrowserTimeZone();
+  const payload: Record<string, unknown> = {
+    summary: cleanSummary,
+    description: stripControlChars(description).trim().slice(0, 500),
+  };
+  if (isValidIanaTimeZone(tz)) {
+    payload.timeZone = tz;
+  }
   const created = await gcalFetch<{ id: string; summary: string; description?: string; timeZone?: string }>(
     '/calendars',
     accessToken,
     {
       method: 'POST',
-      body: JSON.stringify({
-        summary: cleanSummary,
-        description,
-        timeZone: getBrowserTimeZone(),
-      }),
+      body: JSON.stringify(payload),
     }
   );
   return {
@@ -568,7 +747,7 @@ export async function createSecondaryCalendar(
     description: created.description,
     primary: false,
     accessRole: 'owner',
-    timeZone: created.timeZone || getBrowserTimeZone(),
+    timeZone: created.timeZone || tz,
   };
 }
 
@@ -578,20 +757,35 @@ export async function listCalendarEventsForRange(
   timeMinIso: string,
   timeMaxIso: string
 ): Promise<GoogleCalendarEventItem[]> {
-  const params = new URLSearchParams({
-    singleEvents: 'true',
-    orderBy: 'startTime',
-    timeMin: timeMinIso,
-    timeMax: timeMaxIso,
-    maxResults: '250',
-  });
-  const data = await gcalFetch<{ items?: GoogleCalendarEventItem[] }>(
-    `/calendars/${encodeURIComponent(calendarId)}/events?${params.toString()}`,
-    accessToken
-  );
-  return (Array.isArray(data.items) ? data.items : []).filter(
-    (ev) => ev.status !== 'cancelled'
-  );
+  const safeMin = normalizeCalendarRangeIso(timeMinIso, 'start');
+  const safeMax = normalizeCalendarRangeIso(timeMaxIso, 'end');
+  const allItems: GoogleCalendarEventItem[] = [];
+  let pageToken: string | undefined;
+
+  for (let page = 0; page < 10; page++) {
+    const params = new URLSearchParams({
+      singleEvents: 'true',
+      orderBy: 'startTime',
+      timeMin: safeMin,
+      timeMax: safeMax,
+      maxResults: '250',
+    });
+    if (pageToken) params.set('pageToken', pageToken);
+
+    const data = await gcalFetch<{ items?: GoogleCalendarEventItem[]; nextPageToken?: string }>(
+      `/calendars/${encodeURIComponent(calendarId)}/events?${params.toString()}`,
+      accessToken
+    );
+    if (Array.isArray(data.items)) {
+      for (const ev of data.items) {
+        if (ev.status !== 'cancelled') allItems.push(ev);
+      }
+    }
+    if (!data.nextPageToken) break;
+    pageToken = data.nextPageToken;
+  }
+
+  return allItems;
 }
 
 export async function createCalendarEvent(
@@ -599,17 +793,24 @@ export async function createCalendarEvent(
   calendarId: string,
   draft: CalendarEventDraft
 ): Promise<GoogleCalendarEventItem> {
-  const timeZone = draft.timeZone || getBrowserTimeZone();
+  const safe = sanitizeCalendarEventPayload(draft);
+  const startObj: Record<string, string> = { dateTime: safe.startDateTime };
+  const endObj: Record<string, string> = { dateTime: safe.endDateTime };
+  if (safe.timeZone) {
+    startObj.timeZone = safe.timeZone;
+    endObj.timeZone = safe.timeZone;
+  }
+
   const body: Record<string, unknown> = {
-    summary: draft.summary,
-    description: draft.description,
-    start: { dateTime: draft.startDateTime, timeZone },
-    end: { dateTime: draft.endDateTime, timeZone },
+    summary: safe.summary,
+    description: safe.description,
+    start: startObj,
+    end: endObj,
   };
-  if (draft.sopSlotKey) {
+  if (safe.sopSlotKey) {
     body.extendedProperties = {
       private: {
-        sopSlotKey: draft.sopSlotKey,
+        sopSlotKey: safe.sopSlotKey,
         sopSource: 'sop-planificador',
       },
     };
@@ -638,19 +839,35 @@ export async function updateCalendarEvent(
   }>
 ): Promise<GoogleCalendarEventItem> {
   const body: Record<string, unknown> = {};
-  const tz = patch.timeZone || getBrowserTimeZone();
-  if (patch.summary !== undefined) body.summary = patch.summary;
-  if (patch.description !== undefined) body.description = patch.description;
+  const candidateTz = (patch.timeZone || getBrowserTimeZone()).trim();
+  const tz = isValidIanaTimeZone(candidateTz) ? candidateTz : undefined;
+
+  if (patch.summary !== undefined) {
+    body.summary =
+      stripControlChars(String(patch.summary)).trim().slice(0, MAX_GCAL_SUMMARY_LEN) ||
+      'Bloque S.O.P.';
+  }
+  if (patch.description !== undefined) {
+    let cleanDesc = stripControlChars(String(patch.description)).trim();
+    if (cleanDesc.length > MAX_GCAL_DESCRIPTION_LEN) {
+      cleanDesc = `${cleanDesc.slice(0, MAX_GCAL_DESCRIPTION_LEN - 1)}…`;
+    }
+    body.description = cleanDesc;
+  }
   if (patch.startDateTime !== undefined) {
-    body.start = { dateTime: patch.startDateTime, timeZone: tz };
+    body.start = tz
+      ? { dateTime: patch.startDateTime, timeZone: tz }
+      : { dateTime: patch.startDateTime };
   }
   if (patch.endDateTime !== undefined) {
-    body.end = { dateTime: patch.endDateTime, timeZone: tz };
+    body.end = tz
+      ? { dateTime: patch.endDateTime, timeZone: tz }
+      : { dateTime: patch.endDateTime };
   }
   if (patch.sopSlotKey) {
     body.extendedProperties = {
       private: {
-        sopSlotKey: patch.sopSlotKey,
+        sopSlotKey: stripControlChars(String(patch.sopSlotKey)).trim().slice(0, 120),
         sopSource: 'sop-planificador',
       },
     };
@@ -1218,63 +1435,116 @@ export function buildLocalWeekCalendarPreview(params: {
   });
 }
 
+export interface FailedCalendarPushItem {
+  slotKey: string;
+  summary: string;
+  message: string;
+}
+
 export interface ExecuteCalendarPushResult {
   nextSchedules: SchedulesByDate;
   createdCount: number;
   updatedCount: number;
+  failedItems: FailedCalendarPushItem[];
   uploadedAtIso: string;
 }
 
 /**
- * Ejecuta un plan confirmado de creación/actualización en Google Calendar,
- * reportando progreso hora por hora y vinculando `gcalEventId` en `schedulesByDate`.
+ * Ejecuta un plan confirmado de creación/actualización en Google Calendar:
+ * - Pacing suave entre escrituras en lotes grandes para evitar `rateLimitExceeded`.
+ * - Recuperación automática si un evento a actualizar fue borrado remotamente (404/410 -> crea nuevo).
+ * - Conserva los `gcalEventId` ya subidos incluso si algún bloque aislado falla.
  */
 export async function executeCalendarPushPlan(params: {
   accessToken: string;
   calendarId: string;
   plan: PushWeekPlan;
   schedulesByDate: SchedulesByDate;
+  paceDelayMs?: number;
   onProgress?: (completed: number, total: number, currentItem: PushPlanItem) => void;
 }): Promise<ExecuteCalendarPushResult> {
-  const { accessToken, calendarId, plan, schedulesByDate, onProgress } = params;
+  const {
+    accessToken,
+    calendarId,
+    plan,
+    schedulesByDate,
+    paceDelayMs,
+    onProgress,
+  } = params;
   const nextSchedules: SchedulesByDate = { ...schedulesByDate };
   let createdCount = 0;
   let updatedCount = 0;
+  const failedItems: FailedCalendarPushItem[] = [];
   const uploadedAtIso = new Date().toISOString();
   const total = plan.items.length;
+  const effectiveDelay = paceDelayMs !== undefined ? paceDelayMs : total > 3 ? 120 : 0;
 
   for (let i = 0; i < plan.items.length; i++) {
     const item = plan.items[i];
-    let resultEv: GoogleCalendarEventItem;
-    if (item.action === 'update' && item.existingEventId) {
-      resultEv = await updateCalendarEvent(accessToken, calendarId, item.existingEventId, {
-        summary: item.draft.summary,
-        description: item.draft.description,
-        startDateTime: item.draft.startDateTime,
-        endDateTime: item.draft.endDateTime,
-        timeZone: item.draft.timeZone,
-        sopSlotKey: item.draft.sopSlotKey,
-      });
-      updatedCount++;
-    } else {
-      resultEv = await createCalendarEvent(accessToken, calendarId, item.draft);
-      createdCount++;
+    if (i > 0 && effectiveDelay > 0) {
+      await sleepMs(effectiveDelay);
     }
 
-    const dayObj = { ...(nextSchedules[item.isoDate] || {}) };
-    const existingCell = dayObj[item.hora];
-    const parsed = parseCalendarEventSpecialistInfo(resultEv.summary, resultEv.description);
-    if (existingCell) {
-      dayObj[item.hora] = {
-        ...existingCell,
-        gcalEventId: resultEv.id,
-        gcalCalendarId: calendarId,
-        gcalStatus: parsed.status,
-        gcalDocUrl: parsed.docUrl || existingCell.gcalDocUrl,
-        gcalLastSync: uploadedAtIso,
-      };
-      const comp = compactarDia(dayObj);
-      if (comp) nextSchedules[item.isoDate] = comp;
+    try {
+      let resultEv: GoogleCalendarEventItem;
+      if (item.action === 'update' && item.existingEventId) {
+        try {
+          resultEv = await updateCalendarEvent(accessToken, calendarId, item.existingEventId, {
+            summary: item.draft.summary,
+            description: item.draft.description,
+            startDateTime: item.draft.startDateTime,
+            endDateTime: item.draft.endDateTime,
+            timeZone: item.draft.timeZone,
+            sopSlotKey: item.draft.sopSlotKey,
+          });
+          updatedCount++;
+        } catch (updateErr) {
+          if (
+            updateErr instanceof GoogleCalendarApiError &&
+            (updateErr.status === 404 || updateErr.status === 410)
+          ) {
+            // El evento previo ya no existe en este calendario: crear uno nuevo limpiamente
+            resultEv = await createCalendarEvent(accessToken, calendarId, item.draft);
+            createdCount++;
+          } else {
+            throw updateErr;
+          }
+        }
+      } else {
+        resultEv = await createCalendarEvent(accessToken, calendarId, item.draft);
+        createdCount++;
+      }
+
+      const dayObj = { ...(nextSchedules[item.isoDate] || {}) };
+      const existingCell = dayObj[item.hora];
+      const parsed = parseCalendarEventSpecialistInfo(resultEv.summary, resultEv.description);
+      if (existingCell) {
+        dayObj[item.hora] = {
+          ...existingCell,
+          gcalEventId: resultEv.id,
+          gcalCalendarId: calendarId,
+          gcalStatus: parsed.status,
+          gcalDocUrl: parsed.docUrl || existingCell.gcalDocUrl,
+          gcalLastSync: uploadedAtIso,
+        };
+        const comp = compactarDia(dayObj);
+        if (comp) nextSchedules[item.isoDate] = comp;
+      }
+    } catch (itemErr) {
+      if (
+        itemErr instanceof GoogleCalendarApiError &&
+        (itemErr.isAuthError || itemErr.isPermissionError)
+      ) {
+        throw itemErr;
+      }
+      failedItems.push({
+        slotKey: item.slotKey,
+        summary: item.draft.summary,
+        message:
+          itemErr instanceof Error
+            ? itemErr.message
+            : 'Error inesperado al subir este bloque.',
+      });
     }
 
     onProgress?.(i + 1, total, item);
@@ -1284,6 +1554,7 @@ export async function executeCalendarPushPlan(params: {
     nextSchedules,
     createdCount,
     updatedCount,
+    failedItems,
     uploadedAtIso,
   };
 }
