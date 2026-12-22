@@ -4,6 +4,7 @@ import {
   Clock3,
   Cloud,
   Coins,
+  Download,
   Laptop,
   LogIn,
   LogOut,
@@ -74,6 +75,7 @@ interface ToolsViewProps {
   onOpenAuthGate?: () => void;
   onCloudPull: () => void;
   onCloudPushNow: () => void;
+  onCloudExtractJson?: () => Promise<void> | void;
   onUpdateProfileName: (name: string) => void;
   onExportJSON: () => void;
   onExportXLSX: () => void;
@@ -104,6 +106,7 @@ export function ToolsView(props: ToolsViewProps) {
   const [ingConcepto, setIngConcepto] = useState('');
   const [ingMonto, setIngMonto] = useState('');
   const [profileNameDraft, setProfileNameDraft] = useState('');
+  const [extractingCloud, setExtractingCloud] = useState(false);
   const [deviceLabelDraft, setDeviceLabelDraft] = useState(props.deviceLabel);
 
   const tabs: Array<{ id: ToolsSubTab; label: string; Icon: typeof Paintbrush }> = [
@@ -859,6 +862,25 @@ export function ToolsView(props: ToolsViewProps) {
                     >
                       Restaurar desde nube
                     </button>
+                    {props.onCloudExtractJson && (
+                      <button
+                        type="button"
+                        disabled={extractingCloud}
+                        onClick={async () => {
+                          setExtractingCloud(true);
+                          try {
+                            await props.onCloudExtractJson?.();
+                          } finally {
+                            setExtractingCloud(false);
+                          }
+                        }}
+                        title="Descargar directamente en JSON el respaldo almacenado en Firestore con tu sesión autenticada"
+                        className="bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 font-semibold px-3 py-1.5 rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                      >
+                        <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{extractingCloud ? 'Extrayendo…' : 'Extraer de Firestore (JSON)'}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={props.onCloudSignOut}

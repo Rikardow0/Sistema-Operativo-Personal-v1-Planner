@@ -158,7 +158,8 @@ test('firestore.rules enforces default-deny, verified ownership, Master Gate, AI
   assert.match(rulesSource, /match \/users\/\{userId\}/);
   assert.match(rulesSource, /match \/sop\/\{docId\}/);
   assert.match(rulesSource, /match \/ai_allowlist\/\{emailKey\}/);
-  assert.match(rulesSource, /allow list: if false;/);
+  assert.match(rulesSource, /match \/users\/\{userId\}[\s\S]*allow list: if isVerifiedUser\(\) && existing\(\)\.ownerId == request\.auth\.uid;/);
+  assert.match(rulesSource, /match \/sop\/\{docId\}[\s\S]*allow list: if isOwner\(userId\) &&[\s\S]*existing\(\)\.ownerId == request\.auth\.uid/);
   assert.match(rulesSource, /allow list: if isAdmin\(\);/);
   assert.match(rulesSource, /hasValidParentProfile\(userId\)/);
   assert.equal(Object.keys(blueprint.firestore).length, 3);
@@ -185,8 +186,8 @@ test('Dirty Dozen + AI Allowlist adversarial payloads are rejected (PERMISSION_D
   assert.equal(isOwner(null, 'uidA'), false);
   // 2. Cross-user PII read
   assert.equal(isOwner(userB, 'uidA'), false);
-  // 3. List denied in rules
-  assert.match(rulesSource, /match \/users\/\{userId\}[\s\S]*allow list: if false;/);
+  // 3. List strictly enforces resource.data.ownerId == request.auth.uid in rules
+  assert.match(rulesSource, /match \/users\/\{userId\}[\s\S]*allow list: if isVerifiedUser\(\) && existing\(\)\.ownerId == request\.auth\.uid;/);
   // 4. Unverified email write
   assert.equal(isOwner(unverifiedA, 'uidA'), false);
   // 5. Identity spoofing on create

@@ -1004,7 +1004,7 @@ function sanitizeCoachAgentResponse(
 async function startServer(): Promise<void> {
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '150kb' }));
+  app.use(express.json({ limit: '250kb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
@@ -1359,7 +1359,7 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const { mode, messages, previousInteractionId, snapshot } = validated.data;
+    const { mode, messages, snapshot } = validated.data;
     const systemInstruction = buildCoachSystemInstruction(snapshot, mode);
 
     const modeDefaultPrompts: Record<CoachAgentMode, string> = {
@@ -1374,7 +1374,6 @@ async function startServer(): Promise<void> {
       chat: 'Analiza mi estado actual y dime en qué debo enfocarme hoy.',
     };
 
-    const lastUserMessage = [...messages].reverse().find((m) => m.role === 'user')?.content;
     const historySteps: Array<
       | { type: 'user_input'; content: Array<{ type: 'text'; text: string }> }
       | { type: 'model_output'; content: Array<{ type: 'text'; text: string }> }
@@ -1392,15 +1391,14 @@ async function startServer(): Promise<void> {
     const statelessInput =
       historySteps.length > 0 ? historySteps : modeDefaultPrompts[mode];
 
-    const runInteraction = async (model: string, usePreviousId: boolean) => {
-      const usePrev = Boolean(usePreviousId && previousInteractionId && lastUserMessage);
-      return ai.interactions.create({
+    const runInteraction = async (model: string) =>
+      ai.interactions.create({
         model,
         system_instruction: systemInstruction,
-        input: usePrev ? lastUserMessage! : statelessInput,
-        ...(usePrev ? { previous_interaction_id: previousInteractionId! } : {}),
+        input: statelessInput,
+        store: false,
         generation_config: {
-          thinking_level: model === 'gemini-4-hydrogen' ? 'medium' : 'low',
+          thinking_level: model === 'gemini-helium' ? 'low' : 'minimal',
         },
         response_format: {
           type: 'text',
@@ -1408,27 +1406,23 @@ async function startServer(): Promise<void> {
           schema: COACH_RESPONSE_JSON_SCHEMA,
         },
       });
-    };
 
     try {
       let interaction;
       try {
-        interaction = await generateWithRetry(() => runInteraction('gemini-4-hydrogen', true));
+        interaction = await generateWithRetry(() => runInteraction('gemini-helium'));
       } catch (primaryErr) {
         const msg = (
           primaryErr instanceof Error ? primaryErr.message : String(primaryErr ?? '')
         ).toUpperCase();
-        // Si el previous_interaction_id expiró o no es válido, reintentamos con el historial completo
-        if (previousInteractionId && (msg.includes('400') || msg.includes('NOT_FOUND') || msg.includes('INTERACTION'))) {
-          interaction = await generateWithRetry(() => runInteraction('gemini-4-hydrogen', false));
-        } else if (
+        if (
           msg.includes('503') ||
           msg.includes('UNAVAILABLE') ||
           msg.includes('HIGH DEMAND') ||
           msg.includes('429') ||
           msg.includes('RESOURCE_EXHAUSTED')
         ) {
-          interaction = await runInteraction('gemini-3.5-flash-lite', false);
+          interaction = await runInteraction('gemini-3.5-flash-lite');
         } else {
           throw primaryErr;
         }
@@ -1452,8 +1446,7 @@ async function startServer(): Promise<void> {
 
       const sanitized = sanitizeCoachAgentResponse(
         parsed,
-        snapshot.cumplimiento.pctGlobalSemana,
-        interaction.id
+        snapshot.cumplimiento.pctGlobalSemana
       );
 
       res.json(sanitized);

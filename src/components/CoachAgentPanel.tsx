@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -36,6 +36,7 @@ import {
 interface CoachAgentPanelProps {
   snapshot: CoachSnapshot;
   variant?: 'embedded' | 'modal';
+  titleId?: string;
   onNavigateView?: (view: CoachSuggestedView) => void;
   onClose?: () => void;
 }
@@ -128,9 +129,12 @@ function statusPillInfo(estado: 'optimo' | 'atencion' | 'alerta') {
 export function CoachAgentPanel({
   snapshot,
   variant = 'embedded',
+  titleId,
   onNavigateView,
   onClose,
 }: CoachAgentPanelProps) {
+  const generatedTitleId = useId();
+  const headingId = titleId ?? generatedTitleId;
   const [health, setHealth] = useState<CoachServerHealth | null>(null);
   const [messages, setMessages] = useState<CoachChatMessage[]>([]);
   const [interactionId, setInteractionId] = useState<string | null>(null);
@@ -301,7 +305,7 @@ export function CoachAgentPanel({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h2
-                id="coach-agent-title"
+                id={headingId}
                 className="text-sm sm:text-base font-bold text-white truncate"
               >
                 Agente Coach de Productividad y Cumplimiento
@@ -367,7 +371,7 @@ export function CoachAgentPanel({
             : 'space-y-4'
         }
       >
-        {/* Aviso si el backend Express o GEMINI_API_KEY no están listos */}
+        {/* Aviso si el backend Express o la clave de IA no están listos */}
         {health && (!health.reachable || !health.aiConfigured) && (
           <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/80 rounded-xl p-3 text-xs text-amber-950 dark:text-amber-100 flex items-start gap-2.5">
             <AlertTriangle
@@ -377,13 +381,13 @@ export function CoachAgentPanel({
             <div className="space-y-0.5 leading-relaxed">
               <div className="font-bold">
                 {!health.reachable
-                  ? 'Backend Express no detectado en este entorno'
-                  : 'GEMINI_API_KEY no está configurada en el servidor'}
+                  ? 'Servidor del Agente Coach no disponible en esta vista'
+                  : 'Servicio de IA pendiente de activación'}
               </div>
               <p className="text-[11px] opacity-90">
                 {!health.reachable
-                  ? 'Tus alertas locales siguen activas en tiempo real. Para conversar con el Agente Coach IA, ejecuta el servidor con `npm run dev` o `npm start` con `GEMINI_API_KEY` configurada.'
-                  : 'Agrega `GEMINI_API_KEY=...` en tu archivo `.env` (o secretos del servidor) y reinicia `server.ts` para activar el coaching con Gemini.'}
+                  ? 'Tus alertas locales siguen activas en tiempo real. Abre la aplicación desde el servidor activo para conversar con el Agente Coach IA.'
+                  : 'Verifica la clave configurada en Settings > Secrets para activar el coaching conversacional con Gemini.'}
               </p>
             </div>
           </div>
@@ -795,6 +799,8 @@ export function CoachAgentModal({
   onNavigateView,
   onClose,
 }: CoachAgentModalProps) {
+  const modalTitleId = useId();
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -808,7 +814,7 @@ export function CoachAgentModal({
       className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-2.5 sm:p-4"
       role="dialog"
       aria-modal="true"
-      aria-labelledby="coach-agent-title"
+      aria-labelledby={modalTitleId}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -816,6 +822,7 @@ export function CoachAgentModal({
       <CoachAgentPanel
         snapshot={snapshot}
         variant="modal"
+        titleId={modalTitleId}
         onNavigateView={(view) => {
           onClose();
           onNavigateView?.(view);

@@ -2,7 +2,9 @@ import { DIAS, HORAS, MESES, MESES_CORTOS } from '../constants/catalogs';
 import type {
   DiaNombre,
   FechaDiaInfo,
+  MinutesByDateHour,
   SchedulesByDate,
+  TaskItem,
   WeeklyCalendarSyncConfig,
   WeeklyCalendarSyncScope,
   WeeklyCalendarSyncTarget,
@@ -13,6 +15,8 @@ import {
   buildLocalIsoDateTime,
   createCalendarEvent,
   findInformeCalendar,
+  formatHourDetailsForCalendar,
+  hasHourCalendarDetails,
   listCalendarEventsForRange,
   listUserCalendars,
   parseCalendarEventSpecialistInfo,
@@ -77,6 +81,7 @@ export function getDefaultWeeklyCalendarSyncConfig(): WeeklyCalendarSyncConfig {
     lastError: null,
     dismissedWeekKey: null,
     updatedAt: null,
+    syncOnSavePrompt: true,
   };
 }
 
@@ -128,6 +133,8 @@ export function normalizeWeeklyCalendarSyncConfig(raw: unknown): WeeklyCalendarS
     dismissedWeekKey: cleanWeekKey(r.dismissedWeekKey),
     updatedAt:
       typeof r.updatedAt === 'string' && r.updatedAt.trim() ? r.updatedAt.trim() : null,
+    syncOnSavePrompt:
+      r.syncOnSavePrompt === undefined ? def.syncOnSavePrompt : Boolean(r.syncOnSavePrompt),
   };
 }
 
@@ -246,31 +253,41 @@ export function getTargetWeekFechasForWeeklySync(
   return map;
 }
 
-/** Cuenta cuántas horas de una semana cumplen el criterio de subida configurado. */
+/** Cuenta cuántas horas de una semana cumplen el criterio de subida configurado (incluye horas con minutos o detalles). */
 export function countEligibleHoursForWeeklySync(params: {
   fechasSemana: Record<DiaNombre, FechaDiaInfo>;
   schedulesByDate: SchedulesByDate;
+  minutesByDateHour?: MinutesByDateHour;
+  tasks?: TaskItem[];
   scope: WeeklyCalendarSyncScope;
 }): number {
-  const { fechasSemana, schedulesByDate, scope } = params;
+  const { fechasSemana, schedulesByDate, minutesByDateHour, tasks, scope } = params;
   const onlySpecialist = scope === 'specialist_only';
   let count = 0;
 
   for (const dia of DIAS) {
     const iso = fechasSemana[dia].isoDate;
     const dayObj = schedulesByDate[iso];
-    if (!dayObj) continue;
 
     for (const hora of HORAS) {
-      const cell = dayObj[hora];
-      if (!cell) continue;
-      const rawActividad = (cell.actividad || '').trim();
-      const hasCategory = Boolean(cell.categoria && cell.categoria !== 'Sin Asignar');
-      const summary = rawActividad || (!onlySpecialist && hasCategory ? cell.categoria.trim() : '');
-      if (!summary) continue;
+      const cell = dayObj?.[hora];
+      const minuteCells = minutesByDateHour?.[`${iso}-${hora}`];
+      if (!hasHourCalendarDetails(cell, minuteCells)) continue;
 
-      const parsed = parseCalendarEventSpecialistInfo(summary, cell.descripcion);
-      if (!hasCategory && !parsed.tagSpec) continue;
+      const rich = formatHourDetailsForCalendar({
+        cell,
+        dia,
+        isoDate: iso,
+        hora,
+        minuteCells,
+        assignedTasks: tasks?.filter((t) =>
+          Boolean(t.asignada && t.asignada.includes(`${fechasSemana[dia].etiquetaCompleta} · ${String(hora).padStart(2, '0')}:00`))
+        ),
+        onlySpecialistTags: onlySpecialist,
+      });
+      if (!rich.summary) continue;
+
+      const parsed = parseCalendarEventSpecialistInfo(rich.summary, rich.description);
       if (onlySpecialist && !parsed.tagSpec) continue;
       count++;
     }
@@ -292,8 +309,10 @@ export function computeWeeklySyncDueState(params: {
   config: WeeklyCalendarSyncConfig;
   now: Date;
   schedulesByDate: SchedulesByDate;
+  minutesByDateHour?: MinutesByDateHour;
+  tasks?: TaskItem[];
 }): WeeklySyncDueState {
-  const { config, now, schedulesByDate } = params;
+  const { config, now, schedulesByDate, minutesByDateHour, tasks } = params;
   const currentRunWeekKey = getIsoWeekKey(now);
   const targetFechas = getTargetWeekFechasForWeeklySync(now, config.weekTarget);
   const targetWeekKey = targetFechas.Lunes.isoWeekKey;
@@ -301,6 +320,8 @@ export function computeWeeklySyncDueState(params: {
   const eligibleHoursCount = countEligibleHoursForWeeklySync({
     fechasSemana: targetFechas,
     schedulesByDate,
+    minutesByDateHour,
+    tasks,
     scope: config.scope,
   });
   const nextScheduledLabel = formatWeeklySyncScheduleLabel(config.dayOfWeek, config.hour);
@@ -369,10 +390,18 @@ export async function prepareWeeklyCalendarSyncBatch(params: {
   accessToken: string;
   config: WeeklyCalendarSyncConfig;
   schedulesByDate: SchedulesByDate;
+  minutesByDateHour?: MinutesByDateHour;
+  tasks?: TaskItem[];
   now?: Date;
 }): Promise<WeeklySyncPreparedBatch> {
-  const { accessToken, config, schedulesByDate, now = new Date() } = params;
-  const dueState = computeWeeklySyncDueState({ config, now, schedulesByDate });
+  const { accessToken, config, schedulesByDate, minutesByDateHour, tasks, now = new Date() } = params;
+  const dueState = computeWeeklySyncDueState({
+    config,
+    now,
+    schedulesByDate,
+    minutesByDateHour,
+    tasks,
+  });
   const calendars = await listUserCalendars(accessToken);
   const calendar = resolveTargetCalendarForWeeklySync(calendars, config);
   if (!calendar) {
@@ -391,9 +420,12 @@ export async function prepareWeeklyCalendarSyncBatch(params: {
   const plan = planPushWeekToCalendar({
     fechasSemana: dueState.targetFechas,
     schedulesByDate,
+    minutesByDateHour,
+    tasks,
     existingEvents,
     onlySpecialistTags: config.scope === 'specialist_only',
     durationMinutes: config.durationMinutes,
+    includeRichDetails: true,
   });
 
   return {

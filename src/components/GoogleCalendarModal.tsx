@@ -26,7 +26,9 @@ import type {
   DailyCalendarSyncConfig,
   DiaNombre,
   FechaDiaInfo,
+  MinutesByDateHour,
   SchedulesByDate,
+  TaskItem,
   WeeklyCalendarSyncConfig,
   WeeklyCalendarSyncScope,
   WeeklyCalendarSyncTarget,
@@ -84,6 +86,8 @@ interface GoogleCalendarModalProps {
   fechasSemanaActiva: Record<DiaNombre, FechaDiaInfo>;
   defaultIsoDate: string;
   schedulesByDate: SchedulesByDate;
+  minutesByDateHour: MinutesByDateHour;
+  tasks: TaskItem[];
   categorias: Record<string, Categoria>;
   accessToken: string | null;
   connectingCalendar: boolean;
@@ -176,6 +180,8 @@ export function GoogleCalendarModal({
   fechasSemanaActiva,
   defaultIsoDate,
   schedulesByDate,
+  minutesByDateHour,
+  tasks,
   categorias,
   accessToken,
   connectingCalendar,
@@ -262,8 +268,10 @@ export function GoogleCalendarModal({
         config: weeklySyncConfig,
         now: new Date(),
         schedulesByDate,
+        minutesByDateHour,
+        tasks,
       }),
-    [weeklySyncConfig, schedulesByDate]
+    [weeklySyncConfig, schedulesByDate, minutesByDateHour, tasks]
   );
 
   const weeklyTargetCalendar = useMemo(
@@ -420,9 +428,12 @@ export function GoogleCalendarModal({
     const plan = planPushWeekToCalendar({
       fechasSemana: fechasSemanaActiva,
       schedulesByDate,
+      minutesByDateHour,
+      tasks,
       existingEvents: events,
       onlySpecialistTags: onlySpecialistPush,
       durationMinutes: pushDurationMin,
+      includeRichDetails: true,
     });
 
     if (plan.items.length === 0) {
@@ -473,9 +484,12 @@ export function GoogleCalendarModal({
       const plan = planPushWeekToCalendar({
         fechasSemana: targetFechas,
         schedulesByDate,
+        minutesByDateHour,
+        tasks,
         existingEvents: remoteEvents,
         onlySpecialistTags: weeklySyncConfig.scope === 'specialist_only',
         durationMinutes: weeklySyncConfig.durationMinutes,
+        includeRichDetails: true,
       });
 
       if (plan.items.length === 0) {
@@ -1466,6 +1480,36 @@ export function GoogleCalendarModal({
           {/* TAB 1B: AUTOMATIC WEEKLY CLOUD CALENDAR UPLOAD */}
           {activeTab === 'weekly' && (
             <div className="space-y-4">
+              {/* Toggle: ofrecer envío a Google Calendar al guardar */}
+              <div className="rounded-2xl border border-emerald-200/80 dark:border-emerald-800/70 bg-emerald-50/50 dark:bg-emerald-950/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <Calendar className="w-4 h-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                      Enviar horas y detalles al pulsar Guardar
+                    </h3>
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Cada vez que guardes manualmente, te muestra la vista previa de todas las horas y detalles de la semana (categoría, notas, prioridad, recordatorios y desglose por minutos) para confirmar y enviar a Google Calendar.
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2.5 text-xs font-bold text-slate-900 dark:text-slate-100 cursor-pointer shrink-0 select-none px-3 py-2 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900">
+                  <input
+                    type="checkbox"
+                    aria-label="Ofrecer envío a Google Calendar al pulsar Guardar"
+                    checked={weeklySyncConfig.syncOnSavePrompt !== false}
+                    onChange={(e) =>
+                      updateWeeklyField({
+                        syncOnSavePrompt: e.target.checked,
+                        updatedAt: new Date().toISOString(),
+                      })
+                    }
+                    className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                  />
+                  <span>{weeklySyncConfig.syncOnSavePrompt !== false ? 'Activado' : 'Desactivado'}</span>
+                </label>
+              </div>
+
               {/* Master Toggle Card */}
               <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="space-y-1">

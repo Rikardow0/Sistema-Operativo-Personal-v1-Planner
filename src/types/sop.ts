@@ -395,6 +395,8 @@ export interface WeeklyCalendarSyncConfig {
   lastError: string | null;
   dismissedWeekKey: string | null;
   updatedAt?: string | null;
+  /** Cuando es true (por defecto), al pulsar Guardar se ofrece enviar las horas y detalles de la semana a Google Calendar. */
+  syncOnSavePrompt?: boolean;
 }
 
 export interface DailyCalendarSyncConfig {

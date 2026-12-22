@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  Backpack,
   Bot,
   Calendar,
   CalendarRange,
@@ -10,11 +9,8 @@ import {
   ChevronRight,
   Compass,
   Copy,
-  Eye,
-  Loader2,
   MoreHorizontal,
   Paintbrush,
-  RefreshCw,
   Settings,
   Sparkles,
   Zap,
@@ -48,9 +44,6 @@ interface AgendaToolbarProps {
   planBrushLabel: string;
   planBrushTone: 'default' | 'markX' | 'eraser' | 'cat';
   onTogglePlanBrush: () => void;
-  // Habit Bag
-  habitBagOpen?: boolean;
-  onToggleHabitBag?: () => void;
   // Day Synthesis
   sintesisLlenos: number;
   sintesisTotal: number;
@@ -58,9 +51,6 @@ interface AgendaToolbarProps {
   onOpenSynthesis: () => void;
   // Tools popover actions
   gcalConnected: boolean;
-  gcalDailyAutoEnabled?: boolean;
-  gcalDailySyncing?: boolean;
-  onTriggerDailyGcalSync?: () => void;
   gcalWeeklyEnabled?: boolean;
   gcalWeeklyDue?: boolean;
   onOpenGoogleCalendar: () => void;
@@ -95,16 +85,11 @@ export function AgendaToolbar({
   planBrushLabel,
   planBrushTone,
   onTogglePlanBrush,
-  habitBagOpen = false,
-  onToggleHabitBag,
   sintesisLlenos,
   sintesisTotal,
   logroDiaActivoOk,
   onOpenSynthesis,
   gcalConnected,
-  gcalDailyAutoEnabled = true,
-  gcalDailySyncing = false,
-  onTriggerDailyGcalSync,
   gcalWeeklyEnabled = false,
   gcalWeeklyDue = false,
   onOpenGoogleCalendar,
@@ -115,7 +100,7 @@ export function AgendaToolbar({
   onOpenAiSettings,
   onOpenSundayWizard,
 }: AgendaToolbarProps) {
-  const [openMenu, setOpenMenu] = useState<'date' | 'tools' | 'classicViews' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'date' | 'tools' | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -142,32 +127,11 @@ export function AgendaToolbar({
   const periodoLabel = mapaPeriodos[selectedPeriodo]?.label || selectedPeriodo;
   const compactSel = `${SEL} w-full !py-1.5 !px-2.5 text-xs`;
 
-  const classicViewOptions: Array<{
-    id: Exclude<AgendaViewMode, 'bloquesDia'>;
-    label: string;
-    shortLabel: string;
-    desc: string;
-  }> = [
-    {
-      id: 'tabla',
-      label: 'Tabla 24h / Lista 7 días',
-      shortLabel: 'Tabla 24h',
-      desc: 'Vista clásica semanal completa',
-    },
-    {
-      id: 'tableroDoble',
-      label: 'Tablero Doble',
-      shortLabel: 'Doble',
-      desc: 'Cumplimiento 24h + Objetivos Franklin',
-    },
-    {
-      id: 'modoManana',
-      label: 'Lectura Matutina',
-      shortLabel: 'Matutina',
-      desc: 'Brújula, bloques y objetivos de hoy',
-    },
+  const viewOptions: Array<{ id: AgendaViewMode; label: string; shortLabel: string }> = [
+    { id: 'tabla', label: 'Tabla 24h', shortLabel: 'Tabla' },
+    { id: 'tableroDoble', label: 'Tablero Doble', shortLabel: 'Doble' },
+    { id: 'modoManana', label: 'Lectura Matutina', shortLabel: 'Matutina' },
   ];
-  const activeClassicOpt = classicViewOptions.find((o) => o.id === agendaViewMode) || null;
 
   return (
     <div
@@ -411,99 +375,32 @@ export function AgendaToolbar({
         )}
       </div>
 
-      {/* Zona 2: Nueva vista principal Bloques del Día + Menú plegado de vistas anteriores conservadas */}
+      {/* Zona 2: Selector de vista segmentado (1 solo control quieto) */}
       {showWeekControls && (
         <div
           role="group"
           aria-label="Vista de agenda"
-          className="relative inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/70"
+          className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/70"
         >
-          <button
-            type="button"
-            aria-pressed={agendaViewMode === 'bloquesDia'}
-            onClick={() => {
-              setOpenMenu(null);
-              onChangeAgendaViewMode('bloquesDia');
-            }}
-            className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-              agendaViewMode === 'bloquesDia'
-                ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-2xs'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-            }`}
-          >
-            {compact ? 'Bloques' : 'Bloques del Día'}
-          </button>
-
-          <button
-            type="button"
-            aria-expanded={openMenu === 'classicViews'}
-            aria-haspopup="menu"
-            title="Acceder a las vistas clásicas conservadas (Tabla 24h, Tablero Doble, Lectura Matutina)"
-            onClick={() =>
-              setOpenMenu((cur) => (cur === 'classicViews' ? null : 'classicViews'))
-            }
-            className={`px-2 py-1 rounded-md text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer ${
-              activeClassicOpt
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
-                : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-            }`}
-          >
-            <Eye className="w-3 h-3 shrink-0 opacity-80" aria-hidden="true" />
-            <span>
-              {activeClassicOpt
-                ? compact
-                  ? activeClassicOpt.shortLabel
-                  : activeClassicOpt.label
-                : compact
-                  ? 'Otras'
-                  : 'Vistas clásicas'}
-            </span>
-            <ChevronDown
-              className={`w-3 h-3 transition-transform ${
-                openMenu === 'classicViews' ? 'rotate-180' : ''
-              }`}
-              aria-hidden="true"
-            />
-          </button>
-
-          {openMenu === 'classicViews' && (
-            <div
-              role="menu"
-              aria-label="Vistas anteriores conservadas"
-              className="absolute left-0 top-full mt-2 z-40 w-60 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-1.5 space-y-0.5"
-            >
-              <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:text-slate-500">
-                Vistas anteriores conservadas
-              </div>
-              {classicViewOptions.map((opt) => {
-                const isAct = agendaViewMode === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onChangeAgendaViewMode(opt.id);
-                    }}
-                    className={`w-full text-left px-2.5 py-2 rounded-lg transition-colors cursor-pointer flex items-center justify-between gap-2 ${
-                      isAct
-                        ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300'
-                        : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold">{opt.label}</div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                        {opt.desc}
-                      </div>
-                    </div>
-                    {isAct && <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+          {viewOptions.map((opt) => {
+            const active = agendaViewMode === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                aria-pressed={active}
+                aria-label={opt.label}
+                onClick={() => onChangeAgendaViewMode(opt.id)}
+                className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  active
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                {compact ? opt.shortLabel : opt.label}
+              </button>
+            );
+          })}
         </div>
       )}
 
@@ -511,103 +408,42 @@ export function AgendaToolbar({
       <div className="relative flex items-center gap-1.5">
         {showWeekControls && (
           <>
-            {onToggleHabitBag && (
-              <button
-                type="button"
-                aria-pressed={habitBagOpen}
-                onClick={onToggleHabitBag}
-                title="Abrir o cerrar la Bolsa de Hábitos arrastrables"
-                className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer ${
-                  habitBagOpen
-                    ? 'bg-indigo-600 text-white border-indigo-700 shadow-xs'
-                    : 'text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 border-indigo-200/80 dark:border-indigo-800/70'
-                }`}
-              >
-                <Backpack className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>{compact ? 'Hábitos' : 'Bolsa de Hábitos'}</span>
-              </button>
-            )}
-
-            {agendaViewMode === 'tabla' && (
-              <button
-                type="button"
-                aria-pressed={planBrushActive}
-                onClick={onTogglePlanBrush}
-                title="Activar modo pincel para pintar bloques en la tabla"
-                className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer ${
-                  planBrushActive
-                    ? planBrushTone === 'markX'
-                      ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
-                      : planBrushTone === 'eraser'
-                        ? 'bg-rose-600 text-white border-rose-700 shadow-xs'
-                        : 'bg-indigo-600 text-white border-indigo-700 shadow-xs'
-                    : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-200/80 dark:border-slate-700/80'
-                }`}
-              >
-                <Paintbrush className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>{planBrushActive ? planBrushLabel : 'Planificar'}</span>
-              </button>
-            )}
-
             <button
               type="button"
-              onClick={() => {
-                if (gcalConnected && onTriggerDailyGcalSync) {
-                  onTriggerDailyGcalSync();
-                } else {
-                  onOpenGoogleCalendar();
-                }
-              }}
-              title={
-                gcalConnected
-                  ? gcalDailyAutoEnabled
-                    ? 'Empate diario automático activo con Google Calendar · Clic para empatar ahora'
-                    : 'Google Calendar conectado · Clic para configurar empate automático'
-                  : 'Conectar Google Calendar para activar el empate automático todos los días'
-              }
+              aria-pressed={planBrushActive}
+              onClick={onTogglePlanBrush}
+              title="Activar modo pincel para pintar bloques en la tabla"
               className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer ${
-                gcalConnected && gcalDailyAutoEnabled
-                  ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-800/80 hover:bg-emerald-100'
+                planBrushActive
+                  ? planBrushTone === 'markX'
+                    ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
+                    : planBrushTone === 'eraser'
+                      ? 'bg-rose-600 text-white border-rose-700 shadow-xs'
+                      : 'bg-indigo-600 text-white border-indigo-700 shadow-xs'
                   : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-200/80 dark:border-slate-700/80'
               }`}
             >
-              {gcalDailySyncing ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600 shrink-0" aria-hidden="true" />
-              ) : gcalConnected ? (
-                <RefreshCw className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
-              ) : (
-                <Calendar className="w-3.5 h-3.5 text-slate-500 shrink-0" aria-hidden="true" />
-              )}
-              <span>
-                {gcalDailySyncing
-                  ? 'GCal…'
-                  : gcalConnected
-                    ? compact
-                      ? 'GCal ✓'
-                      : 'GCal Auto ✓'
-                    : 'GCal'}
-              </span>
+              <Paintbrush className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{planBrushActive ? planBrushLabel : 'Planificar'}</span>
             </button>
 
-            {!compact && (
-              <button
-                type="button"
-                onClick={onOpenSynthesis}
-                title="Abrir Síntesis y Dirección del Día"
-                className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 border border-indigo-200/80 dark:border-indigo-800/70 transition-colors whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Compass className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span className="tabular-nums">
-                  Síntesis {sintesisLlenos}/{sintesisTotal}
-                </span>
-                {logroDiaActivoOk && (
-                  <Check
-                    className="w-3 h-3 shrink-0 text-emerald-600 dark:text-emerald-400"
-                    aria-hidden="true"
-                  />
-                )}
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={onOpenSynthesis}
+              title="Abrir Síntesis y Dirección del Día"
+              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 border border-indigo-200/80 dark:border-indigo-800/70 transition-colors whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Compass className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span className="tabular-nums">
+                Síntesis {sintesisLlenos}/{sintesisTotal}
+              </span>
+              {logroDiaActivoOk && (
+                <Check
+                  className="w-3 h-3 shrink-0 text-emerald-600 dark:text-emerald-400"
+                  aria-hidden="true"
+                />
+              )}
+            </button>
           </>
         )}
 

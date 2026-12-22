@@ -118,7 +118,7 @@ service cloud.firestore {
     // 1. Private User Profile (PII isolated strictly to verified owner)
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
-      allow list: if false;
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
 
       allow create: if isOwner(userId) &&
         isValidId(userId) &&
@@ -148,7 +148,10 @@ service cloud.firestore {
           docId == 'estado' &&
           hasValidParentProfile(userId);
 
-        allow list: if false;
+        allow list: if isOwner(userId) &&
+          isValidId(userId) &&
+          existing().ownerId == request.auth.uid &&
+          hasValidParentProfile(userId);
 
         allow create: if isOwner(userId) &&
           isValidId(userId) &&

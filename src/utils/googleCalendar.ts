@@ -1,9 +1,16 @@
 import { DIAS, HORAS } from '../constants/catalogs';
 import type {
+  AlcanceFijo,
   CeldaHora,
+  CeldaMinuto,
   DiaNombre,
+  EstadoCelda,
   FechaDiaInfo,
+  MinutesByDateHour,
+  Prioridad,
   SchedulesByDate,
+  TaskItem,
+  TipoBloqueNota,
 } from '../types/sop';
 import { compactarDia, crearCeldaHoraDefault, formatIsoDate } from './dates';
 
@@ -674,6 +681,337 @@ export async function deleteCalendarEvent(
 // MOTOR DE SINCRONIZACIÓN BIDIRECCIONAL (S.O.P. <-> GOOGLE CALENDAR)
 // ============================================================================
 
+const SOP_DETAILS_MARKER = '--- Detalles S.O.P. ---';
+
+const ALCANCE_FIJO_LABELS: Record<AlcanceFijo, string> = {
+  semana: 'Semana',
+  mes: 'Mes',
+  trimestre: 'Trimestre',
+  semestre: 'Semestre',
+  anio: 'Año',
+  periodo: 'Periodo',
+};
+
+const TIPO_NOTA_LABELS: Record<TipoBloqueNota, string> = {
+  recordatorio: 'Recordatorio',
+  pendiente: 'Pendiente',
+  tarea: 'Tarea',
+};
+
+export interface CompactMinuteRange {
+  startMinute: number;
+  endMinute: number;
+  startLabel: string;
+  endLabel: string;
+  categoria: string;
+  actividad: string;
+  descripcion: string;
+  estado: EstadoCelda;
+}
+
+function pad2(n: number): string {
+  return String(Math.max(0, Math.trunc(n))).padStart(2, '0');
+}
+
+function formatMinuteClock(hora: number, minute: number): string {
+  const safeMin = Math.max(0, Math.min(60, Math.trunc(minute)));
+  if (safeMin === 60) {
+    return `${pad2((hora + 1) % 24)}:00`;
+  }
+  return `${pad2(hora)}:${pad2(safeMin)}`;
+}
+
+/** Elimina una sección previa generada por S.O.P. para evitar duplicaciones en ciclos push/pull. */
+export function stripGeneratedSopDetailsBlock(rawDescription?: string | null): string {
+  const raw = String(rawDescription || '');
+  const idx = raw.indexOf(SOP_DETAILS_MARKER);
+  if (idx === -1) return raw.trim();
+  return raw.slice(0, idx).trim();
+}
+
+/** Agrupa minutos consecutivos con los mismos datos en rangos limpios HH:MM–HH:MM. */
+export function compactMinuteCellsToRanges(
+  hora: number,
+  minuteCells?: Record<number, CeldaMinuto> | null
+): CompactMinuteRange[] {
+  if (!minuteCells) return [];
+  const sortedMinutes = Object.keys(minuteCells)
+    .map((k) => Number(k))
+    .filter((m) => Number.isInteger(m) && m >= 0 && m <= 59)
+    .sort((a, b) => a - b);
+
+  const ranges: CompactMinuteRange[] = [];
+  for (const m of sortedMinutes) {
+    const entry = minuteCells[m];
+    if (!entry) continue;
+    const cat = (entry.categoria || '').trim();
+    const act = (entry.actividad || '').trim();
+    const desc = (entry.descripcion || '').trim();
+    const hasMeaningfulContent =
+      (cat && cat !== 'Sin Asignar') || Boolean(act) || Boolean(desc) || entry.estado === 'Cumplido';
+    if (!hasMeaningfulContent) continue;
+
+    const estado: EstadoCelda = entry.estado === 'Cumplido' ? 'Cumplido' : 'Pendiente';
+    const prev = ranges[ranges.length - 1];
+    if (
+      prev &&
+      prev.endMinute + 1 === m &&
+      prev.categoria === cat &&
+      prev.actividad === act &&
+      prev.descripcion === desc &&
+      prev.estado === estado
+    ) {
+      prev.endMinute = m;
+      prev.endLabel = formatMinuteClock(hora, m + 1);
+    } else {
+      ranges.push({
+        startMinute: m,
+        endMinute: m,
+        startLabel: formatMinuteClock(hora, m),
+        endLabel: formatMinuteClock(hora, m + 1),
+        categoria: cat,
+        actividad: act,
+        descripcion: desc,
+        estado,
+      });
+    }
+  }
+
+  return ranges;
+}
+
+/** Determina si una hora contiene algún dato o detalle (categoría, actividad, nota, recordatorio, costumbres, sub-bloques o minutos). */
+export function hasHourCalendarDetails(
+  cell?: CeldaHora | null,
+  minuteCells?: Record<number, CeldaMinuto> | null,
+  assignedTasks?: TaskItem[]
+): boolean {
+  if (assignedTasks && assignedTasks.length > 0) return true;
+  if (compactMinuteCellsToRanges(0, minuteCells).length > 0) return true;
+  if (!cell) return false;
+  if (cell.categoria && cell.categoria !== 'Sin Asignar') return true;
+  if ((cell.actividad || '').trim()) return true;
+  if (stripGeneratedSopDetailsBlock(cell.descripcion)) return true;
+  if (cell.tipoNota || (cell.categoriaRecordatorio || '').trim() || cell.recordatorioSemanal) return true;
+  if (Array.isArray(cell.costumbresActivas) && cell.costumbresActivas.length > 0) return true;
+  if (Array.isArray(cell.seleccionesAcompanantes) && cell.seleccionesAcompanantes.length > 0) return true;
+  if (Array.isArray(cell.archivos) && cell.archivos.length > 0) return true;
+  if (Array.isArray(cell.subBloquesMinutos) && cell.subBloquesMinutos.length > 0) return true;
+  return false;
+}
+
+function findAssignedTasksForSlot(
+  tasks: TaskItem[] | undefined,
+  diaInfo: FechaDiaInfo,
+  hora: number
+): TaskItem[] {
+  if (!tasks || tasks.length === 0) return [];
+  const hourStr = `${pad2(hora)}:00`;
+  const fullPrefix = `${diaInfo.etiquetaCompleta} · ${hourStr}`;
+  const isoPrefix = `${diaInfo.isoDate} · ${hourStr}`;
+  return tasks.filter((t) => {
+    const assigned = (t.asignada || '').trim();
+    if (!assigned) return false;
+    return assigned === fullPrefix || assigned === isoPrefix || assigned.includes(`${diaInfo.etiquetaCompleta} · ${hourStr}`);
+  });
+}
+
+export interface RichHourCalendarDetails {
+  summary: string;
+  description: string;
+  minuteRangeCount: number;
+  subBlockCount: number;
+  detailCount: number;
+  categoria: string;
+  estado: EstadoCelda;
+  prioridad: Prioridad;
+  tipoNota: TipoBloqueNota | null;
+  categoriaRecordatorio: string;
+}
+
+/**
+ * Construye el título y la descripción enriquecida de un evento de Google Calendar
+ * preservando cada detalle colocado en esa hora (notas, categoría, estado, prioridad,
+ * recordatorio/pendiente/tarea, costumbres, acompañantes, archivos, tareas asignadas,
+ * sub-bloques y desglose minuto a minuto).
+ */
+export function formatHourDetailsForCalendar(params: {
+  cell?: CeldaHora | null;
+  dia: DiaNombre;
+  isoDate: string;
+  hora: number;
+  minuteCells?: Record<number, CeldaMinuto> | null;
+  assignedTasks?: TaskItem[];
+  onlySpecialistTags?: boolean;
+}): RichHourCalendarDetails {
+  const { cell, dia, isoDate, hora, minuteCells, assignedTasks = [], onlySpecialistTags = false } = params;
+  const safeCell = cell || crearCeldaHoraDefault();
+  const baseUserDesc = stripGeneratedSopDetailsBlock(safeCell.descripcion);
+  const rawActividad = (safeCell.actividad || '').trim();
+  const hasCategory = Boolean(safeCell.categoria && safeCell.categoria !== 'Sin Asignar');
+  const minuteRanges = compactMinuteCellsToRanges(hora, minuteCells);
+  const subBlocks = Array.isArray(safeCell.subBloquesMinutos)
+    ? safeCell.subBloquesMinutos.filter(
+        (sb) =>
+          sb &&
+          ((sb.titulo || '').trim() || (sb.categoria && sb.categoria !== 'Sin Asignar'))
+      )
+    : [];
+
+  const parsedSpecialist = parseCalendarEventSpecialistInfo(rawActividad, baseUserDesc);
+  const isSpecialist = Boolean(parsedSpecialist.tagSpec);
+
+  // Construcción del título (preserva etiquetas [ESPECIALISTA] intactas)
+  let summary = '';
+  if (isSpecialist) {
+    summary = rawActividad;
+  } else {
+    let coreTitle = rawActividad;
+    if (!coreTitle && !onlySpecialistTags) {
+      if (hasCategory) coreTitle = safeCell.categoria.trim();
+      else if ((safeCell.categoriaRecordatorio || '').trim()) {
+        coreTitle = safeCell.categoriaRecordatorio!.trim();
+      } else if (subBlocks.length > 0) {
+        coreTitle = (subBlocks[0].titulo || subBlocks[0].categoria || '').trim();
+      } else if (minuteRanges.length > 0) {
+        coreTitle = (minuteRanges[0].actividad || minuteRanges[0].categoria || '').trim();
+      } else if (assignedTasks.length > 0) {
+        coreTitle = assignedTasks[0].titulo.trim();
+      } else if (baseUserDesc) {
+        coreTitle = baseUserDesc.split('\n')[0].slice(0, 80).trim();
+      } else if (safeCell.tipoNota) {
+        coreTitle = TIPO_NOTA_LABELS[safeCell.tipoNota];
+      }
+    }
+
+    if (coreTitle && safeCell.tipoNota) {
+      const notePrefix = `[${TIPO_NOTA_LABELS[safeCell.tipoNota]}]`;
+      if (!coreTitle.toLowerCase().startsWith(notePrefix.toLowerCase())) {
+        summary = `${notePrefix} ${coreTitle}`;
+      } else {
+        summary = coreTitle;
+      }
+    } else {
+      summary = coreTitle;
+    }
+  }
+
+  // Detalles estructurados de la hora
+  const detailLines: string[] = [];
+  let detailCount = 0;
+
+  if (baseUserDesc) detailCount++;
+
+  if (hasCategory) {
+    detailLines.push(`Categoría: ${safeCell.categoria}`);
+    detailCount++;
+  }
+
+  const asignacionLabel =
+    safeCell.tipoAsignacion === 'Fija'
+      ? `Fija (${ALCANCE_FIJO_LABELS[safeCell.alcanceFijo] || safeCell.alcanceFijo})`
+      : 'Variable';
+  detailLines.push(
+    `Estado: ${safeCell.estado} · Prioridad: ${safeCell.prioridad} · Asignación: ${asignacionLabel}`
+  );
+  detailCount++;
+
+  if (safeCell.tipoNota || (safeCell.categoriaRecordatorio || '').trim() || safeCell.recordatorioSemanal) {
+    const parts: string[] = [];
+    if (safeCell.tipoNota) parts.push(TIPO_NOTA_LABELS[safeCell.tipoNota]);
+    if ((safeCell.categoriaRecordatorio || '').trim()) {
+      parts.push(`Cat.: ${safeCell.categoriaRecordatorio!.trim()}`);
+    }
+    if (safeCell.recordatorioSemanal) {
+      parts.push('Aplicado en la semana');
+    }
+    detailLines.push(`Clasificación: ${parts.join(' · ')}`);
+    detailCount++;
+  }
+
+  if (safeCell.aceptaTareas) {
+    detailLines.push('Acepta tareas: Sí');
+    detailCount++;
+  }
+
+  const costumbres = (safeCell.costumbresActivas || []).map((x) => x.trim()).filter(Boolean);
+  if (costumbres.length > 0) {
+    detailLines.push(`Costumbres activas: ${costumbres.join(', ')}`);
+    detailCount += costumbres.length;
+  }
+
+  const acompanantes = (safeCell.seleccionesAcompanantes || []).map((x) => x.trim()).filter(Boolean);
+  if (acompanantes.length > 0) {
+    detailLines.push(`Acompañantes / selecciones: ${acompanantes.join(', ')}`);
+    detailCount += acompanantes.length;
+  }
+
+  const archivos = (safeCell.archivos || []).map((x) => x.trim()).filter(Boolean);
+  if (archivos.length > 0) {
+    detailLines.push(`Archivos / referencias:\n${archivos.map((a) => `• ${a}`).join('\n')}`);
+    detailCount += archivos.length;
+  }
+
+  if (assignedTasks.length > 0) {
+    const taskLines = assignedTasks.map(
+      (t) => `• ${t.titulo.trim()} (${t.prioridad}${t.categoria && t.categoria !== 'Sin Asignar' ? ` · ${t.categoria}` : ''})`
+    );
+    detailLines.push(`Tareas asignadas:\n${taskLines.join('\n')}`);
+    detailCount += assignedTasks.length;
+  }
+
+  if (subBlocks.length > 0) {
+    const sbLines = subBlocks.map((sb) => {
+      const from = formatMinuteClock(hora, sb.desde);
+      const to = formatMinuteClock(hora, sb.hasta);
+      const title = (sb.titulo || '').trim() || (sb.categoria || 'Sub-bloque').trim();
+      const catSuffix =
+        sb.categoria && sb.categoria !== 'Sin Asignar' && sb.categoria !== title
+          ? ` (${sb.categoria})`
+          : '';
+      return `• ${from}–${to} · ${title}${catSuffix}`;
+    });
+    detailLines.push(`Sub-bloques de minutos:\n${sbLines.join('\n')}`);
+    detailCount += subBlocks.length;
+  }
+
+  if (minuteRanges.length > 0) {
+    const minLines = minuteRanges.map((mr) => {
+      const label = mr.actividad || mr.categoria || 'Bloque';
+      const catPart =
+        mr.categoria && mr.categoria !== 'Sin Asignar' && mr.categoria !== label
+          ? ` (${mr.categoria})`
+          : '';
+      const statusPart = mr.estado === 'Cumplido' ? ' [Cumplido]' : '';
+      const descPart = mr.descripcion ? ` — ${mr.descripcion}` : '';
+      return `• ${mr.startLabel}–${mr.endLabel} · ${label}${catPart}${statusPart}${descPart}`;
+    });
+    detailLines.push(`Detalle minuto a minuto:\n${minLines.join('\n')}`);
+    detailCount += minuteRanges.length;
+  }
+
+  detailLines.push(`Bloque S.O.P.: ${dia} ${isoDate} · ${pad2(hora)}:00`);
+
+  const sections: string[] = [];
+  if (baseUserDesc) sections.push(baseUserDesc);
+  if (detailLines.length > 0) {
+    sections.push(`${SOP_DETAILS_MARKER}\n${detailLines.join('\n')}`);
+  }
+
+  return {
+    summary: summary.slice(0, 200),
+    description: sections.join('\n\n').trim(),
+    minuteRangeCount: minuteRanges.length,
+    subBlockCount: subBlocks.length,
+    detailCount,
+    categoria: safeCell.categoria,
+    estado: safeCell.estado,
+    prioridad: safeCell.prioridad,
+    tipoNota: safeCell.tipoNota ?? null,
+    categoriaRecordatorio: (safeCell.categoriaRecordatorio || '').trim(),
+  };
+}
+
 export interface PushPlanItem {
   action: 'create' | 'update';
   isoDate: string;
@@ -683,27 +1021,43 @@ export interface PushPlanItem {
   existingEventId?: string;
   draft: CalendarEventDraft;
   isSpecialist: boolean;
+  minuteRangeCount: number;
+  subBlockCount: number;
+  detailCount: number;
+  categoria: string;
+  estado: EstadoCelda;
+  prioridad: Prioridad;
+  tipoNota: TipoBloqueNota | null;
+  categoriaRecordatorio: string;
 }
 
 export interface PushWeekPlan {
   items: PushPlanItem[];
   skippedProtectedCount: number;
+  unchangedCount: number;
+  totalMinuteRanges: number;
   validation: BatchValidationResult;
 }
 
 export function planPushWeekToCalendar(params: {
   fechasSemana: Record<DiaNombre, FechaDiaInfo>;
   schedulesByDate: SchedulesByDate;
+  minutesByDateHour?: MinutesByDateHour;
+  tasks?: TaskItem[];
   existingEvents: GoogleCalendarEventItem[];
   onlySpecialistTags: boolean;
   durationMinutes?: number;
+  includeRichDetails?: boolean;
 }): PushWeekPlan {
   const {
     fechasSemana,
     schedulesByDate,
+    minutesByDateHour,
+    tasks,
     existingEvents,
     onlySpecialistTags,
     durationMinutes = 30,
+    includeRichDetails = true,
   } = params;
 
   const byId = new Map<string, GoogleCalendarEventItem>();
@@ -716,31 +1070,60 @@ export function planPushWeekToCalendar(params: {
 
   const items: PushPlanItem[] = [];
   let skippedProtectedCount = 0;
+  let unchangedCount = 0;
+  let totalMinuteRanges = 0;
 
   for (const dia of DIAS) {
-    const isoDate = fechasSemana[dia].isoDate;
+    const diaInfo = fechasSemana[dia];
+    const isoDate = diaInfo.isoDate;
     const dayObj = schedulesByDate[isoDate];
-    if (!dayObj) continue;
 
     for (const hora of HORAS) {
-      const cell = dayObj[hora];
-      if (!cell) continue;
-      const rawActividad = (cell.actividad || '').trim();
-      const hasCategory = Boolean(cell.categoria && cell.categoria !== 'Sin Asignar');
-      const summary = rawActividad || (!onlySpecialistTags && hasCategory ? cell.categoria.trim() : '');
-      if (!summary) continue;
-      if (!hasCategory && !parseCalendarEventSpecialistInfo(summary).tagSpec) {
-        continue;
-      }
+      const cell = dayObj?.[hora];
+      const minuteCells = minutesByDateHour?.[`${isoDate}-${hora}`];
+      const assignedTasks = findAssignedTasksForSlot(tasks, diaInfo, hora);
 
-      const parsed = parseCalendarEventSpecialistInfo(summary, cell.descripcion);
+      if (!hasHourCalendarDetails(cell, minuteCells, assignedTasks)) continue;
+
+      const rich = includeRichDetails
+        ? formatHourDetailsForCalendar({
+            cell,
+            dia,
+            isoDate,
+            hora,
+            minuteCells,
+            assignedTasks,
+            onlySpecialistTags,
+          })
+        : (() => {
+            const safeCell = cell || crearCeldaHoraDefault();
+            const rawActividad = (safeCell.actividad || '').trim();
+            const hasCategory = Boolean(safeCell.categoria && safeCell.categoria !== 'Sin Asignar');
+            const summary = rawActividad || (!onlySpecialistTags && hasCategory ? safeCell.categoria.trim() : '');
+            return {
+              summary,
+              description: safeCell.descripcion || '',
+              minuteRangeCount: 0,
+              subBlockCount: 0,
+              detailCount: summary ? 1 : 0,
+              categoria: safeCell.categoria,
+              estado: safeCell.estado,
+              prioridad: safeCell.prioridad,
+              tipoNota: safeCell.tipoNota ?? null,
+              categoriaRecordatorio: (safeCell.categoriaRecordatorio || '').trim(),
+            };
+          })();
+
+      if (!rich.summary) continue;
+
+      const parsed = parseCalendarEventSpecialistInfo(rich.summary, rich.description);
       const isSpecialist = Boolean(parsed.tagSpec);
       if (onlySpecialistTags && !isSpecialist) continue;
 
       // Protección contra bucles: si el evento ya está marcado [PROCESADO]/[HECHO] en Google Calendar, no sobrescribirlo accidentalmente
       const slotKey = `${isoDate}|${hora}`;
       const matched =
-        (cell.gcalEventId ? byId.get(cell.gcalEventId) : undefined) || bySlotKey.get(slotKey);
+        (cell?.gcalEventId ? byId.get(cell.gcalEventId) : undefined) || bySlotKey.get(slotKey);
 
       if (matched) {
         const remoteParsed = parseCalendarEventSpecialistInfo(matched.summary, matched.description);
@@ -749,13 +1132,17 @@ export function planPushWeekToCalendar(params: {
           continue;
         }
         // Si ya es idéntico en título y descripción, no requiere actualización
-        const sameTitle = (matched.summary || '').trim() === summary;
-        const sameDesc = (matched.description || '').trim() === (cell.descripcion || '').trim();
-        if (sameTitle && sameDesc) continue;
+        const sameTitle = (matched.summary || '').trim() === rich.summary.trim();
+        const sameDesc = (matched.description || '').trim() === rich.description.trim();
+        if (sameTitle && sameDesc) {
+          unchangedCount++;
+          continue;
+        }
       }
 
       const startDateTime = buildLocalIsoDateTime(isoDate, hora, 0);
       const endDateTime = addMinutesToLocalDateTime(isoDate, hora, 0, durationMinutes);
+      totalMinuteRanges += rich.minuteRangeCount + rich.subBlockCount;
 
       items.push({
         action: matched ? 'update' : 'create',
@@ -765,9 +1152,17 @@ export function planPushWeekToCalendar(params: {
         slotKey,
         existingEventId: matched?.id,
         isSpecialist,
+        minuteRangeCount: rich.minuteRangeCount,
+        subBlockCount: rich.subBlockCount,
+        detailCount: rich.detailCount,
+        categoria: rich.categoria,
+        estado: rich.estado,
+        prioridad: rich.prioridad,
+        tipoNota: rich.tipoNota,
+        categoriaRecordatorio: rich.categoriaRecordatorio,
         draft: {
-          summary,
-          description: cell.descripcion || '',
+          summary: rich.summary,
+          description: rich.description,
           startDateTime,
           endDateTime,
           timeZone: getBrowserTimeZone(),
@@ -794,7 +1189,102 @@ export function planPushWeekToCalendar(params: {
   return {
     items,
     skippedProtectedCount,
+    unchangedCount,
+    totalMinuteRanges,
     validation: validateSpecialistBatchSpacing(allPendingForValidation),
+  };
+}
+
+/**
+ * Construye una vista previa local instantánea (sin llamadas de red) de todas las horas
+ * y detalles de la semana activa que se enviarán a Google Calendar al guardar.
+ */
+export function buildLocalWeekCalendarPreview(params: {
+  fechasSemana: Record<DiaNombre, FechaDiaInfo>;
+  schedulesByDate: SchedulesByDate;
+  minutesByDateHour?: MinutesByDateHour;
+  tasks?: TaskItem[];
+  durationMinutes?: number;
+}): PushWeekPlan {
+  return planPushWeekToCalendar({
+    fechasSemana: params.fechasSemana,
+    schedulesByDate: params.schedulesByDate,
+    minutesByDateHour: params.minutesByDateHour,
+    tasks: params.tasks,
+    existingEvents: [],
+    onlySpecialistTags: false,
+    durationMinutes: params.durationMinutes ?? 60,
+    includeRichDetails: true,
+  });
+}
+
+export interface ExecuteCalendarPushResult {
+  nextSchedules: SchedulesByDate;
+  createdCount: number;
+  updatedCount: number;
+  uploadedAtIso: string;
+}
+
+/**
+ * Ejecuta un plan confirmado de creación/actualización en Google Calendar,
+ * reportando progreso hora por hora y vinculando `gcalEventId` en `schedulesByDate`.
+ */
+export async function executeCalendarPushPlan(params: {
+  accessToken: string;
+  calendarId: string;
+  plan: PushWeekPlan;
+  schedulesByDate: SchedulesByDate;
+  onProgress?: (completed: number, total: number, currentItem: PushPlanItem) => void;
+}): Promise<ExecuteCalendarPushResult> {
+  const { accessToken, calendarId, plan, schedulesByDate, onProgress } = params;
+  const nextSchedules: SchedulesByDate = { ...schedulesByDate };
+  let createdCount = 0;
+  let updatedCount = 0;
+  const uploadedAtIso = new Date().toISOString();
+  const total = plan.items.length;
+
+  for (let i = 0; i < plan.items.length; i++) {
+    const item = plan.items[i];
+    let resultEv: GoogleCalendarEventItem;
+    if (item.action === 'update' && item.existingEventId) {
+      resultEv = await updateCalendarEvent(accessToken, calendarId, item.existingEventId, {
+        summary: item.draft.summary,
+        description: item.draft.description,
+        startDateTime: item.draft.startDateTime,
+        endDateTime: item.draft.endDateTime,
+        timeZone: item.draft.timeZone,
+        sopSlotKey: item.draft.sopSlotKey,
+      });
+      updatedCount++;
+    } else {
+      resultEv = await createCalendarEvent(accessToken, calendarId, item.draft);
+      createdCount++;
+    }
+
+    const dayObj = { ...(nextSchedules[item.isoDate] || {}) };
+    const existingCell = dayObj[item.hora];
+    const parsed = parseCalendarEventSpecialistInfo(resultEv.summary, resultEv.description);
+    if (existingCell) {
+      dayObj[item.hora] = {
+        ...existingCell,
+        gcalEventId: resultEv.id,
+        gcalCalendarId: calendarId,
+        gcalStatus: parsed.status,
+        gcalDocUrl: parsed.docUrl || existingCell.gcalDocUrl,
+        gcalLastSync: uploadedAtIso,
+      };
+      const comp = compactarDia(dayObj);
+      if (comp) nextSchedules[item.isoDate] = comp;
+    }
+
+    onProgress?.(i + 1, total, item);
+  }
+
+  return {
+    nextSchedules,
+    createdCount,
+    updatedCount,
+    uploadedAtIso,
   };
 }
 

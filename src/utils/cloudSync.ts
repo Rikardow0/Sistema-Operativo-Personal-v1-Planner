@@ -1949,6 +1949,136 @@ export async function loadSnapshotFromFirestore(
   }
 }
 
+export interface FirestoreExtractionPayload {
+  extractedAt: string;
+  projectId: string;
+  databaseId: string;
+  documentPath: string;
+  profile: CloudProfile;
+  metadata: {
+    version: string | null;
+    anioBase: number | null;
+    hasCloudState: boolean;
+  };
+  state: Record<string, unknown> | null;
+}
+
+/** Construye un paquete JSON limpio con los datos extraídos de Firestore sin secretos ni campos indefinidos. */
+export function buildFirestoreExtractionPayload(params: {
+  projectId: string;
+  databaseId: string;
+  uid: string;
+  profile: CloudProfile;
+  rawDoc?: Record<string, unknown> | null;
+  now?: Date;
+}): FirestoreExtractionPayload {
+  const docData = params.rawDoc && typeof params.rawDoc === 'object' ? params.rawDoc : null;
+  const rawState =
+    docData?.state && typeof docData.state === 'object' && !Array.isArray(docData.state)
+      ? (stripUndefinedForFirestore(docData.state) as Record<string, unknown>)
+      : null;
+
+  return {
+    extractedAt: (params.now ?? new Date()).toISOString(),
+    projectId: params.projectId,
+    databaseId: params.databaseId,
+    documentPath: `users/${params.uid}/sop/estado`,
+    profile: { ...params.profile },
+    metadata: {
+      version: typeof docData?.version === 'string' ? docData.version : null,
+      anioBase:
+        typeof docData?.anioBase === 'number' && Number.isFinite(docData.anioBase)
+          ? docData.anioBase
+          : null,
+      hasCloudState: rawState !== null,
+    },
+    state: rawState,
+  };
+}
+
+/**
+ * Extrae directamente desde Firestore (con la sesión autenticada del usuario) el perfil
+ * y el documento `/users/{uid}/sop/estado` sin sobrescribir los datos locales del navegador.
+ */
+export async function extractFirestoreCloudData(user: CloudUser): Promise<{
+  ok: boolean;
+  payload?: FirestoreExtractionPayload;
+  quotaExceeded?: boolean;
+  error?: string;
+}> {
+  const rt = getFirebaseRuntime();
+  if (!rt || !user.uid) {
+    return { ok: false, error: 'Inicia sesión con tu cuenta de Google para extraer tus datos de Firestore.' };
+  }
+
+  if (isCloudQuotaPaused() || networkDisabledForQuota) {
+    await clearCloudQuotaPause();
+  }
+
+  const profile = await ensureUserProfile(user);
+  if (!profile) {
+    return {
+      ok: false,
+      quotaExceeded: isCloudQuotaPaused(),
+      error: isCloudQuotaPaused()
+        ? 'Cuota diaria de Firestore alcanzada (se reinicia a medianoche hora del Pacífico).'
+        : 'No se pudo verificar tu perfil autenticado en Firestore.',
+    };
+  }
+
+  const path = `users/${user.uid}/sop/estado`;
+  const ref = doc(rt.db, 'users', user.uid, 'sop', 'estado');
+
+  try {
+    let snap;
+    try {
+      snap = await withTimeout(
+        getDocFromServer(ref),
+        12000,
+        'Tiempo de espera agotado extrayendo tus datos desde Firestore'
+      );
+    } catch (serverErr) {
+      const msg = serverErr instanceof Error ? serverErr.message.toLowerCase() : '';
+      if (msg.includes('offline') || msg.includes('unavailable')) {
+        snap = await withTimeout(
+          getDoc(ref),
+          10000,
+          'Tiempo de espera agotado leyendo el caché de Firestore'
+        );
+      } else {
+        throw serverErr;
+      }
+    }
+
+    const rawDoc = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+    const payload = buildFirestoreExtractionPayload({
+      projectId: rt.projectId,
+      databaseId: rt.databaseId,
+      uid: user.uid,
+      profile,
+      rawDoc,
+    });
+    return { ok: true, payload };
+  } catch (error) {
+    if (isFirestoreQuotaError(error)) {
+      pauseCloudSyncForQuota();
+      return {
+        ok: false,
+        quotaExceeded: true,
+        error: 'Cuota diaria de Firestore alcanzada (se reinicia a medianoche hora del Pacífico).',
+      };
+    }
+    if (isFirestoreTimeoutError(error)) {
+      pauseCloudSyncForTransientBackoff();
+      return {
+        ok: false,
+        error: 'Firestore tardó demasiado en responder; intenta de nuevo en unos segundos.',
+      };
+    }
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
 export async function deleteSnapshotFromFirestore(uid: string): Promise<void> {
   const rt = getFirebaseRuntime();
   if (!rt || !uid) return;
